@@ -9,8 +9,15 @@ from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.net_classification import is_ground_like_net
 from eprjphys.solvers.impedance import solve_width_for_impedance, suggest_diff_width_mm
 
+__all__ = [
+    "compute_diff_impedance",
+    "grid_dimension",
+    "is_repourable_gnd_polygon",
+    "solve_diff_width",
+]
 
-def _grid_dimension(value: float, minimum: float) -> float:
+
+def grid_dimension(value: float, minimum: float) -> float:
     """Snap on the writer's 0.0001 mm grid without rounding a legal minimum down."""
     nearest = round(value, 4)
     if nearest < minimum <= value:
@@ -18,7 +25,7 @@ def _grid_dimension(value: float, minimum: float) -> float:
     return nearest
 
 
-def _compute_diff_impedance(
+def compute_diff_impedance(
     geom: Any, width_mm: float, gap_mm: float, coplanar_gap_mm: float | None = None
 ) -> float | None:
     try:
@@ -29,7 +36,7 @@ def _compute_diff_impedance(
         return None
 
 
-def _solve_diff_width(geom: Any, target: float, gap: float, coplanar: float | None) -> float | None:
+def solve_diff_width(geom: Any, target: float, gap: float, coplanar: float | None) -> float | None:
     if coplanar is None:
         return suggest_diff_width_mm(geom, target, gap)
     return solve_width_for_impedance(
@@ -37,7 +44,7 @@ def _solve_diff_width(geom: Any, target: float, gap: float, coplanar: float | No
     )
 
 
-def _is_repourable_gnd_polygon(board: BoardGeometry, net: str) -> bool:
+def is_repourable_gnd_polygon(board: BoardGeometry, net: str) -> bool:
     if not net:
         return False
     ni = board.nets.get(net)

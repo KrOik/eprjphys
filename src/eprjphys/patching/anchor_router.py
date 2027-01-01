@@ -31,13 +31,17 @@ from eprjphys.core.interface_profiles import PROFILES, match_interface_profile
 from eprjphys.core.ir import BoardGeometry, Pad, Point2D, Via
 from eprjphys.core.net_classification import are_same_assigned_net
 from eprjphys.patching.anchor_geometry import (
-    _compute_diff_impedance,
-    _grid_dimension,
-    _is_repourable_gnd_polygon,
-    _solve_diff_width,
+    compute_diff_impedance,
+    grid_dimension,
+    is_repourable_gnd_polygon,
+    solve_diff_width,
 )
 from eprjphys.patching.anchor_landings import span_layer as resolve_span_layer
-from eprjphys.patching.corridor import Feature, Scene, _on_layer, _region
+from eprjphys.patching.corridor import Feature, Scene, on_layer, region
+from eprjphys.patching.gnd_via_relocation import (
+    build_gnd_via_relocation_patch,
+    is_standalone_gnd_via,
+)
 from eprjphys.patching.meander_planner import (
     MeanderConfig,
     plan_esd_and_crystal_fixes,
@@ -547,12 +551,12 @@ def resolve_span_geometry(
         if constraints.width_mm is not None and constraints.width_mm > 0.0:
             width_mm = float(constraints.width_mm)
         else:
-            solved = _solve_diff_width(geom, target_z, gap_mm, constraints.coplanar_gap_mm)
+            solved = solve_diff_width(geom, target_z, gap_mm, constraints.coplanar_gap_mm)
             if solved is None and constraints.gap_mm is None:
                 for trial_gap in (0.127, 0.15, 0.20, 0.25, 0.30):
                     if trial_gap < min_clr - 1e-6:
                         continue
-                    trial_w = _solve_diff_width(
+                    trial_w = solve_diff_width(
                         geom, target_z, trial_gap, constraints.coplanar_gap_mm
                     )
                     if trial_w is not None and trial_w >= min_w:
@@ -562,9 +566,9 @@ def resolve_span_geometry(
             width_mm = (
                 max(min_w, min(1.5, float(solved))) if solved is not None else max(min_w, 0.20)
             )
-        width_mm = _grid_dimension(width_mm, min_w)
-        gap_mm = _grid_dimension(gap_mm, min_clr)
-        computed_z = _compute_diff_impedance(geom, width_mm, gap_mm, constraints.coplanar_gap_mm)
+        width_mm = grid_dimension(width_mm, min_w)
+        gap_mm = grid_dimension(gap_mm, min_clr)
+        computed_z = compute_diff_impedance(geom, width_mm, gap_mm, constraints.coplanar_gap_mm)
         return width_mm, gap_mm, target_z, computed_z
 
     # Single-ended / multi-bit bus
@@ -583,9 +587,9 @@ def resolve_span_geometry(
         if constraints.gap_mm is not None and constraints.gap_mm > 0.0
         else max(min_clr, round(width_mm * 1.5, 4), 0.20)
     )
-    width_mm = _grid_dimension(width_mm, min_w)
+    width_mm = grid_dimension(width_mm, min_w)
     computed_z = _compute_se_impedance(geom, width_mm)
-    return width_mm, _grid_dimension(gap_mm, min_clr), target_z, computed_z
+    return width_mm, grid_dimension(gap_mm, min_clr), target_z, computed_z
 
 
 # ---------------------------------------------------------------------------
@@ -1003,8 +1007,8 @@ def _build_layer_obstacle_index(
 
     # Keepouts (only regions that block tracks)
     for k in board.keepouts:
-        if k.blocks_tracks and _on_layer(layer, k.layer):
-            poly = _region(k.exterior_mm)
+        if k.blocks_tracks and on_layer(layer, k.layer):
+            poly = region(k.exterior_mm)
             feat = Feature(poly, "", 0.0, kind="keepout")
             features.append((feat, 0.0, f"keepout:{k.reason or 'region'}"))
             expanded.append(poly.buffer(env_half_mm, quad_segs=6))
@@ -1025,13 +1029,13 @@ def _build_layer_obstacle_index(
 
     # Copper polygons (skip repourable GND pours since EDA rebuilds them around new copper)
     for poly in board.polygons:
-        if not _on_layer(layer, poly.layer):
+        if not on_layer(layer, poly.layer):
             continue
         if any(are_same_assigned_net(poly.net, own) for own in own_nets):
             continue
-        if _is_repourable_gnd_polygon(board, poly.net):
+        if is_repourable_gnd_polygon(board, poly.net):
             continue
-        reg = _region(poly.exterior_mm, poly.holes_mm)
+        reg = region(poly.exterior_mm, poly.holes_mm)
         feat = Feature(reg, poly.net, 0.0, kind="polygon")
         features.append((feat, eff_clr, f"polygon:{poly.net or 'unassigned'}"))
         expanded.append(reg.buffer(eff_clr + env_half_mm, quad_segs=6))
@@ -1045,7 +1049,7 @@ def _build_layer_obstacle_index(
             continue
         if p.drill_mm > 0.0 or p.drill_outline_mm:
             if len(p.drill_outline_mm) >= 3:
-                hgeom = _region(p.drill_outline_mm)
+                hgeom = region(p.drill_outline_mm)
                 hrad = 0.0
             else:
                 hgeom = Point(p.x_mm, p.y_mm)
@@ -1054,7 +1058,7 @@ def _build_layer_obstacle_index(
             features.append((feat_h, eff_hole, f"pad_hole:{p.refdes}.{p.pin}"))
             expanded.append(hgeom.buffer(hrad + eff_hole + env_half_mm, quad_segs=6))
         if (
-            ((p.plated and p.drill_mm > 0.0) or _on_layer(layer, p.layer))
+            ((p.plated and p.drill_mm > 0.0) or on_layer(layer, p.layer))
             and p.width_mm > 0.0
             and p.height_mm > 0.0
         ):
@@ -1127,28 +1131,6 @@ def _path_is_clear(
     return True
 
 
-def _is_standalone_gnd_via(board: BoardGeometry, via: Via) -> bool:
-    if not _is_repourable_gnd_polygon(board, via.net):
-        return False
-    # Not overlapping a component pad
-    for p in board.pads:
-        if (
-            math.hypot(p.x_mm - via.x_mm, p.y_mm - via.y_mm)
-            <= max(0.5 * p.width_mm, 0.5 * p.height_mm, 0.4) + 0.5 * via.pad_mm
-        ):
-            return False
-    # Not directly connected to an explicit trace segment
-    for tr in board.traces:
-        if tr.net == via.net and (
-            math.hypot(tr.start_mm[0] - via.x_mm, tr.start_mm[1] - via.y_mm)
-            <= 0.5 * via.pad_mm + 0.05
-            or math.hypot(tr.end_mm[0] - via.x_mm, tr.end_mm[1] - via.y_mm)
-            <= 0.5 * via.pad_mm + 0.05
-        ):
-            return False
-    return True
-
-
 def _try_relocate_blocking_gnd_vias(
     board: BoardGeometry,
     layer: str,
@@ -1171,7 +1153,7 @@ def _try_relocate_blocking_gnd_vias(
 
     blocking_vias: list[Via] = []
     for v in board.vias:
-        if not _is_standalone_gnd_via(board, v):
+        if not is_standalone_gnd_via(board, v):
             continue
         req = 0.5 * v.pad_mm + clearance_mm + env_half_mm
         if corridor_line.distance(Point(v.x_mm, v.y_mm)) < req - 1e-5:
@@ -1200,6 +1182,8 @@ def _try_relocate_blocking_gnd_vias(
                 # Ensure clear of pads, traces, and other vias
                 conflict = False
                 for p in board.pads:
+                    if p.is_placeholder:
+                        continue
                     if (
                         math.hypot(p.x_mm - cand[0], p.y_mm - cand[1])
                         < 0.5 * max(p.width_mm, p.height_mm) + 0.5 * v.pad_mm + clearance_mm + 0.15
@@ -1235,22 +1219,16 @@ def _try_relocate_blocking_gnd_vias(
         if placed is not None:
             patch_counter[0] += 1
             patches.append(
-                AdditivePatch(
+                build_gnd_via_relocation_patch(
                     patch_id=f"anchor_reloc_via_{patch_counter[0]}",
-                    kind=PatchKind.MOVE_STITCHING_VIA,
-                    net=v.net,
-                    layer=f"{v.start_layer}->{v.end_layer}",
-                    params={
-                        "action": "move",
-                        "from_mm": [round(v.x_mm, 4), round(v.y_mm, 4)],
-                        "to_mm": [round(placed[0], 4), round(placed[1], 4)],
-                        "drill_mm": round(v.drill_mm, 4),
-                        "pad_mm": round(v.pad_mm, 4),
-                    },
+                    via=v,
+                    action="move",
+                    to_pt=placed,
                     rationale=(
                         "Relocated standalone GND stitching via to clear anchor "
                         f"corridor on {layer}."
                     ),
+                    round_digits=4,
                 )
             )
     return patches
@@ -2102,12 +2080,48 @@ def plan_anchor_routes(
     return search_routes(board, config, _plan_once)
 
 
-def _plan_once(
-    board: BoardGeometry,
-    config: AnchorRouteConfig,
-    alternate_spans: frozenset[str],
-    local_keepouts: Mapping[str, tuple[tuple[float, float, float], ...]],
-) -> AnchorRoutePlan:
+@dataclass(slots=True)
+class _AnchorPlanState:
+    """Mutable working state threaded across `_plan_once` routing stages."""
+
+    working_board: BoardGeometry
+    default_layer: str
+    min_clr_board: float
+    anchor_map: dict[str, AnchorNode]
+    detected_pairs: list[tuple[str, str, str]]
+    pair_by_name: dict[str, tuple[str, str, str]]
+    pair_by_netset: dict[frozenset[str], tuple[str, str, str]]
+    esd_by_ref_net: dict[tuple[str, str], EsdPinPair]
+    esd_pin_pairs_dicts: tuple[dict[str, Any], ...]
+    all_patches: list[AdditivePatch] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    patch_counter: list[int] = field(default_factory=lambda: [0])
+    span_reports: list[SpanReport] = field(default_factory=list)
+    bottlenecks: list[BottleneckGradient] = field(default_factory=list)
+    routed_nets_all: set[str] = field(default_factory=set)
+    diff_pairs_meta: dict[str, dict[str, Any]] = field(default_factory=dict)
+    pair_assignments: dict[str, tuple[str, str]] = field(default_factory=dict)
+    assigned_mates: dict[str, str] = field(default_factory=dict)
+    anchor_p_offset: dict[tuple[str, str, str], Point2D] = field(default_factory=dict)
+    span_ledgers: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class _ResolvedSpanContext:
+    """Resolved nets, differential classification, anchors, and style for one span."""
+
+    is_diff: bool
+    pair_name: str | None
+    resolved_nets: tuple[str, ...]
+    via_nodes: list[AnchorNode]
+    first_toward: Point2D | None
+    last_toward: Point2D | None
+    corner_style: CornerStyle
+    eff_clr: float
+
+
+def _init_anchor_plan_state(board: BoardGeometry, config: AnchorRouteConfig) -> _AnchorPlanState:
+    """Initialize mutable planning state, pair/ESD indexes, and optional ESD/crystal fixes."""
     working_board = copy.deepcopy(board)
     copper_layers = [ly.name for ly in working_board.copper_layers()]
     default_layer = copper_layers[0] if copper_layers else "TopLayer"
@@ -2143,372 +2157,437 @@ def _plan_once(
         for e in esd_pairs_list
     )
 
-    all_patches: list[AdditivePatch] = []
-    warnings: list[str] = []
-    patch_counter = [0]
+    state = _AnchorPlanState(
+        working_board=working_board,
+        default_layer=default_layer,
+        min_clr_board=min_clr_board,
+        anchor_map=anchor_map,
+        detected_pairs=detected_pairs,
+        pair_by_name=pair_by_name,
+        pair_by_netset=pair_by_netset,
+        esd_by_ref_net=esd_by_ref_net,
+        esd_pin_pairs_dicts=esd_pin_pairs_dicts,
+    )
 
     # Optional ESD bypass / crystal keepout fixes first
     if config.include_esd_crystal_fixes:
-        fix_patches = plan_esd_and_crystal_fixes(working_board)
+        fix_patches = plan_esd_and_crystal_fixes(state.working_board)
         if fix_patches:
-            working_board, _ = apply_patches_to_geometry(working_board, fix_patches)
-            all_patches.extend(fix_patches)
+            state.working_board, _ = apply_patches_to_geometry(state.working_board, fix_patches)
+            state.all_patches.extend(fix_patches)
 
-    spans_to_route = config.spans
-    if not spans_to_route:
-        return AnchorRoutePlan(
-            status="blocked",
-            match_scope=config.match_scope,
-            esd_pin_pairs=esd_pin_pairs_dicts,
-            blocked_reason="No spans or anchor chain specified in AnchorRouteConfig.",
-        )
+    return state
 
-    span_reports: list[SpanReport] = []
-    bottlenecks: list[BottleneckGradient] = []
-    routed_nets_all: set[str] = set()
-    diff_pairs_meta: dict[str, dict[str, Any]] = {}
-    pair_assignments: dict[str, tuple[str, str]] = {}
-    assigned_mates: dict[str, str] = {}
-    # Track bound differential polarity vectors `(px - cx, py - cy)` at shared AnchorNodes
-    # so multi-span differential routes preserve P/N side continuity across waypoints.
-    anchor_p_offset: dict[tuple[str, str, str], Point2D] = {}
-    span_ledgers: list[dict[str, Any]] = []
 
-    for span in spans_to_route:
-        check_solver_cancelled()
-        # Resolve target nets & differential pair classification
-        eff_pair = span.pair or config.pair
-        eff_nets = span.nets or config.nets
-        is_diff = False
-        pair_name: str | None = None
-        resolved_nets: tuple[str, ...] = ()
+def _resolve_span_routing_context(
+    state: _AnchorPlanState,
+    config: AnchorRouteConfig,
+    span: SpanSpec,
+) -> _ResolvedSpanContext | None:
+    """Resolve target nets, pair binding, and via-anchors for one span."""
+    eff_pair = span.pair or config.pair
+    eff_nets = span.nets or config.nets
+    is_diff = False
+    pair_name: str | None = None
+    resolved_nets: tuple[str, ...] = ()
 
-        if eff_pair and eff_pair.lower() in pair_by_name:
-            p_name, pos_n, neg_n = pair_by_name[eff_pair.lower()]
-            is_diff = True
-            pair_name = p_name
-            resolved_nets = (pos_n, neg_n)
-        elif len(eff_nets) == 2 and frozenset(eff_nets) in pair_by_netset:
-            p_name, pos_n, neg_n = pair_by_netset[frozenset(eff_nets)]
-            is_diff = True
-            pair_name = p_name
-            resolved_nets = (pos_n, neg_n)
-        elif eff_pair and len(set(eff_nets)) == len(eff_nets) == 2:
-            is_diff = True
-            pair_name = eff_pair
-            resolved_nets = (eff_nets[0], eff_nets[1])
-        elif eff_nets:
-            resolved_nets = tuple(eff_nets)
-        elif not eff_pair and len(detected_pairs) == 1:
-            p_name, pos_n, neg_n = detected_pairs[0]
-            is_diff = True
-            pair_name = p_name
-            resolved_nets = (pos_n, neg_n)
+    if eff_pair and eff_pair.lower() in state.pair_by_name:
+        p_name, pos_n, neg_n = state.pair_by_name[eff_pair.lower()]
+        is_diff = True
+        pair_name = p_name
+        resolved_nets = (pos_n, neg_n)
+    elif len(eff_nets) == 2 and frozenset(eff_nets) in state.pair_by_netset:
+        p_name, pos_n, neg_n = state.pair_by_netset[frozenset(eff_nets)]
+        is_diff = True
+        pair_name = p_name
+        resolved_nets = (pos_n, neg_n)
+    elif eff_pair and len(set(eff_nets)) == len(eff_nets) == 2:
+        is_diff = True
+        pair_name = eff_pair
+        resolved_nets = (eff_nets[0], eff_nets[1])
+    elif eff_nets:
+        resolved_nets = tuple(eff_nets)
+    elif not eff_pair and len(state.detected_pairs) == 1:
+        p_name, pos_n, neg_n = state.detected_pairs[0]
+        is_diff = True
+        pair_name = p_name
+        resolved_nets = (pos_n, neg_n)
 
-        if eff_pair and (not is_diff or (eff_nets and set(resolved_nets) != set(eff_nets))):
+    if eff_pair and (not is_diff or (eff_nets and set(resolved_nets) != set(eff_nets))):
+        resolved_nets = ()
+    if is_diff and resolved_nets and pair_name:
+        p, n = resolved_nets
+        if (
+            state.pair_assignments.get(pair_name.casefold(), (p, n)) != (p, n)
+            or state.assigned_mates.get(p, n) != n
+            or state.assigned_mates.get(n, p) != p
+        ):
             resolved_nets = ()
-        if is_diff and resolved_nets and pair_name:
-            p, n = resolved_nets
-            if (
-                pair_assignments.get(pair_name.casefold(), (p, n)) != (p, n)
-                or assigned_mates.get(p, n) != n
-                or assigned_mates.get(n, p) != p
-            ):
-                resolved_nets = ()
-            else:
-                pair_assignments[pair_name.casefold()] = (p, n)
-                assigned_mates.update({p: n, n: p})
-        needs_pair = (
-            not is_diff
-            and len(resolved_nets) == 2
-            and any(
-                isinstance(ep, str)
-                and ("," in ep or "|" in ep or "/" in ep)
-                and ep not in anchor_map
-                for ep in (span.start_endpoint, span.end_endpoint)
-            )
+        else:
+            state.pair_assignments[pair_name.casefold()] = (p, n)
+            state.assigned_mates.update({p: n, n: p})
+    needs_pair = (
+        not is_diff
+        and len(resolved_nets) == 2
+        and any(
+            isinstance(ep, str)
+            and ("," in ep or "|" in ep or "/" in ep)
+            and ep not in state.anchor_map
+            for ep in (span.start_endpoint, span.end_endpoint)
         )
-        if not resolved_nets or needs_pair:
-            span_reports.append(
-                SpanReport(
-                    span_id=span.span_id,
-                    role=span.role,
-                    nets=resolved_nets,
-                    layer=default_layer,
-                    status="blocked",
-                    width_mm=0.2,
-                    tune_allowed=span.constraints.tune_allowed,
-                    lock=span.constraints.lock,
-                    differential=needs_pair,
-                    blocked_reason=(
-                        "Explicit paired pads need a pair name (--pair) and two nets."
-                        if needs_pair
-                        else "Unable to resolve target nets or differential pair for span."
-                    ),
-                )
-            )
-            continue
-
-        # Resolve via-anchors
-        via_nodes: list[AnchorNode] = []
-        missing_anchor: str | None = None
-        for aid in span.via_anchors:
-            if aid not in anchor_map:
-                missing_anchor = aid
-                break
-            via_nodes.append(anchor_map[aid])
-        if missing_anchor is not None:
-            span_reports.append(
-                SpanReport(
-                    span_id=span.span_id,
-                    role=span.role,
-                    nets=resolved_nets,
-                    layer=default_layer,
-                    status="blocked",
-                    width_mm=0.2,
-                    tune_allowed=span.constraints.tune_allowed,
-                    lock=span.constraints.lock,
-                    blocked_reason=f"Unknown anchor node_id '{missing_anchor}'.",
-                )
-            )
-            continue
-
-        # Approximate opposite waypoint coordinates for flow-through ESD side disambiguation
-        first_toward = (
-            (via_nodes[0].x_mm, via_nodes[0].y_mm)
-            if via_nodes
-            else _approx_endpoint_xy(working_board, span.end_endpoint, resolved_nets, anchor_map)
-        )
-        last_toward = (
-            (via_nodes[-1].x_mm, via_nodes[-1].y_mm)
-            if via_nodes
-            else _approx_endpoint_xy(working_board, span.start_endpoint, resolved_nets, anchor_map)
-        )
-
-        corner_style: CornerStyle = span.constraints.corner_style or config.style
-        eff_clr = (
-            float(span.constraints.clearance_mm)
-            if span.constraints.clearance_mm is not None
-            else min_clr_board
-        )
-
-        if is_diff:
-            pos_net, neg_net = resolved_nets[0], resolved_nets[1]
-            ep_start = _resolve_diff_endpoint(
-                working_board,
-                span.start_endpoint,
-                pos_net,
-                neg_net,
-                anchor_map,
-                esd_by_ref_net,
-                first_toward,
-            )
-            ep_end = _resolve_diff_endpoint(
-                working_board,
-                span.end_endpoint,
-                pos_net,
-                neg_net,
-                anchor_map,
-                esd_by_ref_net,
-                last_toward,
-            )
-            if ep_start is None or ep_end is None:
-                span_reports.append(
-                    SpanReport(
-                        span_id=span.span_id,
-                        role=span.role,
-                        nets=resolved_nets,
-                        layer=default_layer,
-                        status="blocked",
-                        width_mm=0.2,
-                        tune_allowed=span.constraints.tune_allowed,
-                        lock=span.constraints.lock,
-                        differential=True,
-                        blocked_reason="; ".join(
-                            _endpoint_problem(working_board, ep, pos_net, neg_net)
-                            for ep, resolved in (
-                                (span.start_endpoint, ep_start),
-                                (span.end_endpoint, ep_end),
-                            )
-                            if resolved is None
-                        ),
-                    )
-                )
-                continue
-
-            span_layer, layer_error = resolve_span_layer(
-                working_board, ep_start, ep_end, via_nodes, default_layer
-            )
-            if ep_start.center_mm == ep_end.center_mm and not via_nodes:
-                layer_error = "Start and end coincide. Select distinct endpoints."
-            if layer_error:
-                span_reports.append(
-                    SpanReport(
-                        span_id=span.span_id,
-                        role=span.role,
-                        nets=resolved_nets,
-                        layer=span_layer,
-                        status="blocked",
-                        width_mm=0.0,
-                        differential=True,
-                        tune_allowed=span.constraints.tune_allowed,
-                        lock=span.constraints.lock,
-                        blocked_reason=layer_error,
-                    )
-                )
-                continue
-            width_mm, gap_mm_opt, target_z, computed_z = resolve_span_geometry(
-                working_board,
-                span_layer,
-                is_diff=True,
+    )
+    if not resolved_nets or needs_pair:
+        state.span_reports.append(
+            SpanReport(
+                span_id=span.span_id,
+                role=span.role,
                 nets=resolved_nets,
-                pair_name=pair_name,
-                constraints=span.constraints,
+                layer=state.default_layer,
+                status="blocked",
+                width_mm=0.2,
+                tune_allowed=span.constraints.tune_allowed,
+                lock=span.constraints.lock,
+                differential=needs_pair,
+                blocked_reason=(
+                    "Explicit paired pads need a pair name (--pair) and two nets."
+                    if needs_pair
+                    else "Unable to resolve target nets or differential pair for span."
+                ),
             )
-            gap_mm = gap_mm_opt if gap_mm_opt is not None else max(eff_clr, 0.15)
-            coupled_pitch = width_mm + gap_mm
-            half_pitch = 0.5 * coupled_pitch
-            # Obstacle shapes already carry their own copper/hole/edge clearance.
-            env_half = width_mm + 0.5 * gap_mm
-            span_keepouts = config.extra_keepouts_mm + local_keepouts.get(span.span_id, ())
+        )
+        return None
 
-            # Symmetric pad fanouts at start / end when endpoints are component pads
-            start_p_fan: list[Point2D] = []
-            start_n_fan: list[Point2D] = []
-            end_p_fan: list[Point2D] = []
-            end_n_fan: list[Point2D] = []
-            esd_refs: list[str] = []
-            if ep_start.esd_refdes:
-                esd_refs.append(ep_start.esd_refdes)
-            if ep_end.esd_refdes and ep_end.esd_refdes not in esd_refs:
-                esd_refs.append(ep_end.esd_refdes)
-
-            start_c = ep_start.center_mm
-            end_c = ep_end.center_mm
-            start_fwd: Point2D | None = None
-            end_fwd: Point2D | None = None
-            p_side_start = 1.0
-            p_side_end = 1.0
-            start_lead, end_lead = (
-                (None, None)
-                if via_nodes
-                else _opposed_leads(ep_start, ep_end, coupled_pitch, width_mm)
+    # Resolve via-anchors
+    via_nodes: list[AnchorNode] = []
+    missing_anchor: str | None = None
+    for aid in span.via_anchors:
+        if aid not in state.anchor_map:
+            missing_anchor = aid
+            break
+        via_nodes.append(state.anchor_map[aid])
+    if missing_anchor is not None:
+        state.span_reports.append(
+            SpanReport(
+                span_id=span.span_id,
+                role=span.role,
+                nets=resolved_nets,
+                layer=state.default_layer,
+                status="blocked",
+                width_mm=0.2,
+                tune_allowed=span.constraints.tune_allowed,
+                lock=span.constraints.lock,
+                blocked_reason=f"Unknown anchor node_id '{missing_anchor}'.",
             )
+        )
+        return None
 
-            has_start_pads = ep_start.pad_p is not None and ep_start.pad_n is not None
-            has_end_pads = ep_end.pad_p is not None and ep_end.pad_n is not None
-            if has_start_pads:
-                tgt = (via_nodes[0].x_mm, via_nodes[0].y_mm) if via_nodes else ep_end.center_mm
-                start_p_fan, start_n_fan, start_c, start_fwd = _build_symmetric_diff_fanout(
-                    ep_start.pad_p, ep_start.pad_n, tgt, coupled_pitch, start_lead
-                )
-                # Left normal of start_fwd is (-fwd_y, fwd_x)
-                lnx, lny = -start_fwd[1], start_fwd[0]
-                dp_dot = (start_p_fan[-1][0] - start_c[0]) * lnx + (
-                    start_p_fan[-1][1] - start_c[1]
-                ) * lny
-                p_side_start = 1.0 if dp_dot >= 0.0 else -1.0
+    # Approximate opposite waypoint coordinates for flow-through ESD side disambiguation
+    first_toward = (
+        (via_nodes[0].x_mm, via_nodes[0].y_mm)
+        if via_nodes
+        else _approx_endpoint_xy(
+            state.working_board, span.end_endpoint, resolved_nets, state.anchor_map
+        )
+    )
+    last_toward = (
+        (via_nodes[-1].x_mm, via_nodes[-1].y_mm)
+        if via_nodes
+        else _approx_endpoint_xy(
+            state.working_board, span.start_endpoint, resolved_nets, state.anchor_map
+        )
+    )
 
-            if has_end_pads:
-                tgt = (via_nodes[-1].x_mm, via_nodes[-1].y_mm) if via_nodes else start_c
-                end_p_fan, end_n_fan, end_c, end_fwd = _build_symmetric_diff_fanout(
-                    ep_end.pad_p, ep_end.pad_n, tgt, coupled_pitch, end_lead
-                )
-                # End fanout points *toward* start_c, so forward along the span is -end_fwd
-                efx, efy = -end_fwd[0], -end_fwd[1]
-                lnx, lny = -efy, efx
-                dp_dot = (end_p_fan[-1][0] - end_c[0]) * lnx + (end_p_fan[-1][1] - end_c[1]) * lny
-                p_side_end = 1.0 if dp_dot >= 0.0 else -1.0
+    corner_style: CornerStyle = span.constraints.corner_style or config.style
+    eff_clr = (
+        float(span.constraints.clearance_mm)
+        if span.constraints.clearance_mm is not None
+        else state.min_clr_board
+    )
+    return _ResolvedSpanContext(
+        is_diff=is_diff,
+        pair_name=pair_name,
+        resolved_nets=resolved_nets,
+        via_nodes=via_nodes,
+        first_toward=first_toward,
+        last_toward=last_toward,
+        corner_style=corner_style,
+        eff_clr=eff_clr,
+    )
 
-            if not has_start_pads:
-                bound_s = (
-                    anchor_p_offset.get((str(span.start_endpoint), pos_net, neg_net))
-                    if isinstance(span.start_endpoint, str)
-                    else None
-                )
-                if bound_s is not None:
-                    tgt = (via_nodes[0].x_mm, via_nodes[0].y_mm) if via_nodes else end_c
-                    fx, fy = tgt[0] - start_c[0], tgt[1] - start_c[1]
-                    lnx, lny = -fy, fx
-                    if abs(bound_s[0] * lnx + bound_s[1] * lny) > 1e-9:
-                        p_side_start = 1.0 if (bound_s[0] * lnx + bound_s[1] * lny) >= 0.0 else -1.0
-                elif has_end_pads:
-                    p_side_start = p_side_end
-            if not has_end_pads:
-                bound_e = (
-                    anchor_p_offset.get((str(span.end_endpoint), pos_net, neg_net))
-                    if isinstance(span.end_endpoint, str)
-                    else None
-                )
-                if bound_e is not None:
-                    src = (via_nodes[-1].x_mm, via_nodes[-1].y_mm) if via_nodes else start_c
-                    fx, fy = end_c[0] - src[0], end_c[1] - src[1]
-                    lnx, lny = -fy, fx
-                    if abs(bound_e[0] * lnx + bound_e[1] * lny) > 1e-9:
-                        p_side_end = 1.0 if (bound_e[0] * lnx + bound_e[1] * lny) >= 0.0 else -1.0
-                    if not has_start_pads and bound_s is None:
-                        p_side_start = p_side_end
-                else:
-                    p_side_end = p_side_start
 
-            # Build layer-segmented waypoint chain (handling via_pair layer transitions)
-            # Add a short straight lead-in/lead-out along start_fwd / -end_fwd when fanouts exist
-            # so the offset centerline connects flush with fanout exits (zero acute hooks/loops).
-            lead_mm = max(0.35, 1.5 * coupled_pitch)
-            route_start_c = (
-                (start_c[0] + lead_mm * start_fwd[0], start_c[1] + lead_mm * start_fwd[1])
-                if start_fwd is not None
-                and math.hypot(end_c[0] - start_c[0], end_c[1] - start_c[1]) > 2.5 * lead_mm
-                else start_c
+def _route_diff_span(
+    state: _AnchorPlanState,
+    config: AnchorRouteConfig,
+    span: SpanSpec,
+    ctx: _ResolvedSpanContext,
+    alternate_spans: frozenset[str],
+    local_keepouts: Mapping[str, tuple[tuple[float, float, float], ...]],
+) -> None:
+    """Route a differential-pair span, applying patches and recording its `SpanReport`."""
+    default_layer = state.default_layer
+    min_clr_board = state.min_clr_board
+    anchor_map = state.anchor_map
+    esd_by_ref_net = state.esd_by_ref_net
+    all_patches = state.all_patches
+    warnings = state.warnings
+    patch_counter = state.patch_counter
+    span_reports = state.span_reports
+    bottlenecks = state.bottlenecks
+    routed_nets_all = state.routed_nets_all
+    diff_pairs_meta = state.diff_pairs_meta
+    anchor_p_offset = state.anchor_p_offset
+    span_ledgers = state.span_ledgers
+    pair_name = ctx.pair_name
+    resolved_nets = ctx.resolved_nets
+    via_nodes = ctx.via_nodes
+    first_toward = ctx.first_toward
+    last_toward = ctx.last_toward
+    corner_style = ctx.corner_style
+    eff_clr = ctx.eff_clr
+
+    pos_net, neg_net = resolved_nets[0], resolved_nets[1]
+    ep_start = _resolve_diff_endpoint(
+        state.working_board,
+        span.start_endpoint,
+        pos_net,
+        neg_net,
+        anchor_map,
+        esd_by_ref_net,
+        first_toward,
+    )
+    ep_end = _resolve_diff_endpoint(
+        state.working_board,
+        span.end_endpoint,
+        pos_net,
+        neg_net,
+        anchor_map,
+        esd_by_ref_net,
+        last_toward,
+    )
+    if ep_start is None or ep_end is None:
+        span_reports.append(
+            SpanReport(
+                span_id=span.span_id,
+                role=span.role,
+                nets=resolved_nets,
+                layer=default_layer,
+                status="blocked",
+                width_mm=0.2,
+                tune_allowed=span.constraints.tune_allowed,
+                lock=span.constraints.lock,
+                differential=True,
+                blocked_reason="; ".join(
+                    _endpoint_problem(state.working_board, ep, pos_net, neg_net)
+                    for ep, resolved in (
+                        (span.start_endpoint, ep_start),
+                        (span.end_endpoint, ep_end),
+                    )
+                    if resolved is None
+                ),
             )
-            route_end_c = (
-                (end_c[0] + lead_mm * end_fwd[0], end_c[1] + lead_mm * end_fwd[1])
-                if end_fwd is not None
-                and math.hypot(end_c[0] - start_c[0], end_c[1] - start_c[1]) > 2.5 * lead_mm
-                else end_c
+        )
+        return
+
+    span_layer, layer_error = resolve_span_layer(
+        state.working_board, ep_start, ep_end, via_nodes, default_layer
+    )
+    if ep_start.center_mm == ep_end.center_mm and not via_nodes:
+        layer_error = "Start and end coincide. Select distinct endpoints."
+    if layer_error:
+        span_reports.append(
+            SpanReport(
+                span_id=span.span_id,
+                role=span.role,
+                nets=resolved_nets,
+                layer=span_layer,
+                status="blocked",
+                width_mm=0.0,
+                differential=True,
+                tune_allowed=span.constraints.tune_allowed,
+                lock=span.constraints.lock,
+                blocked_reason=layer_error,
             )
-            layer_chains: list[tuple[str, list[Point2D], AnchorNode | None]] = []
-            cur_layer = span_layer
-            cur_wps: list[Point2D] = [route_start_c]
-            for vn in via_nodes:
-                cur_wps.append((vn.x_mm, vn.y_mm))
-                if vn.kind == "via_pair" and vn.via_to_layer and vn.via_to_layer != cur_layer:
-                    layer_chains.append((cur_layer, cur_wps, vn))
-                    cur_layer = vn.via_to_layer
-                    cur_wps = [(vn.x_mm, vn.y_mm)]
-            cur_wps.append(route_end_c)
-            layer_chains.append((cur_layer, cur_wps, None))
+        )
+        return
+    width_mm, gap_mm_opt, target_z, computed_z = resolve_span_geometry(
+        state.working_board,
+        span_layer,
+        is_diff=True,
+        nets=resolved_nets,
+        pair_name=pair_name,
+        constraints=span.constraints,
+    )
+    gap_mm = gap_mm_opt if gap_mm_opt is not None else max(eff_clr, 0.15)
+    coupled_pitch = width_mm + gap_mm
+    half_pitch = 0.5 * coupled_pitch
+    # Obstacle shapes already carry their own copper/hole/edge clearance.
+    env_half = width_mm + 0.5 * gap_mm
+    span_keepouts = config.extra_keepouts_mm + local_keepouts.get(span.span_id, ())
 
-            tracks_payload: list[dict[str, Any]] = []
-            vias_payload: list[dict[str, Any]] = []
-            len_p = 0.0
-            len_n = 0.0
-            span_blocked: str | None = None
-            span_warnings: list[str] = []
-            own_nets_fs = frozenset((pos_net, neg_net))
-            polarity_crossover = p_side_start != p_side_end
-            if polarity_crossover:
-                span_warnings.append(
-                    f"Differential polarity crossover detected on {span.span_id} "
-                    f"({pos_net}/{neg_net}); consider a via_pair layer swap or pin-swap."
+    # Symmetric pad fanouts at start / end when endpoints are component pads
+    start_p_fan: list[Point2D] = []
+    start_n_fan: list[Point2D] = []
+    end_p_fan: list[Point2D] = []
+    end_n_fan: list[Point2D] = []
+    esd_refs: list[str] = []
+    if ep_start.esd_refdes:
+        esd_refs.append(ep_start.esd_refdes)
+    if ep_end.esd_refdes and ep_end.esd_refdes not in esd_refs:
+        esd_refs.append(ep_end.esd_refdes)
+
+    start_c = ep_start.center_mm
+    end_c = ep_end.center_mm
+    start_fwd: Point2D | None = None
+    end_fwd: Point2D | None = None
+    p_side_start = 1.0
+    p_side_end = 1.0
+    start_lead, end_lead = (
+        (None, None)
+        if via_nodes
+        else _opposed_leads(ep_start, ep_end, coupled_pitch, width_mm)
+    )
+
+    has_start_pads = ep_start.pad_p is not None and ep_start.pad_n is not None
+    has_end_pads = ep_end.pad_p is not None and ep_end.pad_n is not None
+    if has_start_pads:
+        tgt = (via_nodes[0].x_mm, via_nodes[0].y_mm) if via_nodes else ep_end.center_mm
+        start_p_fan, start_n_fan, start_c, start_fwd = _build_symmetric_diff_fanout(
+            ep_start.pad_p, ep_start.pad_n, tgt, coupled_pitch, start_lead
+        )
+        # Left normal of start_fwd is (-fwd_y, fwd_x)
+        lnx, lny = -start_fwd[1], start_fwd[0]
+        dp_dot = (start_p_fan[-1][0] - start_c[0]) * lnx + (
+            start_p_fan[-1][1] - start_c[1]
+        ) * lny
+        p_side_start = 1.0 if dp_dot >= 0.0 else -1.0
+
+    if has_end_pads:
+        tgt = (via_nodes[-1].x_mm, via_nodes[-1].y_mm) if via_nodes else start_c
+        end_p_fan, end_n_fan, end_c, end_fwd = _build_symmetric_diff_fanout(
+            ep_end.pad_p, ep_end.pad_n, tgt, coupled_pitch, end_lead
+        )
+        # End fanout points *toward* start_c, so forward along the span is -end_fwd
+        efx, efy = -end_fwd[0], -end_fwd[1]
+        lnx, lny = -efy, efx
+        dp_dot = (end_p_fan[-1][0] - end_c[0]) * lnx + (end_p_fan[-1][1] - end_c[1]) * lny
+        p_side_end = 1.0 if dp_dot >= 0.0 else -1.0
+
+    if not has_start_pads:
+        bound_s = (
+            anchor_p_offset.get((str(span.start_endpoint), pos_net, neg_net))
+            if isinstance(span.start_endpoint, str)
+            else None
+        )
+        if bound_s is not None:
+            tgt = (via_nodes[0].x_mm, via_nodes[0].y_mm) if via_nodes else end_c
+            fx, fy = tgt[0] - start_c[0], tgt[1] - start_c[1]
+            lnx, lny = -fy, fx
+            if abs(bound_s[0] * lnx + bound_s[1] * lny) > 1e-9:
+                p_side_start = 1.0 if (bound_s[0] * lnx + bound_s[1] * lny) >= 0.0 else -1.0
+        elif has_end_pads:
+            p_side_start = p_side_end
+    if not has_end_pads:
+        bound_e = (
+            anchor_p_offset.get((str(span.end_endpoint), pos_net, neg_net))
+            if isinstance(span.end_endpoint, str)
+            else None
+        )
+        if bound_e is not None:
+            src = (via_nodes[-1].x_mm, via_nodes[-1].y_mm) if via_nodes else start_c
+            fx, fy = end_c[0] - src[0], end_c[1] - src[1]
+            lnx, lny = -fy, fx
+            if abs(bound_e[0] * lnx + bound_e[1] * lny) > 1e-9:
+                p_side_end = 1.0 if (bound_e[0] * lnx + bound_e[1] * lny) >= 0.0 else -1.0
+            if not has_start_pads and bound_s is None:
+                p_side_start = p_side_end
+        else:
+            p_side_end = p_side_start
+
+    # Build layer-segmented waypoint chain (handling via_pair layer transitions)
+    # Add a short straight lead-in/lead-out along start_fwd / -end_fwd when fanouts exist
+    # so the offset centerline connects flush with fanout exits (zero acute hooks/loops).
+    lead_mm = max(0.35, 1.5 * coupled_pitch)
+    route_start_c = (
+        (start_c[0] + lead_mm * start_fwd[0], start_c[1] + lead_mm * start_fwd[1])
+        if start_fwd is not None
+        and math.hypot(end_c[0] - start_c[0], end_c[1] - start_c[1]) > 2.5 * lead_mm
+        else start_c
+    )
+    route_end_c = (
+        (end_c[0] + lead_mm * end_fwd[0], end_c[1] + lead_mm * end_fwd[1])
+        if end_fwd is not None
+        and math.hypot(end_c[0] - start_c[0], end_c[1] - start_c[1]) > 2.5 * lead_mm
+        else end_c
+    )
+    layer_chains: list[tuple[str, list[Point2D], AnchorNode | None]] = []
+    cur_layer = span_layer
+    cur_wps: list[Point2D] = [route_start_c]
+    for vn in via_nodes:
+        cur_wps.append((vn.x_mm, vn.y_mm))
+        if vn.kind == "via_pair" and vn.via_to_layer and vn.via_to_layer != cur_layer:
+            layer_chains.append((cur_layer, cur_wps, vn))
+            cur_layer = vn.via_to_layer
+            cur_wps = [(vn.x_mm, vn.y_mm)]
+    cur_wps.append(route_end_c)
+    layer_chains.append((cur_layer, cur_wps, None))
+
+    tracks_payload: list[dict[str, Any]] = []
+    vias_payload: list[dict[str, Any]] = []
+    len_p = 0.0
+    len_n = 0.0
+    span_blocked: str | None = None
+    span_warnings: list[str] = []
+    own_nets_fs = frozenset((pos_net, neg_net))
+    polarity_crossover = p_side_start != p_side_end
+    if polarity_crossover:
+        span_warnings.append(
+            f"Differential polarity crossover detected on {span.span_id} "
+            f"({pos_net}/{neg_net}); consider a via_pair layer swap or pin-swap."
+        )
+
+    exempt_pts: list[Point2D] = []
+    if ep_start.pad_p:
+        exempt_pts.append((ep_start.pad_p.x_mm, ep_start.pad_p.y_mm))
+    if ep_start.pad_n:
+        exempt_pts.append((ep_start.pad_n.x_mm, ep_start.pad_n.y_mm))
+    if ep_end.pad_p:
+        exempt_pts.append((ep_end.pad_p.x_mm, ep_end.pad_p.y_mm))
+    if ep_end.pad_n:
+        exempt_pts.append((ep_end.pad_n.x_mm, ep_end.pad_n.y_mm))
+
+    for chain_idx, (c_layer, wps, via_anchor) in enumerate(layer_chains):
+        full_centerline: list[Point2D] = []
+        for wp_i in range(len(wps) - 1):
+            pt_a, pt_b = wps[wp_i], wps[wp_i + 1]
+            obs = _build_layer_obstacle_index(
+                state.working_board,
+                c_layer,
+                own_nets_fs,
+                env_half,
+                eff_clr,
+                span_keepouts,
+                config.avoid_nodes_mm,
+                exempt_pts,
+            )
+            # Try relocating standalone GND vias if direct path is blocked only by them
+            if config.relocate_gnd_vias and not _path_is_clear(
+                obs, LineString((pt_a, pt_b)), env_half
+            ):
+                reloc_patches = _try_relocate_blocking_gnd_vias(
+                    state.working_board,
+                    c_layer,
+                    LineString((pt_a, pt_b)),
+                    env_half,
+                    eff_clr,
+                    patch_counter,
                 )
-
-            exempt_pts: list[Point2D] = []
-            if ep_start.pad_p:
-                exempt_pts.append((ep_start.pad_p.x_mm, ep_start.pad_p.y_mm))
-            if ep_start.pad_n:
-                exempt_pts.append((ep_start.pad_n.x_mm, ep_start.pad_n.y_mm))
-            if ep_end.pad_p:
-                exempt_pts.append((ep_end.pad_p.x_mm, ep_end.pad_p.y_mm))
-            if ep_end.pad_n:
-                exempt_pts.append((ep_end.pad_n.x_mm, ep_end.pad_n.y_mm))
-
-            for chain_idx, (c_layer, wps, via_anchor) in enumerate(layer_chains):
-                full_centerline: list[Point2D] = []
-                for wp_i in range(len(wps) - 1):
-                    pt_a, pt_b = wps[wp_i], wps[wp_i + 1]
+                if reloc_patches:
+                    state.working_board, _ = apply_patches_to_geometry(
+                        state.working_board, reloc_patches
+                    )
+                    all_patches.extend(reloc_patches)
                     obs = _build_layer_obstacle_index(
-                        working_board,
+                        state.working_board,
                         c_layer,
                         own_nets_fs,
                         env_half,
@@ -2517,517 +2596,537 @@ def _plan_once(
                         config.avoid_nodes_mm,
                         exempt_pts,
                     )
-                    # Try relocating standalone GND vias if direct path is blocked only by them
-                    if config.relocate_gnd_vias and not _path_is_clear(
-                        obs, LineString((pt_a, pt_b)), env_half
-                    ):
-                        reloc_patches = _try_relocate_blocking_gnd_vias(
-                            working_board,
-                            c_layer,
-                            LineString((pt_a, pt_b)),
-                            env_half,
-                            eff_clr,
-                            patch_counter,
-                        )
-                        if reloc_patches:
-                            working_board, _ = apply_patches_to_geometry(
-                                working_board, reloc_patches
-                            )
-                            all_patches.extend(reloc_patches)
-                            obs = _build_layer_obstacle_index(
-                                working_board,
-                                c_layer,
-                                own_nets_fs,
-                                env_half,
-                                eff_clr,
-                                span_keepouts,
-                                config.avoid_nodes_mm,
-                                exempt_pts,
-                            )
 
-                    entry_d = (
-                        _dir_index_between(full_centerline[-2], full_centerline[-1])
-                        if len(full_centerline) >= 2
-                        else None
-                    )
-                    leg_pts, closest_pt = _route_octilinear_leg(
-                        obs,
-                        pt_a,
-                        pt_b,
-                        env_half,
-                        entry_dir=entry_d,
-                        alternate=span.span_id in alternate_spans,
-                        validate_connectors=True,
-                    )
-                    if leg_pts is None:
-                        grad = _compute_bottleneck_gradient(
-                            span.span_id, obs, pt_a, pt_b, closest_pt, env_half
-                        )
-                        bottlenecks.append(grad)
-                        span_blocked = (
-                            f"Corridor pinched on {c_layer} near "
-                            f"({grad.at_mm[0]:.2f}, {grad.at_mm[1]:.2f}): "
-                            f"throat {grad.throat_width_mm:.2f} mm < required "
-                            f"{grad.required_envelope_mm:.2f} mm."
-                        )
-                        break
-                    if not full_centerline:
-                        full_centerline.extend(leg_pts)
-                    else:
-                        full_centerline.extend(leg_pts[1:])
-
-                if span_blocked is not None:
-                    break
-
-                # Prepend/append exact fanout centerline anchor points so tangents match fanout
-                if chain_idx == 0 and route_start_c != start_c:
-                    full_centerline = [start_c, *full_centerline]
-                if chain_idx == len(layer_chains) - 1 and route_end_c != end_c:
-                    full_centerline = [*full_centerline, end_c]
-
-                # If no start fanout set p_side_start, infer from start_c -> end_c
-                p_l, p_a, pl_c, n_l, n_a, nl_c = _concentric_diff_primitives(
-                    full_centerline, half_pitch, p_side_start, width_mm, corner_style
+            entry_d = (
+                _dir_index_between(full_centerline[-2], full_centerline[-1])
+                if len(full_centerline) >= 2
+                else None
+            )
+            leg_pts, closest_pt = _route_octilinear_leg(
+                obs,
+                pt_a,
+                pt_b,
+                env_half,
+                entry_dir=entry_d,
+                alternate=span.span_id in alternate_spans,
+                validate_connectors=True,
+            )
+            if leg_pts is None:
+                grad = _compute_bottleneck_gradient(
+                    span.span_id, obs, pt_a, pt_b, closest_pt, env_half
                 )
-
-                # Prepend start symmetric fanout on first layer chain
-                if chain_idx == 0 and start_p_fan and start_n_fan:
-                    fp_l, fp_a, fp_len = _fillet_polyline_to_primitives(
-                        start_p_fan, width_mm, corner_style="45deg"
-                    )
-                    fn_l, fn_a, fn_len = _fillet_polyline_to_primitives(
-                        start_n_fan, width_mm, corner_style="45deg"
-                    )
-                    # Connect fanout exit to centerline offset start if slightly separated
-                    if p_l:
-                        p_join_end = (p_l[0][0], p_l[0][1])
-                    elif p_a:
-                        p_join_end = (p_a[0][0], p_a[0][1])
-                    else:
-                        p_join_end = start_p_fan[-1]
-                    if (
-                        math.hypot(
-                            p_join_end[0] - start_p_fan[-1][0], p_join_end[1] - start_p_fan[-1][1]
-                        )
-                        > 1e-4
-                    ):
-                        fp_l.append(
-                            [
-                                round(start_p_fan[-1][0], 4),
-                                round(start_p_fan[-1][1], 4),
-                                round(p_join_end[0], 4),
-                                round(p_join_end[1], 4),
-                            ]
-                        )
-                        fp_len += math.hypot(
-                            p_join_end[0] - start_p_fan[-1][0], p_join_end[1] - start_p_fan[-1][1]
-                        )
-                    if n_l:
-                        n_join_end = (n_l[0][0], n_l[0][1])
-                    elif n_a:
-                        n_join_end = (n_a[0][0], n_a[0][1])
-                    else:
-                        n_join_end = start_n_fan[-1]
-                    if (
-                        math.hypot(
-                            n_join_end[0] - start_n_fan[-1][0], n_join_end[1] - start_n_fan[-1][1]
-                        )
-                        > 1e-4
-                    ):
-                        fn_l.append(
-                            [
-                                round(start_n_fan[-1][0], 4),
-                                round(start_n_fan[-1][1], 4),
-                                round(n_join_end[0], 4),
-                                round(n_join_end[1], 4),
-                            ]
-                        )
-                        fn_len += math.hypot(
-                            n_join_end[0] - start_n_fan[-1][0], n_join_end[1] - start_n_fan[-1][1]
-                        )
-                    p_l = fp_l + p_l
-                    p_a = fp_a + p_a
-                    n_l = fn_l + n_l
-                    n_a = fn_a + n_a
-                    pl_c += fp_len
-                    nl_c += fn_len
-
-                # Append end symmetric fanout on final layer chain
-                if chain_idx == len(layer_chains) - 1 and end_p_fan and end_n_fan:
-                    ep_rev = list(reversed(end_p_fan))
-                    en_rev = list(reversed(end_n_fan))
-                    ep_l, ep_a, ep_len = _fillet_polyline_to_primitives(
-                        ep_rev, width_mm, corner_style="45deg"
-                    )
-                    en_l, en_a, en_len = _fillet_polyline_to_primitives(
-                        en_rev, width_mm, corner_style="45deg"
-                    )
-                    if p_l:
-                        p_tail = (p_l[-1][2], p_l[-1][3])
-                    elif p_a:
-                        p_tail = (p_a[-1][2], p_a[-1][3])
-                    else:
-                        p_tail = ep_rev[0]
-                    if math.hypot(ep_rev[0][0] - p_tail[0], ep_rev[0][1] - p_tail[1]) > 1e-4:
-                        p_l.append(
-                            [
-                                round(p_tail[0], 4),
-                                round(p_tail[1], 4),
-                                round(ep_rev[0][0], 4),
-                                round(ep_rev[0][1], 4),
-                            ]
-                        )
-                        pl_c += math.hypot(ep_rev[0][0] - p_tail[0], ep_rev[0][1] - p_tail[1])
-                    if n_l:
-                        n_tail = (n_l[-1][2], n_l[-1][3])
-                    elif n_a:
-                        n_tail = (n_a[-1][2], n_a[-1][3])
-                    else:
-                        n_tail = en_rev[0]
-                    if math.hypot(en_rev[0][0] - n_tail[0], en_rev[0][1] - n_tail[1]) > 1e-4:
-                        n_l.append(
-                            [
-                                round(n_tail[0], 4),
-                                round(n_tail[1], 4),
-                                round(en_rev[0][0], 4),
-                                round(en_rev[0][1], 4),
-                            ]
-                        )
-                        nl_c += math.hypot(en_rev[0][0] - n_tail[0], en_rev[0][1] - n_tail[1])
-                    p_l = p_l + ep_l
-                    p_a = p_a + ep_a
-                    n_l = n_l + en_l
-                    n_a = n_a + en_a
-                    pl_c += ep_len
-                    nl_c += en_len
-
-                tracks_payload.append(
-                    {
-                        "net": pos_net,
-                        "layer": c_layer,
-                        "width_mm": width_mm,
-                        "lines_mm": p_l,
-                        "arcs_mm": p_a,
-                    }
+                bottlenecks.append(grad)
+                span_blocked = (
+                    f"Corridor pinched on {c_layer} near "
+                    f"({grad.at_mm[0]:.2f}, {grad.at_mm[1]:.2f}): "
+                    f"throat {grad.throat_width_mm:.2f} mm < required "
+                    f"{grad.required_envelope_mm:.2f} mm."
                 )
-                tracks_payload.append(
-                    {
-                        "net": neg_net,
-                        "layer": c_layer,
-                        "width_mm": width_mm,
-                        "lines_mm": n_l,
-                        "arcs_mm": n_a,
-                    }
+                break
+            if not full_centerline:
+                full_centerline.extend(leg_pts)
+            else:
+                full_centerline.extend(leg_pts[1:])
+
+        if span_blocked is not None:
+            break
+
+        # Prepend/append exact fanout centerline anchor points so tangents match fanout
+        if chain_idx == 0 and route_start_c != start_c:
+            full_centerline = [start_c, *full_centerline]
+        if chain_idx == len(layer_chains) - 1 and route_end_c != end_c:
+            full_centerline = [*full_centerline, end_c]
+
+        # If no start fanout set p_side_start, infer from start_c -> end_c
+        p_l, p_a, pl_c, n_l, n_a, nl_c = _concentric_diff_primitives(
+            full_centerline, half_pitch, p_side_start, width_mm, corner_style
+        )
+
+        # Prepend start symmetric fanout on first layer chain
+        if chain_idx == 0 and start_p_fan and start_n_fan:
+            fp_l, fp_a, fp_len = _fillet_polyline_to_primitives(
+                start_p_fan, width_mm, corner_style="45deg"
+            )
+            fn_l, fn_a, fn_len = _fillet_polyline_to_primitives(
+                start_n_fan, width_mm, corner_style="45deg"
+            )
+            # Connect fanout exit to centerline offset start if slightly separated
+            if p_l:
+                p_join_end = (p_l[0][0], p_l[0][1])
+            elif p_a:
+                p_join_end = (p_a[0][0], p_a[0][1])
+            else:
+                p_join_end = start_p_fan[-1]
+            if (
+                math.hypot(
+                    p_join_end[0] - start_p_fan[-1][0], p_join_end[1] - start_p_fan[-1][1]
                 )
-                if chain_idx:
-                    pl_c += _land_at_via(p_l, vias_payload[-2], at_start=True)
-                    nl_c += _land_at_via(n_l, vias_payload[-1], at_start=True)
-
-                # Emit symmetric via pair at via_pair anchor transition
-                if via_anchor is not None and via_anchor.via_to_layer:
-                    ulx = full_centerline[-1][0] - full_centerline[-2][0]
-                    uly = full_centerline[-1][1] - full_centerline[-2][1]
-                    ll = max(math.hypot(ulx, uly), _EPS)
-                    nlx, nly = -uly / ll, ulx / ll
-                    if via_anchor.heading_deg is not None:
-                        angle = math.radians(via_anchor.heading_deg)
-                        nlx, nly = -math.sin(angle), math.cos(angle)
-                    via_half_pitch = max(
-                        half_pitch, 0.5 * (DEFAULT_VIA_PAD_MM + max(eff_clr, min_clr_board) + 0.05)
-                    )
-                    vp_xy = (
-                        via_anchor.x_mm + p_side_start * via_half_pitch * nlx,
-                        via_anchor.y_mm + p_side_start * via_half_pitch * nly,
-                    )
-                    vn_xy = (
-                        via_anchor.x_mm - p_side_start * via_half_pitch * nlx,
-                        via_anchor.y_mm - p_side_start * via_half_pitch * nly,
-                    )
-                    vias_payload.append(
-                        {
-                            "net": pos_net,
-                            "x_mm": round(vp_xy[0], 4),
-                            "y_mm": round(vp_xy[1], 4),
-                            "drill_mm": DEFAULT_VIA_DRILL_MM,
-                            "pad_mm": DEFAULT_VIA_PAD_MM,
-                            "start_layer": c_layer,
-                            "end_layer": via_anchor.via_to_layer,
-                        }
-                    )
-                    vias_payload.append(
-                        {
-                            "net": neg_net,
-                            "x_mm": round(vn_xy[0], 4),
-                            "y_mm": round(vn_xy[1], 4),
-                            "drill_mm": DEFAULT_VIA_DRILL_MM,
-                            "pad_mm": DEFAULT_VIA_PAD_MM,
-                            "start_layer": c_layer,
-                            "end_layer": via_anchor.via_to_layer,
-                        }
-                    )
-
-                    pl_c += _land_at_via(p_l, vias_payload[-2], at_start=False)
-                    nl_c += _land_at_via(n_l, vias_payload[-1], at_start=False)
-                len_p += pl_c
-                len_n += nl_c
-
-            if span_blocked is not None:
-                span_reports.append(
-                    SpanReport(
-                        span_id=span.span_id,
-                        role=span.role,
-                        nets=resolved_nets,
-                        layer=span_layer,
-                        status="blocked",
-                        width_mm=width_mm,
-                        gap_mm=gap_mm,
-                        target_impedance_ohm=target_z,
-                        computed_impedance_ohm=computed_z,
-                        tune_allowed=span.constraints.tune_allowed,
-                        lock=span.constraints.lock,
-                        differential=True,
-                        polarity_crossover=polarity_crossover,
-                        esd_split_refdes=tuple(esd_refs),
-                        warnings=tuple(span_warnings),
-                        blocked_reason=span_blocked,
-                    )
+                > 1e-4
+            ):
+                fp_l.append(
+                    [
+                        round(start_p_fan[-1][0], 4),
+                        round(start_p_fan[-1][1], 4),
+                        round(p_join_end[0], 4),
+                        round(p_join_end[1], 4),
+                    ]
                 )
-                continue
+                fp_len += math.hypot(
+                    p_join_end[0] - start_p_fan[-1][0], p_join_end[1] - start_p_fan[-1][1]
+                )
+            if n_l:
+                n_join_end = (n_l[0][0], n_l[0][1])
+            elif n_a:
+                n_join_end = (n_a[0][0], n_a[0][1])
+            else:
+                n_join_end = start_n_fan[-1]
+            if (
+                math.hypot(
+                    n_join_end[0] - start_n_fan[-1][0], n_join_end[1] - start_n_fan[-1][1]
+                )
+                > 1e-4
+            ):
+                fn_l.append(
+                    [
+                        round(start_n_fan[-1][0], 4),
+                        round(start_n_fan[-1][1], 4),
+                        round(n_join_end[0], 4),
+                        round(n_join_end[1], 4),
+                    ]
+                )
+                fn_len += math.hypot(
+                    n_join_end[0] - start_n_fan[-1][0], n_join_end[1] - start_n_fan[-1][1]
+                )
+            p_l = fp_l + p_l
+            p_a = fp_a + p_a
+            n_l = fn_l + n_l
+            n_a = fn_a + n_a
+            pl_c += fp_len
+            nl_c += fn_len
 
-            patch_counter[0] += 1
-            span_patch = AdditivePatch(
-                patch_id=f"anchor_span_{span.span_id}_{patch_counter[0]}",
-                kind=PatchKind.ROUTE_ANCHOR_SPAN,
-                net=pos_net,
+        # Append end symmetric fanout on final layer chain
+        if chain_idx == len(layer_chains) - 1 and end_p_fan and end_n_fan:
+            ep_rev = list(reversed(end_p_fan))
+            en_rev = list(reversed(end_n_fan))
+            ep_l, ep_a, ep_len = _fillet_polyline_to_primitives(
+                ep_rev, width_mm, corner_style="45deg"
+            )
+            en_l, en_a, en_len = _fillet_polyline_to_primitives(
+                en_rev, width_mm, corner_style="45deg"
+            )
+            if p_l:
+                p_tail = (p_l[-1][2], p_l[-1][3])
+            elif p_a:
+                p_tail = (p_a[-1][2], p_a[-1][3])
+            else:
+                p_tail = ep_rev[0]
+            if math.hypot(ep_rev[0][0] - p_tail[0], ep_rev[0][1] - p_tail[1]) > 1e-4:
+                p_l.append(
+                    [
+                        round(p_tail[0], 4),
+                        round(p_tail[1], 4),
+                        round(ep_rev[0][0], 4),
+                        round(ep_rev[0][1], 4),
+                    ]
+                )
+                pl_c += math.hypot(ep_rev[0][0] - p_tail[0], ep_rev[0][1] - p_tail[1])
+            if n_l:
+                n_tail = (n_l[-1][2], n_l[-1][3])
+            elif n_a:
+                n_tail = (n_a[-1][2], n_a[-1][3])
+            else:
+                n_tail = en_rev[0]
+            if math.hypot(en_rev[0][0] - n_tail[0], en_rev[0][1] - n_tail[1]) > 1e-4:
+                n_l.append(
+                    [
+                        round(n_tail[0], 4),
+                        round(n_tail[1], 4),
+                        round(en_rev[0][0], 4),
+                        round(en_rev[0][1], 4),
+                    ]
+                )
+                nl_c += math.hypot(en_rev[0][0] - n_tail[0], en_rev[0][1] - n_tail[1])
+            p_l = p_l + ep_l
+            p_a = p_a + ep_a
+            n_l = n_l + en_l
+            n_a = n_a + en_a
+            pl_c += ep_len
+            nl_c += en_len
+
+        tracks_payload.append(
+            {
+                "net": pos_net,
+                "layer": c_layer,
+                "width_mm": width_mm,
+                "lines_mm": p_l,
+                "arcs_mm": p_a,
+            }
+        )
+        tracks_payload.append(
+            {
+                "net": neg_net,
+                "layer": c_layer,
+                "width_mm": width_mm,
+                "lines_mm": n_l,
+                "arcs_mm": n_a,
+            }
+        )
+        if chain_idx:
+            pl_c += _land_at_via(p_l, vias_payload[-2], at_start=True)
+            nl_c += _land_at_via(n_l, vias_payload[-1], at_start=True)
+
+        # Emit symmetric via pair at via_pair anchor transition
+        if via_anchor is not None and via_anchor.via_to_layer:
+            ulx = full_centerline[-1][0] - full_centerline[-2][0]
+            uly = full_centerline[-1][1] - full_centerline[-2][1]
+            ll = max(math.hypot(ulx, uly), _EPS)
+            nlx, nly = -uly / ll, ulx / ll
+            if via_anchor.heading_deg is not None:
+                angle = math.radians(via_anchor.heading_deg)
+                nlx, nly = -math.sin(angle), math.cos(angle)
+            via_half_pitch = max(
+                half_pitch, 0.5 * (DEFAULT_VIA_PAD_MM + max(eff_clr, min_clr_board) + 0.05)
+            )
+            vp_xy = (
+                via_anchor.x_mm + p_side_start * via_half_pitch * nlx,
+                via_anchor.y_mm + p_side_start * via_half_pitch * nly,
+            )
+            vn_xy = (
+                via_anchor.x_mm - p_side_start * via_half_pitch * nlx,
+                via_anchor.y_mm - p_side_start * via_half_pitch * nly,
+            )
+            vias_payload.append(
+                {
+                    "net": pos_net,
+                    "x_mm": round(vp_xy[0], 4),
+                    "y_mm": round(vp_xy[1], 4),
+                    "drill_mm": DEFAULT_VIA_DRILL_MM,
+                    "pad_mm": DEFAULT_VIA_PAD_MM,
+                    "start_layer": c_layer,
+                    "end_layer": via_anchor.via_to_layer,
+                }
+            )
+            vias_payload.append(
+                {
+                    "net": neg_net,
+                    "x_mm": round(vn_xy[0], 4),
+                    "y_mm": round(vn_xy[1], 4),
+                    "drill_mm": DEFAULT_VIA_DRILL_MM,
+                    "pad_mm": DEFAULT_VIA_PAD_MM,
+                    "start_layer": c_layer,
+                    "end_layer": via_anchor.via_to_layer,
+                }
+            )
+
+            pl_c += _land_at_via(p_l, vias_payload[-2], at_start=False)
+            nl_c += _land_at_via(n_l, vias_payload[-1], at_start=False)
+        len_p += pl_c
+        len_n += nl_c
+
+    if span_blocked is not None:
+        span_reports.append(
+            SpanReport(
+                span_id=span.span_id,
+                role=span.role,
+                nets=resolved_nets,
                 layer=span_layer,
-                params={
-                    "span_id": span.span_id,
-                    "role": span.role,
-                    "lock": bool(span.constraints.lock),
-                    "replace_existing_span": False,
-                    "tracks_mm": tracks_payload,
-                    "diff_pair": {
-                        "pair": pair_name,
-                        "pos_net": pos_net,
-                        "neg_net": neg_net,
-                        "width_mm": width_mm,
-                        "gap_mm": gap_mm,
-                        "target_zdiff_ohm": target_z,
-                    },
-                    "vias_mm": vias_payload,
-                },
-                rationale=(
-                    f"Routed differential {span.role} span '{span.span_id}' ({pos_net}/{neg_net}) "
-                    f"on {span_layer} at W={width_mm:.3f}mm, S={gap_mm:.3f}mm."
+                status="blocked",
+                width_mm=width_mm,
+                gap_mm=gap_mm,
+                target_impedance_ohm=target_z,
+                computed_impedance_ohm=computed_z,
+                tune_allowed=span.constraints.tune_allowed,
+                lock=span.constraints.lock,
+                differential=True,
+                polarity_crossover=polarity_crossover,
+                esd_split_refdes=tuple(esd_refs),
+                warnings=tuple(span_warnings),
+                blocked_reason=span_blocked,
+            )
+        )
+        return
+
+    patch_counter[0] += 1
+    span_patch = AdditivePatch(
+        patch_id=f"anchor_span_{span.span_id}_{patch_counter[0]}",
+        kind=PatchKind.ROUTE_ANCHOR_SPAN,
+        net=pos_net,
+        layer=span_layer,
+        params={
+            "span_id": span.span_id,
+            "role": span.role,
+            "lock": bool(span.constraints.lock),
+            "replace_existing_span": False,
+            "tracks_mm": tracks_payload,
+            "diff_pair": {
+                "pair": pair_name,
+                "pos_net": pos_net,
+                "neg_net": neg_net,
+                "width_mm": width_mm,
+                "gap_mm": gap_mm,
+                "target_zdiff_ohm": target_z,
+            },
+            "vias_mm": vias_payload,
+        },
+        rationale=(
+            f"Routed differential {span.role} span '{span.span_id}' ({pos_net}/{neg_net}) "
+            f"on {span_layer} at W={width_mm:.3f}mm, S={gap_mm:.3f}mm."
+        ),
+    )
+    state.working_board, _ = apply_patches_to_geometry(state.working_board, [span_patch])
+    all_patches.append(span_patch)
+    routed_nets_all.update(resolved_nets)
+
+    # Record bound P/N landing offset at anchor endpoints for downstream connected spans
+    if isinstance(span.start_endpoint, str) and span.start_endpoint in anchor_map:
+        p_tracks = [t for t in tracks_payload if t["net"] == pos_net]
+        if p_tracks:
+            pt0 = None
+            if p_tracks[0]["lines_mm"]:
+                pt0 = (p_tracks[0]["lines_mm"][0][0], p_tracks[0]["lines_mm"][0][1])
+            elif p_tracks[0]["arcs_mm"]:
+                pt0 = (p_tracks[0]["arcs_mm"][0][0], p_tracks[0]["arcs_mm"][0][1])
+            if pt0 is not None:
+                an = anchor_map[span.start_endpoint]
+                anchor_p_offset.setdefault(
+                    (span.start_endpoint, pos_net, neg_net),
+                    (pt0[0] - an.x_mm, pt0[1] - an.y_mm),
+                )
+    if isinstance(span.end_endpoint, str) and span.end_endpoint in anchor_map:
+        p_tracks = [t for t in tracks_payload if t["net"] == pos_net]
+        if p_tracks:
+            pt1 = None
+            if p_tracks[-1]["lines_mm"]:
+                pt1 = (p_tracks[-1]["lines_mm"][-1][2], p_tracks[-1]["lines_mm"][-1][3])
+            elif p_tracks[-1]["arcs_mm"]:
+                pt1 = (p_tracks[-1]["arcs_mm"][-1][2], p_tracks[-1]["arcs_mm"][-1][3])
+            if pt1 is not None:
+                an = anchor_map[span.end_endpoint]
+                anchor_p_offset[(span.end_endpoint, pos_net, neg_net)] = (
+                    pt1[0] - an.x_mm,
+                    pt1[1] - an.y_mm,
+                )
+
+    bbox = _compute_tracks_bbox(tracks_payload)
+    lengths_map = {pos_net: round(len_p, 4), neg_net: round(len_n, 4)}
+    span_reports.append(
+        SpanReport(
+            span_id=span.span_id,
+            role=span.role,
+            nets=resolved_nets,
+            layer=span_layer,
+            status="routed",
+            width_mm=width_mm,
+            gap_mm=gap_mm,
+            target_impedance_ohm=target_z,
+            computed_impedance_ohm=computed_z,
+            length_mm_by_net=lengths_map,
+            bbox_mm=bbox,
+            tune_allowed=span.constraints.tune_allowed,
+            lock=span.constraints.lock,
+            differential=True,
+            polarity_crossover=polarity_crossover,
+            esd_split_refdes=tuple(esd_refs),
+            vias_added=len(vias_payload),
+            warnings=tuple(span_warnings),
+        )
+    )
+    if pair_name:
+        diff_pairs_meta[pair_name] = {
+            "pair": pair_name,
+            "pos_net": pos_net,
+            "neg_net": neg_net,
+            "width_mm": width_mm,
+            "gap_mm": gap_mm,
+            "target_zdiff_ohm": target_z,
+        }
+    if bbox is not None:
+        span_ledgers.append(
+            {
+                "span_id": span.span_id,
+                "role": span.role,
+                "nets": list(resolved_nets),
+                "bbox_mm": list(bbox),
+                "tune_allowed": span.constraints.tune_allowed,
+                "length_mm_by_net": lengths_map,
+                "group_id": pair_name or span.span_id,
+            }
+        )
+    warnings.extend(span_warnings)
+
+
+def _route_single_ended_span(
+    state: _AnchorPlanState,
+    config: AnchorRouteConfig,
+    span: SpanSpec,
+    ctx: _ResolvedSpanContext,
+) -> None:
+    """Route a single-ended or bus-group span, applying patches and recording its `SpanReport`."""
+    default_layer = state.default_layer
+    anchor_map = state.anchor_map
+    esd_by_ref_net = state.esd_by_ref_net
+    all_patches = state.all_patches
+    patch_counter = state.patch_counter
+    span_reports = state.span_reports
+    bottlenecks = state.bottlenecks
+    routed_nets_all = state.routed_nets_all
+    span_ledgers = state.span_ledgers
+    resolved_nets = ctx.resolved_nets
+    via_nodes = ctx.via_nodes
+    first_toward = ctx.first_toward
+    last_toward = ctx.last_toward
+    corner_style = ctx.corner_style
+    eff_clr = ctx.eff_clr
+
+    # Single-ended / debug / multi-bit bus group routing
+    ep_start_se = _resolve_se_endpoint(
+        state.working_board,
+        span.start_endpoint,
+        resolved_nets,
+        anchor_map,
+        esd_by_ref_net,
+        first_toward,
+    )
+    ep_end_se = _resolve_se_endpoint(
+        state.working_board,
+        span.end_endpoint,
+        resolved_nets,
+        anchor_map,
+        esd_by_ref_net,
+        last_toward,
+    )
+    if ep_start_se is None or ep_end_se is None:
+        span_reports.append(
+            SpanReport(
+                span_id=span.span_id,
+                role=span.role,
+                nets=resolved_nets,
+                layer=default_layer,
+                status="blocked",
+                width_mm=0.2,
+                tune_allowed=span.constraints.tune_allowed,
+                lock=span.constraints.lock,
+                blocked_reason=(
+                    "Could not resolve start or end endpoint for single-ended span."
                 ),
             )
-            working_board, _ = apply_patches_to_geometry(working_board, [span_patch])
-            all_patches.append(span_patch)
-            routed_nets_all.update(resolved_nets)
+        )
+        return
 
-            # Record bound P/N landing offset at anchor endpoints for downstream connected spans
-            if isinstance(span.start_endpoint, str) and span.start_endpoint in anchor_map:
-                p_tracks = [t for t in tracks_payload if t["net"] == pos_net]
-                if p_tracks:
-                    pt0 = None
-                    if p_tracks[0]["lines_mm"]:
-                        pt0 = (p_tracks[0]["lines_mm"][0][0], p_tracks[0]["lines_mm"][0][1])
-                    elif p_tracks[0]["arcs_mm"]:
-                        pt0 = (p_tracks[0]["arcs_mm"][0][0], p_tracks[0]["arcs_mm"][0][1])
-                    if pt0 is not None:
-                        an = anchor_map[span.start_endpoint]
-                        anchor_p_offset.setdefault(
-                            (span.start_endpoint, pos_net, neg_net),
-                            (pt0[0] - an.x_mm, pt0[1] - an.y_mm),
-                        )
-            if isinstance(span.end_endpoint, str) and span.end_endpoint in anchor_map:
-                p_tracks = [t for t in tracks_payload if t["net"] == pos_net]
-                if p_tracks:
-                    pt1 = None
-                    if p_tracks[-1]["lines_mm"]:
-                        pt1 = (p_tracks[-1]["lines_mm"][-1][2], p_tracks[-1]["lines_mm"][-1][3])
-                    elif p_tracks[-1]["arcs_mm"]:
-                        pt1 = (p_tracks[-1]["arcs_mm"][-1][2], p_tracks[-1]["arcs_mm"][-1][3])
-                    if pt1 is not None:
-                        an = anchor_map[span.end_endpoint]
-                        anchor_p_offset[(span.end_endpoint, pos_net, neg_net)] = (
-                            pt1[0] - an.x_mm,
-                            pt1[1] - an.y_mm,
-                        )
-
-            bbox = _compute_tracks_bbox(tracks_payload)
-            lengths_map = {pos_net: round(len_p, 4), neg_net: round(len_n, 4)}
-            span_reports.append(
-                SpanReport(
-                    span_id=span.span_id,
-                    role=span.role,
-                    nets=resolved_nets,
-                    layer=span_layer,
-                    status="routed",
-                    width_mm=width_mm,
-                    gap_mm=gap_mm,
-                    target_impedance_ohm=target_z,
-                    computed_impedance_ohm=computed_z,
-                    length_mm_by_net=lengths_map,
-                    bbox_mm=bbox,
-                    tune_allowed=span.constraints.tune_allowed,
-                    lock=span.constraints.lock,
-                    differential=True,
-                    polarity_crossover=polarity_crossover,
-                    esd_split_refdes=tuple(esd_refs),
-                    vias_added=len(vias_payload),
-                    warnings=tuple(span_warnings),
-                )
-            )
-            if pair_name:
-                diff_pairs_meta[pair_name] = {
-                    "pair": pair_name,
-                    "pos_net": pos_net,
-                    "neg_net": neg_net,
-                    "width_mm": width_mm,
-                    "gap_mm": gap_mm,
-                    "target_zdiff_ohm": target_z,
-                }
-            if bbox is not None:
-                span_ledgers.append(
-                    {
-                        "span_id": span.span_id,
-                        "role": span.role,
-                        "nets": list(resolved_nets),
-                        "bbox_mm": list(bbox),
-                        "tune_allowed": span.constraints.tune_allowed,
-                        "length_mm_by_net": lengths_map,
-                        "group_id": pair_name or span.span_id,
-                    }
-                )
-            warnings.extend(span_warnings)
-
-        else:
-            # Single-ended / debug / multi-bit bus group routing
-            ep_start_se = _resolve_se_endpoint(
-                working_board,
-                span.start_endpoint,
-                resolved_nets,
-                anchor_map,
-                esd_by_ref_net,
-                first_toward,
-            )
-            ep_end_se = _resolve_se_endpoint(
-                working_board,
-                span.end_endpoint,
-                resolved_nets,
-                anchor_map,
-                esd_by_ref_net,
-                last_toward,
-            )
-            if ep_start_se is None or ep_end_se is None:
-                span_reports.append(
-                    SpanReport(
-                        span_id=span.span_id,
-                        role=span.role,
-                        nets=resolved_nets,
-                        layer=default_layer,
-                        status="blocked",
-                        width_mm=0.2,
-                        tune_allowed=span.constraints.tune_allowed,
-                        lock=span.constraints.lock,
-                        blocked_reason=(
-                            "Could not resolve start or end endpoint for single-ended span."
-                        ),
-                    )
-                )
-                continue
-
-            span_layer, layer_error = resolve_span_layer(
-                working_board, ep_start_se, ep_end_se, via_nodes, default_layer
-            )
-            if layer_error:
-                span_reports.append(
-                    SpanReport(
-                        span_id=span.span_id,
-                        role=span.role,
-                        nets=resolved_nets,
-                        layer=span_layer,
-                        status="blocked",
-                        width_mm=0.0,
-                        tune_allowed=span.constraints.tune_allowed,
-                        lock=span.constraints.lock,
-                        blocked_reason=layer_error,
-                    )
-                )
-                continue
-            width_mm, gap_mm_opt, target_z, computed_z = resolve_span_geometry(
-                working_board,
-                span_layer,
-                is_diff=False,
+    span_layer, layer_error = resolve_span_layer(
+        state.working_board, ep_start_se, ep_end_se, via_nodes, default_layer
+    )
+    if layer_error:
+        span_reports.append(
+            SpanReport(
+                span_id=span.span_id,
+                role=span.role,
                 nets=resolved_nets,
-                pair_name=None,
-                constraints=span.constraints,
+                layer=span_layer,
+                status="blocked",
+                width_mm=0.0,
+                tune_allowed=span.constraints.tune_allowed,
+                lock=span.constraints.lock,
+                blocked_reason=layer_error,
             )
-            lane_pitch = width_mm + (gap_mm_opt if gap_mm_opt is not None else max(eff_clr, 0.2))
-            env_half = 0.5 * width_mm
+        )
+        return
+    width_mm, gap_mm_opt, target_z, computed_z = resolve_span_geometry(
+        state.working_board,
+        span_layer,
+        is_diff=False,
+        nets=resolved_nets,
+        pair_name=None,
+        constraints=span.constraints,
+    )
+    lane_pitch = width_mm + (gap_mm_opt if gap_mm_opt is not None else max(eff_clr, 0.2))
+    env_half = 0.5 * width_mm
 
-            esd_refs_se: list[str] = []
-            if ep_start_se.esd_refdes:
-                esd_refs_se.append(ep_start_se.esd_refdes)
-            if ep_end_se.esd_refdes and ep_end_se.esd_refdes not in esd_refs_se:
-                esd_refs_se.append(ep_end_se.esd_refdes)
+    esd_refs_se: list[str] = []
+    if ep_start_se.esd_refdes:
+        esd_refs_se.append(ep_start_se.esd_refdes)
+    if ep_end_se.esd_refdes and ep_end_se.esd_refdes not in esd_refs_se:
+        esd_refs_se.append(ep_end_se.esd_refdes)
 
-            tracks_payload_se: list[dict[str, Any]] = []
-            vias_payload_se: list[dict[str, Any]] = []
-            lengths_se: dict[str, float] = {}
-            span_blocked_se: str | None = None
+    tracks_payload_se: list[dict[str, Any]] = []
+    vias_payload_se: list[dict[str, Any]] = []
+    lengths_se: dict[str, float] = {}
+    span_blocked_se: str | None = None
 
-            # Compute perpendicular lane offset vector at anchors for multi-bit bus spacing
-            dx_span = ep_end_se.center_mm[0] - ep_start_se.center_mm[0]
-            dy_span = ep_end_se.center_mm[1] - ep_start_se.center_mm[1]
-            span_d = max(math.hypot(dx_span, dy_span), _EPS)
-            bus_nx, bus_ny = -dy_span / span_d, dx_span / span_d
+    # Compute perpendicular lane offset vector at anchors for multi-bit bus spacing
+    dx_span = ep_end_se.center_mm[0] - ep_start_se.center_mm[0]
+    dy_span = ep_end_se.center_mm[1] - ep_start_se.center_mm[1]
+    span_d = max(math.hypot(dx_span, dy_span), _EPS)
+    bus_nx, bus_ny = -dy_span / span_d, dx_span / span_d
 
-            n_nets = len(resolved_nets)
-            temp_board = copy.deepcopy(working_board)
-            span_reloc_patches: list[AdditivePatch] = []
+    n_nets = len(resolved_nets)
+    temp_board = copy.deepcopy(state.working_board)
+    span_reloc_patches: list[AdditivePatch] = []
 
-            for net_idx, net_name in enumerate(resolved_nets):
-                lane_offset = (net_idx - 0.5 * (n_nets - 1)) * lane_pitch
-                if net_name in ep_start_se.pads_by_net:
-                    sp = ep_start_se.pads_by_net[net_name]
-                    s_pt: Point2D = (sp.x_mm, sp.y_mm)
-                else:
-                    s_pt = (
-                        ep_start_se.center_mm[0] + lane_offset * bus_nx,
-                        ep_start_se.center_mm[1] + lane_offset * bus_ny,
+    for net_idx, net_name in enumerate(resolved_nets):
+        lane_offset = (net_idx - 0.5 * (n_nets - 1)) * lane_pitch
+        if net_name in ep_start_se.pads_by_net:
+            sp = ep_start_se.pads_by_net[net_name]
+            s_pt: Point2D = (sp.x_mm, sp.y_mm)
+        else:
+            s_pt = (
+                ep_start_se.center_mm[0] + lane_offset * bus_nx,
+                ep_start_se.center_mm[1] + lane_offset * bus_ny,
+            )
+        if net_name in ep_end_se.pads_by_net:
+            ep_p = ep_end_se.pads_by_net[net_name]
+            e_pt: Point2D = (ep_p.x_mm, ep_p.y_mm)
+        else:
+            e_pt = (
+                ep_end_se.center_mm[0] + lane_offset * bus_nx,
+                ep_end_se.center_mm[1] + lane_offset * bus_ny,
+            )
+
+        layer_chains_se: list[tuple[str, list[Point2D], AnchorNode | None]] = []
+        cur_layer = span_layer
+        cur_wps = [s_pt]
+        for vn in via_nodes:
+            wp_pt = (vn.x_mm + lane_offset * bus_nx, vn.y_mm + lane_offset * bus_ny)
+            cur_wps.append(wp_pt)
+            if vn.kind == "via_pair" and vn.via_to_layer and vn.via_to_layer != cur_layer:
+                layer_chains_se.append((cur_layer, cur_wps, vn))
+                cur_layer = vn.via_to_layer
+                cur_wps = [wp_pt]
+        cur_wps.append(e_pt)
+        layer_chains_se.append((cur_layer, cur_wps, None))
+
+        net_total_len = 0.0
+        net_tracks_temp: list[dict[str, Any]] = []
+        net_vias_temp: list[dict[str, Any]] = []
+
+        for c_layer, wps, via_anchor in layer_chains_se:
+            full_poly: list[Point2D] = []
+            for wp_i in range(len(wps) - 1):
+                pt_a, pt_b = wps[wp_i], wps[wp_i + 1]
+                obs = _build_layer_obstacle_index(
+                    temp_board,
+                    c_layer,
+                    frozenset((net_name,)),
+                    env_half,
+                    eff_clr,
+                    config.extra_keepouts_mm,
+                    config.avoid_nodes_mm,
+                    (s_pt, e_pt),
+                )
+                if config.relocate_gnd_vias and not _path_is_clear(
+                    obs, LineString((pt_a, pt_b)), env_half
+                ):
+                    reloc_patches = _try_relocate_blocking_gnd_vias(
+                        temp_board,
+                        c_layer,
+                        LineString((pt_a, pt_b)),
+                        env_half,
+                        eff_clr,
+                        patch_counter,
                     )
-                if net_name in ep_end_se.pads_by_net:
-                    ep_p = ep_end_se.pads_by_net[net_name]
-                    e_pt: Point2D = (ep_p.x_mm, ep_p.y_mm)
-                else:
-                    e_pt = (
-                        ep_end_se.center_mm[0] + lane_offset * bus_nx,
-                        ep_end_se.center_mm[1] + lane_offset * bus_ny,
-                    )
-
-                layer_chains_se: list[tuple[str, list[Point2D], AnchorNode | None]] = []
-                cur_layer = span_layer
-                cur_wps = [s_pt]
-                for vn in via_nodes:
-                    wp_pt = (vn.x_mm + lane_offset * bus_nx, vn.y_mm + lane_offset * bus_ny)
-                    cur_wps.append(wp_pt)
-                    if vn.kind == "via_pair" and vn.via_to_layer and vn.via_to_layer != cur_layer:
-                        layer_chains_se.append((cur_layer, cur_wps, vn))
-                        cur_layer = vn.via_to_layer
-                        cur_wps = [wp_pt]
-                cur_wps.append(e_pt)
-                layer_chains_se.append((cur_layer, cur_wps, None))
-
-                net_total_len = 0.0
-                net_tracks_temp: list[dict[str, Any]] = []
-                net_vias_temp: list[dict[str, Any]] = []
-
-                for c_layer, wps, via_anchor in layer_chains_se:
-                    full_poly: list[Point2D] = []
-                    for wp_i in range(len(wps) - 1):
-                        pt_a, pt_b = wps[wp_i], wps[wp_i + 1]
+                    if reloc_patches:
+                        temp_board, _ = apply_patches_to_geometry(temp_board, reloc_patches)
+                        span_reloc_patches.extend(reloc_patches)
                         obs = _build_layer_obstacle_index(
                             temp_board,
                             c_layer,
@@ -3038,203 +3137,185 @@ def _plan_once(
                             config.avoid_nodes_mm,
                             (s_pt, e_pt),
                         )
-                        if config.relocate_gnd_vias and not _path_is_clear(
-                            obs, LineString((pt_a, pt_b)), env_half
-                        ):
-                            reloc_patches = _try_relocate_blocking_gnd_vias(
-                                temp_board,
-                                c_layer,
-                                LineString((pt_a, pt_b)),
-                                env_half,
-                                eff_clr,
-                                patch_counter,
-                            )
-                            if reloc_patches:
-                                temp_board, _ = apply_patches_to_geometry(temp_board, reloc_patches)
-                                span_reloc_patches.extend(reloc_patches)
-                                obs = _build_layer_obstacle_index(
-                                    temp_board,
-                                    c_layer,
-                                    frozenset((net_name,)),
-                                    env_half,
-                                    eff_clr,
-                                    config.extra_keepouts_mm,
-                                    config.avoid_nodes_mm,
-                                    (s_pt, e_pt),
-                                )
-                        entry_d = (
-                            _dir_index_between(full_poly[-2], full_poly[-1])
-                            if len(full_poly) >= 2
-                            else None
-                        )
-                        leg_pts, closest_pt = _route_octilinear_leg(
-                            obs, pt_a, pt_b, env_half, entry_dir=entry_d
-                        )
-                        if leg_pts is None:
-                            grad = _compute_bottleneck_gradient(
-                                span.span_id, obs, pt_a, pt_b, closest_pt, env_half
-                            )
-                            bottlenecks.append(grad)
-                            span_blocked_se = (
-                                f"Net '{net_name}' pinched on {c_layer} near "
-                                f"({grad.at_mm[0]:.2f}, {grad.at_mm[1]:.2f}): "
-                                f"throat {grad.throat_width_mm:.2f} mm < required "
-                                f"{grad.required_envelope_mm:.2f} mm."
-                            )
-                            break
-                        if not full_poly:
-                            full_poly.extend(leg_pts)
-                        else:
-                            full_poly.extend(leg_pts[1:])
-
-                    if span_blocked_se is not None:
-                        break
-
-                    l_mm, a_mm, seg_total = _fillet_polyline_to_primitives(
-                        full_poly, width_mm, corner_style=corner_style
-                    )
-                    net_tracks_temp.append(
-                        {
-                            "net": net_name,
-                            "layer": c_layer,
-                            "width_mm": width_mm,
-                            "lines_mm": l_mm,
-                            "arcs_mm": a_mm,
-                        }
-                    )
-                    net_total_len += seg_total
-                    if via_anchor is not None and via_anchor.via_to_layer:
-                        vx, vy = full_poly[-1]
-                        net_vias_temp.append(
-                            {
-                                "net": net_name,
-                                "x_mm": round(vx, 4),
-                                "y_mm": round(vy, 4),
-                                "drill_mm": DEFAULT_VIA_DRILL_MM,
-                                "pad_mm": DEFAULT_VIA_PAD_MM,
-                                "start_layer": c_layer,
-                                "end_layer": via_anchor.via_to_layer,
-                            }
-                        )
-
-                if span_blocked_se is not None:
-                    break
-
-                # Commit this net to temp_board so subsequent nets in the bus avoid it!
-                temp_patch = AdditivePatch(
-                    patch_id=f"_tmp_{span.span_id}_{net_idx}",
-                    kind=PatchKind.ROUTE_ANCHOR_SPAN,
-                    net=net_name,
-                    layer=span_layer,
-                    params={
-                        "span_id": span.span_id,
-                        "role": span.role,
-                        "lock": bool(span.constraints.lock),
-                        "tracks_mm": net_tracks_temp,
-                        "vias_mm": net_vias_temp,
-                    },
+                entry_d = (
+                    _dir_index_between(full_poly[-2], full_poly[-1])
+                    if len(full_poly) >= 2
+                    else None
                 )
-                temp_board, _ = apply_patches_to_geometry(temp_board, [temp_patch])
-                tracks_payload_se.extend(net_tracks_temp)
-                vias_payload_se.extend(net_vias_temp)
-                lengths_se[net_name] = round(net_total_len, 4)
+                leg_pts, closest_pt = _route_octilinear_leg(
+                    obs, pt_a, pt_b, env_half, entry_dir=entry_d
+                )
+                if leg_pts is None:
+                    grad = _compute_bottleneck_gradient(
+                        span.span_id, obs, pt_a, pt_b, closest_pt, env_half
+                    )
+                    bottlenecks.append(grad)
+                    span_blocked_se = (
+                        f"Net '{net_name}' pinched on {c_layer} near "
+                        f"({grad.at_mm[0]:.2f}, {grad.at_mm[1]:.2f}): "
+                        f"throat {grad.throat_width_mm:.2f} mm < required "
+                        f"{grad.required_envelope_mm:.2f} mm."
+                    )
+                    break
+                if not full_poly:
+                    full_poly.extend(leg_pts)
+                else:
+                    full_poly.extend(leg_pts[1:])
 
             if span_blocked_se is not None:
-                span_reports.append(
-                    SpanReport(
-                        span_id=span.span_id,
-                        role=span.role,
-                        nets=resolved_nets,
-                        layer=span_layer,
-                        status="blocked",
-                        width_mm=width_mm,
-                        gap_mm=gap_mm_opt,
-                        target_impedance_ohm=target_z,
-                        computed_impedance_ohm=computed_z,
-                        tune_allowed=span.constraints.tune_allowed,
-                        lock=span.constraints.lock,
-                        esd_split_refdes=tuple(esd_refs_se),
-                        blocked_reason=span_blocked_se,
-                    )
-                )
-                continue
+                break
 
-            if span_reloc_patches:
-                working_board, _ = apply_patches_to_geometry(working_board, span_reloc_patches)
-                all_patches.extend(span_reloc_patches)
-
-            patch_counter[0] += 1
-            span_patch = AdditivePatch(
-                patch_id=f"anchor_span_{span.span_id}_{patch_counter[0]}",
-                kind=PatchKind.ROUTE_ANCHOR_SPAN,
-                net=resolved_nets[0],
-                layer=span_layer,
-                params={
-                    "span_id": span.span_id,
-                    "role": span.role,
-                    "lock": bool(span.constraints.lock),
-                    "replace_existing_span": False,
-                    "tracks_mm": tracks_payload_se,
-                    "vias_mm": vias_payload_se,
-                },
-                rationale=(
-                    f"Routed single-ended/bus {span.role} span '{span.span_id}' "
-                    f"({', '.join(resolved_nets)}) on {span_layer} at W={width_mm:.3f}mm."
-                ),
+            l_mm, a_mm, seg_total = _fillet_polyline_to_primitives(
+                full_poly, width_mm, corner_style=corner_style
             )
-            working_board, _ = apply_patches_to_geometry(working_board, [span_patch])
-            all_patches.append(span_patch)
-            routed_nets_all.update(resolved_nets)
-            bbox_se = _compute_tracks_bbox(tracks_payload_se)
-
-            span_reports.append(
-                SpanReport(
-                    span_id=span.span_id,
-                    role=span.role,
-                    nets=resolved_nets,
-                    layer=span_layer,
-                    status="routed",
-                    width_mm=width_mm,
-                    gap_mm=gap_mm_opt,
-                    target_impedance_ohm=target_z,
-                    computed_impedance_ohm=computed_z,
-                    length_mm_by_net=lengths_se,
-                    bbox_mm=bbox_se,
-                    tune_allowed=span.constraints.tune_allowed,
-                    lock=span.constraints.lock,
-                    esd_split_refdes=tuple(esd_refs_se),
-                    vias_added=len(vias_payload_se),
-                )
+            net_tracks_temp.append(
+                {
+                    "net": net_name,
+                    "layer": c_layer,
+                    "width_mm": width_mm,
+                    "lines_mm": l_mm,
+                    "arcs_mm": a_mm,
+                }
             )
-            if bbox_se is not None:
-                span_ledgers.append(
+            net_total_len += seg_total
+            if via_anchor is not None and via_anchor.via_to_layer:
+                vx, vy = full_poly[-1]
+                net_vias_temp.append(
                     {
-                        "span_id": span.span_id,
-                        "role": span.role,
-                        "nets": list(resolved_nets),
-                        "bbox_mm": list(bbox_se),
-                        "tune_allowed": span.constraints.tune_allowed,
-                        "length_mm_by_net": lengths_se,
-                        "group_id": span.span_id,
+                        "net": net_name,
+                        "x_mm": round(vx, 4),
+                        "y_mm": round(vy, 4),
+                        "drill_mm": DEFAULT_VIA_DRILL_MM,
+                        "pad_mm": DEFAULT_VIA_PAD_MM,
+                        "start_layer": c_layer,
+                        "end_layer": via_anchor.via_to_layer,
                     }
                 )
 
-    # Tune only explicitly eligible portions of fully routed paths.
+        if span_blocked_se is not None:
+            break
+
+        # Commit this net to temp_board so subsequent nets in the bus avoid it!
+        temp_patch = AdditivePatch(
+            patch_id=f"_tmp_{span.span_id}_{net_idx}",
+            kind=PatchKind.ROUTE_ANCHOR_SPAN,
+            net=net_name,
+            layer=span_layer,
+            params={
+                "span_id": span.span_id,
+                "role": span.role,
+                "lock": bool(span.constraints.lock),
+                "tracks_mm": net_tracks_temp,
+                "vias_mm": net_vias_temp,
+            },
+        )
+        temp_board, _ = apply_patches_to_geometry(temp_board, [temp_patch])
+        tracks_payload_se.extend(net_tracks_temp)
+        vias_payload_se.extend(net_vias_temp)
+        lengths_se[net_name] = round(net_total_len, 4)
+
+    if span_blocked_se is not None:
+        span_reports.append(
+            SpanReport(
+                span_id=span.span_id,
+                role=span.role,
+                nets=resolved_nets,
+                layer=span_layer,
+                status="blocked",
+                width_mm=width_mm,
+                gap_mm=gap_mm_opt,
+                target_impedance_ohm=target_z,
+                computed_impedance_ohm=computed_z,
+                tune_allowed=span.constraints.tune_allowed,
+                lock=span.constraints.lock,
+                esd_split_refdes=tuple(esd_refs_se),
+                blocked_reason=span_blocked_se,
+            )
+        )
+        return
+
+    if span_reloc_patches:
+        state.working_board, _ = apply_patches_to_geometry(state.working_board, span_reloc_patches)
+        all_patches.extend(span_reloc_patches)
+
+    patch_counter[0] += 1
+    span_patch = AdditivePatch(
+        patch_id=f"anchor_span_{span.span_id}_{patch_counter[0]}",
+        kind=PatchKind.ROUTE_ANCHOR_SPAN,
+        net=resolved_nets[0],
+        layer=span_layer,
+        params={
+            "span_id": span.span_id,
+            "role": span.role,
+            "lock": bool(span.constraints.lock),
+            "replace_existing_span": False,
+            "tracks_mm": tracks_payload_se,
+            "vias_mm": vias_payload_se,
+        },
+        rationale=(
+            f"Routed single-ended/bus {span.role} span '{span.span_id}' "
+            f"({', '.join(resolved_nets)}) on {span_layer} at W={width_mm:.3f}mm."
+        ),
+    )
+    state.working_board, _ = apply_patches_to_geometry(state.working_board, [span_patch])
+    all_patches.append(span_patch)
+    routed_nets_all.update(resolved_nets)
+    bbox_se = _compute_tracks_bbox(tracks_payload_se)
+
+    span_reports.append(
+        SpanReport(
+            span_id=span.span_id,
+            role=span.role,
+            nets=resolved_nets,
+            layer=span_layer,
+            status="routed",
+            width_mm=width_mm,
+            gap_mm=gap_mm_opt,
+            target_impedance_ohm=target_z,
+            computed_impedance_ohm=computed_z,
+            length_mm_by_net=lengths_se,
+            bbox_mm=bbox_se,
+            tune_allowed=span.constraints.tune_allowed,
+            lock=span.constraints.lock,
+            esd_split_refdes=tuple(esd_refs_se),
+            vias_added=len(vias_payload_se),
+        )
+    )
+    if bbox_se is not None:
+        span_ledgers.append(
+            {
+                "span_id": span.span_id,
+                "role": span.role,
+                "nets": list(resolved_nets),
+                "bbox_mm": list(bbox_se),
+                "tune_allowed": span.constraints.tune_allowed,
+                "length_mm_by_net": lengths_se,
+                "group_id": span.span_id,
+            }
+        )
+
+
+def _run_post_route_tuning(
+    state: _AnchorPlanState,
+    config: AnchorRouteConfig,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]], list[dict[str, Any]], bool]:
+    """Run post-route length-matching meanders on explicitly eligible spans."""
     meander_plan_dict: dict[str, Any] | None = None
     equal_groups_meta: list[dict[str, Any]] = []
     tuning_errors: list[dict[str, Any]] = []
     tuning_blocked = False
-    routed_spans = [s for s in span_reports if s.status == "routed"]
+    routed_spans = [s for s in state.span_reports if s.status == "routed"]
 
     if (
         routed_spans
-        and len(routed_spans) == len(span_reports)
+        and len(routed_spans) == len(state.span_reports)
         and any(s.tune_allowed for s in routed_spans)
     ):
         # A shared route request does not make independent single-net spans a bus.
         # Keep each explicit multi-lane span set separate from the differential pairs.
         groups: list[tuple[str | None, tuple[str, ...]]] = [
-            (pair["pair"], (pair["pos_net"], pair["neg_net"])) for pair in diff_pairs_meta.values()
+            (pair["pair"], (pair["pos_net"], pair["neg_net"]))
+            for pair in state.diff_pairs_meta.values()
         ]
         buses = dict.fromkeys(
             tuple(sorted(set(s.nets)))
@@ -3246,7 +3327,7 @@ def _plan_once(
         for pair, nets in groups:
             ledgers = tuple(
                 row
-                for row in span_ledgers
+                for row in state.span_ledgers
                 if set(row["nets"]) == set(nets) and (not pair or row["group_id"] == pair)
             )
             boxes = tuple(tuple(row["bbox_mm"]) for row in ledgers if row["tune_allowed"])
@@ -3270,7 +3351,7 @@ def _plan_once(
                     span_ledgers=ledgers,
                 )
             )
-        plans = plan_multi_pair_meanders(working_board, configs) if configs else []
+        plans = plan_multi_pair_meanders(state.working_board, configs) if configs else []
         for plan in plans:
             failed = plan.status not in ("planned", "already_matched")
             tuning_blocked |= failed
@@ -3294,26 +3375,43 @@ def _plan_once(
         for m_plan in plans:
             equal_groups_meta.extend(m_plan.equal_groups)
             if m_plan.status == "planned" and m_plan.patches:
-                working_board, _ = apply_patches_to_geometry(working_board, m_plan.patches)
-                all_patches.extend(m_plan.patches)
+                state.working_board, _ = apply_patches_to_geometry(
+                    state.working_board, m_plan.patches
+                )
+                state.all_patches.extend(m_plan.patches)
 
-    # Run diff_geometry_rules self-check on the final in-memory patched board
+    return meander_plan_dict, equal_groups_meta, tuning_errors, tuning_blocked
+
+
+def _verify_and_build_anchor_plan(
+    state: _AnchorPlanState,
+    config: AnchorRouteConfig,
+    meander_plan_dict: dict[str, Any] | None,
+    equal_groups_meta: list[dict[str, Any]],
+    tuning_errors: list[dict[str, Any]],
+    tuning_blocked: bool,
+) -> AnchorRoutePlan:
+    """Run final `diff_geometry_rules` verification and assemble the `AnchorRoutePlan`."""
     rule_check_passed = True
     rule_findings_dicts: list[dict[str, Any]] = []
-    if routed_nets_all:
+    if state.routed_nets_all:
         # An explicitly bound pair can have no naming convention at all. Retain
         # unrelated pairs for aggressor checks, but never re-pair a selected leg.
-        pairs = [(row["pair"], row["pos_net"], row["neg_net"]) for row in diff_pairs_meta.values()]
+        pairs = [
+            (row["pair"], row["pos_net"], row["neg_net"])
+            for row in state.diff_pairs_meta.values()
+        ]
         report = evaluate_diff_geometry_rules(
-            working_board,
-            nets=sorted(routed_nets_all),
-            pairs=with_declared_pairs(working_board, pairs) if pairs else None,
+            state.working_board,
+            nets=sorted(state.routed_nets_all),
+            pairs=with_declared_pairs(state.working_board, pairs) if pairs else None,
         )
         rule_findings_dicts = [f.to_dict() for f in report.findings]
         rule_check_passed = not any(f.blocking for f in report.findings)
 
+    routed_spans = [s for s in state.span_reports if s.status == "routed"]
     n_routed = len(routed_spans)
-    n_total = len(span_reports)
+    n_total = len(state.span_reports)
     if tuning_errors:
         # Non-differential topology can be complete but fail its self-check.
         # Preserve that distinction, withholding the entire batch in either case.
@@ -3321,7 +3419,7 @@ def _plan_once(
         blocked_reason = "; ".join(error["message"] for error in tuning_errors)
         rule_findings_dicts.extend(tuning_errors)
         rule_check_passed = False
-        all_patches.clear()
+        state.all_patches.clear()
         meander_plan_dict = None
     elif n_routed == n_total and n_total > 0:
         overall_status = "planned"
@@ -3329,27 +3427,66 @@ def _plan_once(
     elif n_routed > 0:
         overall_status = "partial"
         blocked_reason = "; ".join(
-            f"{s.span_id}: {s.blocked_reason}" for s in span_reports if s.blocked_reason
+            f"{s.span_id}: {s.blocked_reason}"
+            for s in state.span_reports
+            if s.blocked_reason
         )
     else:
         overall_status = "blocked"
         blocked_reason = (
-            "; ".join(f"{s.span_id}: {s.blocked_reason}" for s in span_reports if s.blocked_reason)
+            "; ".join(
+                f"{s.span_id}: {s.blocked_reason}"
+                for s in state.span_reports
+                if s.blocked_reason
+            )
             or "All spans blocked."
         )
 
     return AnchorRoutePlan(
         status=overall_status,
         match_scope=config.match_scope,
-        spans=tuple(span_reports),
-        patches=tuple(all_patches),
-        bottleneck_gradients=tuple(bottlenecks),
+        spans=tuple(state.span_reports),
+        patches=tuple(state.all_patches),
+        bottleneck_gradients=tuple(state.bottlenecks),
         meander_plan=meander_plan_dict,
         rule_check_passed=rule_check_passed and overall_status == "planned",
         rule_check_findings=tuple(rule_findings_dicts),
-        diff_pairs=tuple(diff_pairs_meta.values()),
+        diff_pairs=tuple(state.diff_pairs_meta.values()),
         equal_groups=tuple(equal_groups_meta),
-        esd_pin_pairs=esd_pin_pairs_dicts,
-        warnings=tuple(warnings),
+        esd_pin_pairs=state.esd_pin_pairs_dicts,
+        warnings=tuple(state.warnings),
         blocked_reason=blocked_reason,
+    )
+
+
+def _plan_once(
+    board: BoardGeometry,
+    config: AnchorRouteConfig,
+    alternate_spans: frozenset[str],
+    local_keepouts: Mapping[str, tuple[tuple[float, float, float], ...]],
+) -> AnchorRoutePlan:
+    state = _init_anchor_plan_state(board, config)
+    if not config.spans:
+        return AnchorRoutePlan(
+            status="blocked",
+            match_scope=config.match_scope,
+            esd_pin_pairs=state.esd_pin_pairs_dicts,
+            blocked_reason="No spans or anchor chain specified in AnchorRouteConfig.",
+        )
+
+    for span in config.spans:
+        check_solver_cancelled()
+        ctx = _resolve_span_routing_context(state, config, span)
+        if ctx is None:
+            continue
+        if ctx.is_diff:
+            _route_diff_span(state, config, span, ctx, alternate_spans, local_keepouts)
+        else:
+            _route_single_ended_span(state, config, span, ctx)
+
+    meander_plan_dict, equal_groups_meta, tuning_errors, tuning_blocked = _run_post_route_tuning(
+        state, config
+    )
+    return _verify_and_build_anchor_plan(
+        state, config, meander_plan_dict, equal_groups_meta, tuning_errors, tuning_blocked
     )

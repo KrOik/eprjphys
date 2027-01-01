@@ -7,6 +7,11 @@ import math
 import numpy as np
 import pytest
 
+from eprjphys.solvers.thermal_3d_voxel import (
+    RHO_CP_ALUMINUM_J_PER_M3K,
+    SolidHeatPatch,
+    ThermalSolid3DSpec,
+)
 from eprjphys.solvers.thermal_25d import (
     CachedThermalModel,
     HeatSourceSpec,
@@ -619,3 +624,183 @@ def test_array_initial_temp_initializes_solids_3d_and_voxel_network() -> None:
     assert tr.solid_peak_temps_c["blk"][-1] > 80.0
     assert tr.device_junction_temps_c["V1"][-1] > 80.0
 
+
+def test_transient_solids_3d_heat_patches_with_device_waveforms_power_accounting() -> None:
+    """Case A: solids_3d heat_patches + device_waveforms avoids UnboundLocalError and conserves energy."""
+    dx_mm = 4.0
+    xs = np.arange(2.0, 16.0, dx_mm, dtype=np.float64)
+    ys = np.arange(2.0, 16.0, dx_mm, dtype=np.float64)
+    layers = [ThermalLayerSpec("TopLayer", 35e-6, 0.5, z_mm=0.0)]
+    mats = ThermalMaterialProps(
+        h_conv_top_w_per_m2k=15.0,
+        h_conv_bottom_w_per_m2k=15.0,
+        include_radiation=False,
+        use_temp_dependent_convection=False,
+    )
+    hs = [HeatSourceSpec("U1", "TopLayer", (8.0, 8.0, 4.0, 4.0), power_w=1.5)]
+    patch_power_w = 3.0
+    solid_spec = ThermalSolid3DSpec(
+        name="heatsink_slab",
+        box_mm=(0.0, 0.0, 0.0, 16.0, 16.0, 4.0),
+        k_w_per_mk=200.0,
+        rho_cp_j_per_m3k=RHO_CP_ALUMINUM_J_PER_M3K,
+        adiabatic_faces=frozenset({"x_min", "x_max", "y_min", "y_max", "z_min"}),
+        fixed_temp_faces={"z_max": 25.0},
+        heat_patches=(
+            SolidHeatPatch(
+                name="patch_src",
+                power_w=patch_power_w,
+                box_mm=(4.0, 4.0, 0.0, 12.0, 12.0, 1.0),
+                face="z_min",
+            ),
+        ),
+        voxel_size_mm=(4.0, 4.0, 2.0),
+    )
+    model = CachedThermalModel.from_specs(
+        layers,
+        xs,
+        ys,
+        dx_mm,
+        dx_mm,
+        heat_sources=hs,
+        ambient_temp_c=25.0,
+        materials=mats,
+        solids_3d=(solid_spec,),
+    )
+    global_scale = 0.5
+    tr = model.solve_transient(
+        duration_s=1.0,
+        n_steps=5,
+        time_grid_mode="uniform",
+        power_scale=global_scale,
+        device_waveforms={"U1": {"type": "step", "t_on_s": 0.2, "on_scale": 2.0}},
+        record_snapshots=True,
+    )
+    expected_patch_w = patch_power_w * global_scale  # 1.5 W
+    # At t=0: step waveform for U1 is off (0.0 W), solid patch is active (1.5 W).
+    assert tr.device_powers_w["U1"][0] == pytest.approx(0.0, abs=1e-12)
+    assert tr.total_power_w[0] == pytest.approx(expected_patch_w, rel=1e-9)
+
+    assert len(tr.snapshots) == 5
+    for k, snap in enumerate(tr.snapshots, start=1):
+        t_k = float(tr.times_s[k])
+        expected_u1_w = 0.0 if t_k <= 0.2 + 1e-12 else 1.5 * global_scale * 2.0
+        expected_total_w = expected_u1_w + expected_patch_w
+
+        assert snap.solid_results["heatsink_slab"].power_in_w == pytest.approx(
+            expected_patch_w, rel=1e-9
+        )
+        assert tr.device_powers_w["U1"][k] == pytest.approx(expected_u1_w, rel=1e-9)
+        assert tr.total_power_w[k] == pytest.approx(expected_total_w, rel=1e-9)
+        assert snap.total_power_w == pytest.approx(expected_total_w, rel=1e-9)
+        tol_k = max(1.0e-7, 1.0e-4 * float(tr.total_power_w[k]))
+        assert tr.heat_balance_error_w[k] <= tol_k, (
+            f"Step {k} (t={t_k}s): err={tr.heat_balance_error_w[k]} > tol={tol_k}"
+        )
+
+
+def test_solve_transient_per_step_copper_resistivity_scaling_and_guardrails() -> None:
+    """solve_transient scales copper Joule power with local T(t), clamps cold extremes, and rejects NaN."""
+    from eprjphys.core.units import CU_ALPHA_20C
+
+    xs = np.array([5.0], dtype=np.float64)
+    ys = np.array([5.0], dtype=np.float64)
+    dx_mm = 10.0
+    dy_mm = 10.0
+    t_amb = 25.0
+    # Choose h_conv and Joule power so steady rise is ~+80 C (from 25 C to ~105 C).
+    h_conv = 25.0
+    mats = ThermalMaterialProps(
+        h_conv_top_w_per_m2k=h_conv,
+        h_conv_bottom_w_per_m2k=h_conv,
+        include_radiation=False,
+        use_temp_dependent_convection=False,
+    )
+    layers = [ThermalLayerSpec("TopLayer", 35e-6, 1.0, z_mm=0.0)]
+    model = CachedThermalModel.from_specs(
+        layers,
+        xs,
+        ys,
+        dx_mm,
+        dy_mm,
+        ambient_temp_c=t_amb,
+        materials=mats,
+        default_board_thickness_mm=1.0,
+    )
+    # Effective conductance is ~0.00485 W/K; 0.30 W base Joule with resistivity feedback reaches ~+80 C.
+    base_joule_w = 0.30
+    joule_map = np.array([[[base_joule_w]]], dtype=np.float64)
+
+    tr_scaled = model.solve_transient(
+        duration_s=120.0,
+        n_steps=40,
+        time_grid_mode="uniform",
+        joule_power_map_w=joule_map,
+        joule_ref_temp_c=t_amb,
+        initial_temp_c=t_amb,
+    )
+    tr_fixed = model.solve_transient(
+        duration_s=120.0,
+        n_steps=40,
+        time_grid_mode="uniform",
+        joule_power_map_w=joule_map,
+        joule_ref_temp_c=None,
+        initial_temp_c=t_amb,
+    )
+
+    # At t = 0, T = T_ref so initial Joule power is identical.
+    assert tr_scaled.total_power_w[0] == pytest.approx(base_joule_w, rel=1e-6)
+    assert tr_fixed.total_power_w[0] == pytest.approx(base_joule_w, rel=1e-6)
+
+    # Peak temperature rise with resistivity scaling exceeds fixed-resistivity run,
+    # and the final-step copper Joule power matches base_joule_w * (1 + alpha * (T_prev - T_ref)).
+    assert tr_scaled.peak_temp_c[-1] > tr_fixed.peak_temp_c[-1] + 10.0
+    dt_prev = float(tr_scaled.peak_temp_c[-2] - t_amb)
+    assert dt_prev > 60.0
+    expected_ratio = 1.0 + CU_ALPHA_20C * dt_prev
+    actual_ratio = float(tr_scaled.total_power_w[-1] / tr_scaled.total_power_w[0])
+    assert actual_ratio == pytest.approx(expected_ratio, rel=1e-4)
+    assert actual_ratio > 1.24
+
+    # Preconditioner reuse is preserved on uniform dt (only 1 build for 40 steps).
+    assert tr_scaled.preconditioner_builds <= 2
+
+    # Lower-bound clamping to 0.1 when T_step << T_ref prevents negative Joule power.
+    tr_clamped = model.solve_transient(
+        duration_s=1.0,
+        n_steps=4,
+        time_grid_mode="uniform",
+        joule_power_map_w=joule_map,
+        joule_ref_temp_c=500.0,
+        initial_temp_c=t_amb,
+    )
+    assert tr_clamped.total_power_w[0] == pytest.approx(0.1 * base_joule_w, rel=1e-6)
+    assert np.all(tr_clamped.total_power_w >= 0.1 * base_joule_w - 1e-12)
+
+    # Non-finite Joule maps are rejected even when joule_power_scale is 0.0.
+    bad_map = np.array([[[float("nan")]]], dtype=np.float64)
+    with pytest.raises(ValueError, match="finite"):
+        model.solve_transient(
+            duration_s=1.0,
+            n_steps=2,
+            joule_power_map_w=bad_map,
+            joule_power_scale=0.0,
+            joule_ref_temp_c=t_amb,
+        )
+
+    # Boolean / invalid resistivity parameters are rejected.
+    with pytest.raises(ValueError, match="joule_temp_coeff_per_k"):
+        model.solve_transient(
+            duration_s=1.0,
+            n_steps=2,
+            joule_power_map_w=joule_map,
+            joule_ref_temp_c=t_amb,
+            joule_temp_coeff_per_k=True,  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError, match="joule_ref_temp_c"):
+        model.solve_transient(
+            duration_s=1.0,
+            n_steps=2,
+            joule_power_map_w=joule_map,
+            joule_ref_temp_c=True,  # type: ignore[arg-type]
+        )

@@ -363,6 +363,236 @@ def test_cached_thermal_trial_transient_cache_hit_and_steady_isolation() -> None
     assert r3["transient"]["times_s"][-1] != 999.0
 
 
+def test_transient_ground_return_retention_across_initial_states() -> None:
+    """steady_preheat, ambient, and scalar transient starts all retain supply + ground-return Joule losses."""
+    import numpy as np
+
+    from eprjphys.solvers.dc_ir_25d import CachedDCIRModel
+    from eprjphys.solvers.loop_ir import build_return_model
+
+    clear_thermal_study_cache()
+    board = _make_transient_test_board()
+    grid = BoardDiscretization(board, 1.0)
+    dc = {
+        "net": "VDD",
+        "source_refs": ["U1"],
+        "sink_refs": ["U2"],
+        "v_source": 5.0,
+        "total_current_a": 3.0,
+        "include_loop_gnd": True,
+        "gnd_net": "GND",
+    }
+    base_devices = [
+        {
+            "refdes": "U1",
+            "dissipation_w": 0.5,
+            "use_package_model": True,
+            "theta_jb_c_per_w": 15.0,
+            "theta_jc_c_per_w": 10.0,
+            "tj_max_c": 125.0,
+        }
+    ]
+
+    # 1. Steady preheat retains combined supply + ground-return Joule map at t = 0
+    steady_res = thermal_trial(
+        board,
+        {"dx_mm": 1.0, "ambient_temp_c": 25.0, "devices": base_devices},
+        lambda dx: grid,
+        dc=dc,
+    )
+    assert steady_res["ground_joule_power_w"] > 0.0
+    assert steady_res["return_net"] == "GND"
+
+    preheat_tr = thermal_trial(
+        board,
+        {
+            "mode": "transient",
+            "dx_mm": 1.0,
+            "ambient_temp_c": 25.0,
+            "transient": {
+                "duration_s": 2.0,
+                "n_steps": 6,
+                "initial_state": "steady_preheat",
+                "max_snapshots": 2,
+                "waveform": {"type": "constant", "scale": 1.0},
+            },
+            "devices": base_devices,
+        },
+        lambda dx: grid,
+        dc=dc,
+    )
+    assert preheat_tr["ground_joule_power_w"] == pytest.approx(
+        steady_res["ground_joule_power_w"], rel=1e-4
+    )
+    assert preheat_tr["joule_power_w"] == pytest.approx(steady_res["joule_power_w"], rel=1e-4)
+    assert preheat_tr["return_net"] == "GND"
+    assert preheat_tr["transient"]["total_power_w"][0] == pytest.approx(
+        0.5 + steady_res["joule_power_w"], rel=1e-4
+    )
+
+    # 2. Ambient and scalar starts retain ground-return Joule power matching build_return_model
+    for init_state, t0 in (("ambient", 25.0), ("scalar", 65.0)):
+        dc_no_gnd = {k: v for k, v in dc.items() if k not in ("include_loop_gnd", "gnd_net")}
+        rail = CachedDCIRModel.from_board(
+            board,
+            **dc_no_gnd,
+            dx_mm=grid.dx_mm,
+            dy_mm=grid.dx_mm,
+            max_grid_cells=grid.max_grid_cells,
+            discretization=grid,
+            ignore_disconnected_sinks=True,
+        )
+        t_grid = np.full(rail.copper_mask.shape, t0, dtype=float)
+        supply_ir = rail.solve_with_temperature(temp_c=t_grid)
+        path, ground = build_return_model(
+            board,
+            power=supply_ir,
+            **dc_no_gnd,
+            gnd_net="GND",
+            max_grid_cells=grid.max_grid_cells,
+        )
+        ground_ir = ground.solve_with_temperature(temp_c=t_grid)
+
+        tr_cfg: dict[str, object] = {
+            "duration_s": 1.0,
+            "n_steps": 4,
+            "initial_state": init_state,
+            "max_snapshots": 2,
+        }
+        if init_state == "scalar":
+            tr_cfg["initial_temp_c"] = t0
+        res = thermal_trial(
+            board,
+            {
+                "mode": "transient",
+                "dx_mm": 1.0,
+                "ambient_temp_c": 25.0,
+                "transient": tr_cfg,
+                "devices": base_devices,
+            },
+            lambda dx: grid,
+            dc=dc,
+        )
+        assert res["ground_joule_power_w"] > 0.0
+        assert res["ground_joule_power_w"] == pytest.approx(ground_ir.joule_power_w, rel=1e-5)
+        assert res["joule_power_w"] == pytest.approx(
+            float(supply_ir.joule_power_map_w.sum() + ground_ir.joule_power_map_w.sum()),
+            rel=1e-5,
+        )
+        assert res["return_net"] == path.net
+
+
+def test_transient_cooldown_drops_copper_joule_power_and_accepts_frontend_waveform_keys() -> None:
+    """Cooldown preset with frontend waveform keys drops both pad_heat_only and copper Joule power to 0."""
+    clear_thermal_study_cache()
+    board = _make_transient_test_board()
+    grid = BoardDiscretization(board, 1.0)
+    dc = {
+        "net": "VDD",
+        "source_refs": ["U1"],
+        "sink_refs": ["U2"],
+        "v_source": 5.0,
+        "total_current_a": 3.0,
+        "include_loop_gnd": True,
+        "gnd_net": "GND",
+    }
+    cooldown_wf = {"kind": "cooldown", "t_off_s": 0.0, "scale": 1.0, "idle_scale": 0.0}
+    res = thermal_trial(
+        board,
+        {
+            "mode": "transient",
+            "dx_mm": 1.0,
+            "ambient_temp_c": 25.0,
+            "transient": {
+                "duration_s": 10.0,
+                "n_steps": 8,
+                "initial_state": "steady_preheat",
+                "max_snapshots": 2,
+                "waveform": cooldown_wf,
+                "joule_waveform": cooldown_wf,
+            },
+            "devices": [
+                {
+                    "refdes": "U1",
+                    "dissipation_w": 1.0,
+                    "pad_heat_only": True,
+                    "waveform": cooldown_wf,
+                }
+            ],
+        },
+        lambda dx: grid,
+        dc=dc,
+    )
+    tr = res["transient"]
+    assert tr["total_power_w"][0] > 1.0
+    assert all(p == pytest.approx(0.0, abs=1e-12) for p in tr["total_power_w"][1:])
+    assert tr["peak_temp_c"][-1] < tr["peak_temp_c"][0]
+
+
+def test_transient_failed_intermediate_step_marks_devices_unverified(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A non-converged or unbalanced intermediate step marks all devices unverified and adds a note."""
+    from eprjphys.solvers.thermal_25d import CachedThermalModel
+
+    clear_thermal_study_cache()
+    board = _make_transient_test_board()
+    grid = BoardDiscretization(board, 1.0)
+    orig_solve_transient = CachedThermalModel.solve_transient
+
+    req = {
+        "mode": "transient",
+        "dx_mm": 1.0,
+        "ambient_temp_c": 25.0,
+        "transient": {
+            "duration_s": 2.0,
+            "n_steps": 6,
+            "initial_state": "ambient",
+            "max_snapshots": 2,
+        },
+        "devices": [
+            {
+                "refdes": "U1",
+                "dissipation_w": 1.0,
+                "use_package_model": True,
+                "theta_jb_c_per_w": 15.0,
+                "theta_jc_c_per_w": 10.0,
+                "tj_max_c": 125.0,
+            }
+        ],
+    }
+
+    # Case 1: Intermediate step fails boundary convergence while final step converges.
+    def _fail_conv(self, *args, **kwargs):
+        tr = orig_solve_transient(self, *args, **kwargs)
+        tr.boundary_converged[1] = False
+        tr.boundary_converged[-1] = True
+        tr.final_result.boundary_converged = True
+        return tr
+
+    monkeypatch.setattr(CachedThermalModel, "solve_transient", _fail_conv)
+    res_conv = thermal_trial(board, req, lambda dx: grid)
+    assert res_conv["boundary_converged"] is False
+    assert all(
+        "热边界或电热反馈未收敛" in row["review_reasons"] for row in res_conv["devices"]
+    )
+    assert all(row["status"]["verification_status"] == "unverified" for row in res_conv["devices"])
+
+    # Case 2: Intermediate step fails heat balance while final step is balanced.
+    def _fail_bal(self, *args, **kwargs):
+        tr = orig_solve_transient(self, *args, **kwargs)
+        tr.heat_balance_error_w[1] = 1.0
+        tr.heat_balance_error_w[-1] = 0.0
+        tr.final_result.heat_balance_error_w = 0.0
+        return tr
+
+    monkeypatch.setattr(CachedThermalModel, "solve_transient", _fail_bal)
+    res_bal = thermal_trial(board, req, lambda dx: grid)
+    assert res_bal["heat_balance_ok"] is False
+    assert all("热平衡误差过大" in row["review_reasons"] for row in res_bal["devices"])
+    assert all(row["status"]["verification_status"] == "unverified" for row in res_bal["devices"])
+
+
 def test_handle_power_thermal_solve_excludes_response_detail(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

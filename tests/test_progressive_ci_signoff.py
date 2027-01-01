@@ -544,3 +544,36 @@ assert.equal(inspector.details[0].open, true);
 assert.match(panel.html, /so-filter-pill active" data-stage-filter="S0:integrity"/);
 """
     )
+
+
+def test_expired_waiver_finding_attaches_expired_waiver_metadata():
+    manifest = default_manifest(board_path=BOARD.name)
+    manifest.gates.fail_on_expired_waivers = True
+    expired = WaiverEntry(
+        rule_id="PHY_TEMP",
+        scope="U1",
+        reason="Temporary thermal waiver",
+        approved_by="human:engineer",
+        expires_on="2026-01-15",
+        created_at="2025-12-01T08:00:00Z",
+        updated_at="2025-12-15T09:30:00Z",
+    )
+    active_legacy = WaiverEntry(
+        rule_id="PHY_VIA_LOAD",
+        scope="*",
+        reason="Legacy waiver without timestamps",
+        approved_by="human:engineer",
+        expires_on="2027-12-31",
+    )
+    manifest.waivers = [expired, active_legacy]
+    manifest.targets["pr-fast"].stages = ["integrity", "bom_netlist", "constraints"]
+
+    report = ci_runner.run_ci_pipeline(BOARD, manifest=manifest, now_date="2026-06-01")
+    expired_findings = [f for f in report["findings"] if f.get("rule_id") == "WAIVER_EXPIRED"]
+    assert len(expired_findings) == 1
+    ef = expired_findings[0]
+    assert ef["stage"] == "waivers"
+    assert ef["expired_waiver"] == expired.to_dict()
+    assert ef["expired_waiver"]["created_at"] == "2025-12-01T08:00:00Z"
+    assert ef["expired_waiver"]["updated_at"] == "2025-12-15T09:30:00Z"
+

@@ -328,28 +328,52 @@
       return null;
     }
 
-    function sameEditorSourceStreaming(a, b) {
-      let ca = 0;
-      let cb = 0;
-      let compared = 0;
+    function sameEditorSourceStreamingStep(a, b, state, maxChars) {
+      let ca = state.ca;
+      let cb = state.cb;
+      let compared = state.compared;
+      const startCa = ca;
+      const startCb = cb;
       while (true) {
         const ra = nextNonVolatileLine(a, ca);
         const rb = nextNonVolatileLine(b, cb);
-        if (!ra && !rb) return compared > 0;
-        if (!ra || !rb) return false;
+        if (!ra && !rb) {
+          state.ca = ca;
+          state.cb = cb;
+          state.compared = compared;
+          return { done: true, result: compared > 0 };
+        }
+        if (!ra || !rb) {
+          state.ca = ca;
+          state.cb = cb;
+          state.compared = compared;
+          return { done: true, result: false };
+        }
         ca = ra.next;
         cb = rb.next;
         compared += 1;
-        if (ra.line === rb.line) continue;
-        const la = ra.line.endsWith('|') ? ra.line.slice(0, -1) : ra.line;
-        const lb = rb.line.endsWith('|') ? rb.line.slice(0, -1) : rb.line;
-        if (la === lb && ra.line[0] === '{' && ra.line.includes('||')) continue;
-        const fa = canonicalizeSingleLine(ra.line, ra.isLast);
-        if (fa === null) return false;
-        const fb = canonicalizeSingleLine(rb.line, rb.isLast);
-        if (fb === null) return false;
-        if (fa !== fb) return null;
+        if (ra.line !== rb.line) {
+          const la = ra.line.endsWith('|') ? ra.line.slice(0, -1) : ra.line;
+          const lb = rb.line.endsWith('|') ? rb.line.slice(0, -1) : rb.line;
+          if (!(la === lb && ra.line[0] === '{' && ra.line.includes('||'))) {
+            const fa = canonicalizeSingleLine(ra.line, ra.isLast);
+            if (fa === null) return { done: true, result: false };
+            const fb = canonicalizeSingleLine(rb.line, rb.isLast);
+            if (fb === null) return { done: true, result: false };
+            if (fa !== fb) return { done: true, result: null };
+          }
+        }
+        if (maxChars > 0 && ((ca - startCa) >= maxChars || (cb - startCb) >= maxChars)) {
+          state.ca = ca;
+          state.cb = cb;
+          state.compared = compared;
+          return { done: false, result: null };
+        }
       }
+    }
+
+    function sameEditorSourceStreaming(a, b) {
+      return sameEditorSourceStreamingStep(a, b, { ca: 0, cb: 0, compared: 0 }, 0).result;
     }
 
     function sameEditorSource(a, b, opts) {
@@ -1100,6 +1124,7 @@
       zipMemberIndex,
       canvasSignature,
       canonicalizeEditorJsonl,
+      sameEditorSourceStreamingStep,
       sameEditorSource,
       encodePanelLease,
       decodePanelLease,
