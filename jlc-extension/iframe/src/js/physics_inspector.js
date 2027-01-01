@@ -169,6 +169,7 @@
         : '引擎未连接时可直接离线预览内置示例板；连接引擎后可一键同步当前 PCB 或打开本地文件。';
 
     const syncIdAttr = surface === 'canvas' ? ' id="btnPhyGuideSync"' : '';
+    const fileIdAttr = surface === 'canvas' ? ' id="btnPhyGuideOpenLocal"' : '';
     const demoIdAttr = surface === 'canvas' ? ' id="btnPhyGuideDemo"' : ' id="btnOpenBuiltinDemo"';
     const disabledAttr = (!connected || busy) ? ' disabled' : '';
     const disabledTitle = !connected ? ' title="请先连接计算引擎"' : '';
@@ -214,7 +215,7 @@
         '<div class="phy-guide-actions">' +
           '<button type="button"' + syncIdAttr + ' class="' + syncBtnClass + '" data-empty-action="sync"' + disabledAttr + disabledTitle + '>' + syncLabel + '</button>' +
           (showFileBtn
-            ? '<button type="button" class="btn btn-xs" data-empty-action="file" title="从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 工程文件"' + disabledAttr + disabledTitle + '>打开文件…</button>'
+            ? '<button type="button"' + fileIdAttr + ' class="btn btn-xs" data-empty-action="file" title="从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 工程文件"' + disabledAttr + disabledTitle + '>打开文件…</button>'
             : '') +
           (!hasBoard
             ? '<button type="button"' + demoIdAttr + ' class="' + demoBtnClass + '" data-empty-action="demo"' + demoDisabledAttr + demoTitle + '>' + demoLabel + '</button>'
@@ -267,6 +268,7 @@
     if (demoBtn) {
       demoBtn.addEventListener('click', () => {
         if (state.txRunning || state.activeBusyTasks > 0) return;
+        if (typeof EDS !== 'undefined' && EDS?.SpotlightGuide?.dismiss) EDS.SpotlightGuide.dismiss(false);
         if (typeof handleOpenBuiltinDemo === 'function') handleOpenBuiltinDemo();
       });
     }

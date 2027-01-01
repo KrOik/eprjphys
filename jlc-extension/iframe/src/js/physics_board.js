@@ -1810,6 +1810,7 @@
     const st = d.state;
     const o = opts && typeof opts === 'object' && !(typeof Event !== 'undefined' && opts instanceof Event) ? opts : {};
     if (st.txRunning || st.activeBusyTasks > 0) return null;
+    if (typeof EDS !== 'undefined' && EDS?.SpotlightGuide?.dismiss) EDS.SpotlightGuide.dismiss(false);
     if (!st.connected) {
       const hydrated = loadOfflineDemoSnapshot(o);
       if (hydrated) return hydrated;
