@@ -1882,35 +1882,11 @@ def run_declarative_assertions(
     return DeclarativeAssertionsResult(report)
 
 
-def evaluate_placement_review(
-    board: BoardGeometry, review_spec: Mapping[str, Any]
-) -> DeclarativeAssertionsResult:
-    """Deprecated shim: review only (``review_spec`` is a raw or normalised review block)."""
-    return DeclarativeAssertionsResult(run_assertions(board, review=review_spec, intent=None))
-
-
-def evaluate_design_intent(
-    board: BoardGeometry | None,
-    spec: Mapping[str, Any],
-    *,
-    schematic: SchematicLayoutSnapshot | None = None,
-) -> DeclarativeAssertionsResult:
-    """Deprecated shim: intent only (``spec`` is a design.json or a design_intent block)."""
-    _, intent, _ = normalize_design_json(spec)
-    if intent is None:
-        intent = _normalize_intent(spec)
-    return DeclarativeAssertionsResult(
-        run_assertions(board, review=None, intent=intent, netlist=schematic)
-    )
-
-
 __all__ = [
     "GATE_NAME",
     "SCOPE_NOTE",
     "AssertionFindingView",
     "DeclarativeAssertionsResult",
-    "evaluate_design_intent",
-    "evaluate_placement_review",
     "normalize_design_json",
     "run_assertions",
     "run_declarative_assertions",

@@ -3404,7 +3404,8 @@ def compute_thermal_scenario_key(
         for k, v in raw_data.items()
         if k not in {
             "stage", "include_thermal_resistance", "priority", "supersede_key",
-            "board_token", "force_refresh", "target_client_id", "target_document_uuid"
+            "board_token", "force_refresh", "target_client_id", "target_document_uuid",
+            "response_detail",
         }
     }
     if "airflow" not in trial_params and "airflow_m_per_s" in trial_params:
