@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import builtins
+import dataclasses
+from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 import pytest
 from shapely.geometry import box
+from shapely.geometry.base import BaseGeometry
 
 from eprjphys.core.ir import (
     BoardGeometry,
@@ -47,6 +51,83 @@ def _assert_balance_1e10(res: DcFem3DResult) -> None:
     assert bal.power_map_error_w / p_scale < 1.0e-10
 
 
+def _freeze_for_cache(value: Any) -> Any:
+    if isinstance(value, float):
+        return round(value, 12)
+    if isinstance(value, BaseGeometry):
+        return value.wkb
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return (
+            type(value).__name__,
+            tuple((f.name, _freeze_for_cache(getattr(value, f.name))) for f in dataclasses.fields(value)),
+        )
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze_for_cache(v) for v in value)
+    return value
+
+
+@pytest.fixture(scope="module")
+def cached_solve_dc_fem_3d() -> Callable[..., DcFem3DResult]:
+    """Module-scoped cache so 3D FEM benchmarks and calibration wrappers share solves."""
+    cache: dict[Any, DcFem3DResult] = {}
+
+    def _solve(
+        layers: Any,
+        vias: Any = (),
+        sources: Any = (),
+        sinks: Any = (),
+        *,
+        bounds_mm: tuple[float, float, float, float] | None = None,
+        temp_c: float | np.ndarray = 25.0,
+        default_board_thickness_mm: float = 1.6,
+        config: Roi3DConfig | None = None,
+        pad_surface: Any = "outer",
+    ) -> DcFem3DResult:
+        if isinstance(temp_c, np.ndarray):
+            return solve_dc_fem_3d(
+                layers,
+                vias,
+                sources,
+                sinks,
+                bounds_mm=bounds_mm,
+                temp_c=temp_c,
+                default_board_thickness_mm=default_board_thickness_mm,
+                config=config,
+                pad_surface=pad_surface,
+            )
+        key = _freeze_for_cache(
+            (
+                layers,
+                vias,
+                sources,
+                sinks,
+                bounds_mm,
+                float(temp_c),
+                float(default_board_thickness_mm),
+                config,
+                pad_surface,
+            )
+        )
+        cached = cache.get(key)
+        if cached is not None:
+            return cached
+        result = solve_dc_fem_3d(
+            layers,
+            vias,
+            sources,
+            sinks,
+            bounds_mm=bounds_mm,
+            temp_c=temp_c,
+            default_board_thickness_mm=default_board_thickness_mm,
+            config=config,
+            pad_surface=pad_surface,
+        )
+        cache[key] = result
+        return result
+
+    return _solve
+
+
 @pytest.mark.parametrize(
     ("label", "thickness_m", "ref_mohm"),
     [
@@ -56,7 +137,10 @@ def _assert_balance_1e10(res: DcFem3DResult) -> None:
     ],
 )
 def test_3d_thick_copper_top_pad_benchmark_and_convergence(
-    label: str, thickness_m: float, ref_mohm: float
+    label: str,
+    thickness_m: float,
+    ref_mohm: float,
+    cached_solve_dc_fem_3d: Callable[..., DcFem3DResult],
 ) -> None:
     """4.0 x 2.0 mm top-pad copper bar (10 A, 25 C) matches 3D reference within 1% and converges within 0.5%."""
     pytest.importorskip("skfem")
@@ -71,7 +155,7 @@ def test_3d_thick_copper_top_pad_benchmark_and_convergence(
     src = TerminalSpec("SRC", "Top", box(0.0, 0.0, 0.5, 2.0), voltage_v=v_src)
     snk = TerminalSpec("SNK", "Top", box(3.5, 0.0, 4.0, 2.0), voltage_v=v_snk)
 
-    res_med = solve_dc_fem_3d(
+    res_med = cached_solve_dc_fem_3d(
         [layer],
         [],
         [src],
@@ -80,7 +164,7 @@ def test_3d_thick_copper_top_pad_benchmark_and_convergence(
         temp_c=25.0,
         config=Roi3DConfig(dx_mm=0.0625, dy_mm=0.25, nz_copper=8),
     )
-    res_fine = solve_dc_fem_3d(
+    res_fine = cached_solve_dc_fem_3d(
         [layer],
         [],
         [src],
@@ -105,7 +189,10 @@ def test_3d_thick_copper_top_pad_benchmark_and_convergence(
 
 
 @pytest.mark.parametrize("oz", [2.0, 4.0, 6.0])
-def test_3d_solid_copper_filled_via_transition_benchmark(oz: float) -> None:
+def test_3d_solid_copper_filled_via_transition_benchmark(
+    oz: float,
+    cached_solve_dc_fem_3d: Callable[..., DcFem3DResult],
+) -> None:
     """0.40 mm solid copper-filled via transition matches converged 3D reference within 1% and >2.5x crowding."""
     pytest.importorskip("skfem")
     sigma_cu_20 = 1.0 / copper_resistivity(20.0)
@@ -130,7 +217,7 @@ def test_3d_solid_copper_filled_via_transition_benchmark(oz: float) -> None:
     src = TerminalSpec("SRC", "Top", box(0.0, 0.0, 0.2, 0.6), voltage_v=3.3)
     snk = TerminalSpec("SNK", "Bot", box(1.8, 0.0, 2.0, 0.6), current_a=5.0)
 
-    res_std = solve_dc_fem_3d(
+    res_std = cached_solve_dc_fem_3d(
         [l_top, l_bot],
         [via],
         [src],
@@ -139,7 +226,7 @@ def test_3d_solid_copper_filled_via_transition_benchmark(oz: float) -> None:
         temp_c=25.0,
         config=Roi3DConfig(dx_mm=0.04, dy_mm=0.04, nz_copper=4, nz_via=6),
     )
-    res_ref = solve_dc_fem_3d(
+    res_ref = cached_solve_dc_fem_3d(
         [l_top, l_bot],
         [via],
         [src],
@@ -389,9 +476,15 @@ def test_missing_skfem_raises_clear_import_error(monkeypatch: pytest.MonkeyPatch
         solve_dc_fem_3d([layer], [], [src], [snk])
 
 
-def test_benchmark_reference_3d_calibrations() -> None:
+def test_benchmark_reference_3d_calibrations(
+    monkeypatch: pytest.MonkeyPatch,
+    cached_solve_dc_fem_3d: Callable[..., DcFem3DResult],
+) -> None:
     """Both 3D calibration benchmarks in benchmark_reference.py pass within 1.0% tolerance."""
     pytest.importorskip("skfem")
+    import eprjphys.solvers.dc_fem_3d as dc_fem_3d_mod
+
+    monkeypatch.setattr(dc_fem_3d_mod, "solve_dc_fem_3d", cached_solve_dc_fem_3d)
     assert callable(solve_dc_fem_3d_roi)
     thick_cu = run_skfem_3d_thick_copper_calibration()
     assert thick_cu.passed, f"Thick copper calibration failed: {thick_cu}"

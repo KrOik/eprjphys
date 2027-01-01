@@ -410,6 +410,7 @@ def test_multiphysics_cli_dc_ir_and_case_export_recompute(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration
 def test_bridge_multiphysics_voxel_recompute_and_cancellation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -560,6 +561,7 @@ def test_bridge_multiphysics_voxel_recompute_and_cancellation(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_mcp_power_multiphysics_solve_and_recompute() -> None:
     async with open_mcp_session() as (session, _app):

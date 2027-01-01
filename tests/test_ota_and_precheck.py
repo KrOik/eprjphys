@@ -966,6 +966,7 @@ def test_build_eext_store_channel_strips_js_hotswap_and_enforces_guard(tmp_path:
     assert any("stylesheet" in e for e in errs_host_dom), errs_host_dom
 
 
+@pytest.mark.node
 def test_build_eext_defaults_to_store_safe_and_enforces_dev_js_ota_guardrails(
     tmp_path: Path,
 ) -> None:

@@ -17,6 +17,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
+import pytest
+
 from eprjphys.server.http_bridge import BridgeServer
 
 
@@ -54,6 +56,7 @@ def _post_json(url: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         return err.code, json.loads(err.read().decode("utf-8"))
 
 
+@pytest.mark.integration
 def test_wave80_endpoints_and_heatsink_spreading() -> None:
     server = BridgeServer(("127.0.0.1", 0))
     with _serve(server) as base_url:

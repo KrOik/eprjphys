@@ -8,6 +8,8 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+import pytest
+
 from eprjphys.server.http_bridge import BridgeServer
 
 
@@ -27,6 +29,7 @@ def _post_json(base: str, path: str, payload: dict[str, Any]) -> tuple[int, dict
         return err.code, json.loads(err.read().decode("utf-8"))
 
 
+@pytest.mark.integration
 def test_wave160_phase4_deep_routes_roundtrip() -> None:
     srv = BridgeServer(("127.0.0.1", 0))
     base = f"http://127.0.0.1:{srv.server_address[1]}"

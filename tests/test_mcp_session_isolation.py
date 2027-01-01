@@ -232,6 +232,7 @@ def test_bridge_board_cache_fallback_rejects_c_handles() -> None:
         assert exc.value.data["error_code"] == "BOARD_NOT_FOUND"
 
 
+@pytest.mark.integration
 def test_bridge_server_board_cache_fallback_reads_summary_and_net_with_vault_isolation(
     tmp_path: Path,
 ) -> None:

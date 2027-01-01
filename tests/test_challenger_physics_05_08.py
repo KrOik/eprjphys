@@ -579,6 +579,7 @@ def challenger_bridge():
             thread.join(timeout=5.0)
 
 
+@pytest.mark.integration
 def test_bridge_via_3d_json_string_keys_port_excitations(challenger_bridge):
     """Regression: JSON object keys for port_currents_a / port_voltages_v are strings.
 
@@ -618,6 +619,7 @@ def test_bridge_via_3d_json_string_keys_port_excitations(challenger_bridge):
     assert resp_vol["ok"] is True
 
 
+@pytest.mark.integration
 def test_bridge_step_contact_solid_pins_validation_no_500(challenger_bridge):
     """Regression: malformed or dict solid_pins must not cause HTTP 500 IndexError/KeyError.
 

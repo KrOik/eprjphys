@@ -68,14 +68,6 @@ def _load_tier_guard() -> Any:
     return _TIER_GUARD_MODULE
 
 
-def _item_qualname(item: pytest.Item) -> str:
-    nodeid_parts = item.nodeid.split("::")[1:]
-    if not nodeid_parts:
-        return item.name.split("[", 1)[0]
-    cleaned = [part.split("[", 1)[0] for part in nodeid_parts]
-    return ".".join(cleaned)
-
-
 def pytest_addoption(parser: pytest.Parser) -> None:
     """Register opt-in CLI flags for heavy browser and private-corpus test tiers."""
     parser.addoption(
@@ -134,11 +126,10 @@ def pytest_collection_modifyitems(
     items: list[pytest.Item],
     config: pytest.Config | None = None,
 ) -> None:
-    """Tag pure tests as ``unit``, deselect opt-in tiers, and build iframe on demand."""
+    """Tag unmarked tests as ``unit``, deselect opt-in tiers, and build iframe on demand."""
     if config is not None:
         tier_guard = _load_tier_guard()
         non_unit_markers = tier_guard.NON_UNIT_AUTO_EXCLUDE_MARKERS
-        analysis_cache: dict[Path, Any] = {}
         run_browser = bool(config.getoption("--run-browser", default=False))
         run_private_corpus = bool(config.getoption("--run-private-corpus", default=False))
 
@@ -150,17 +141,7 @@ def pytest_collection_modifyitems(
                 item.get_closest_marker(m) is not None for m in non_unit_markers
             )
             if not has_non_unit_marker:
-                item_path = getattr(item, "path", None)
-                if isinstance(item_path, Path) and item_path.is_file():
-                    analysis = analysis_cache.get(item_path)
-                    if analysis is None:
-                        analysis = tier_guard.analyze_test_file(item_path)
-                        analysis_cache[item_path] = analysis
-                    required = analysis.required_tiers_for(_item_qualname(item))
-                    if not required:
-                        item.add_marker(pytest.mark.unit)
-                else:
-                    item.add_marker(pytest.mark.unit)
+                item.add_marker(pytest.mark.unit)
 
             skip_browser = item.get_closest_marker("browser") is not None and not run_browser
             skip_private = (

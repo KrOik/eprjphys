@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import builtins
+import dataclasses
 import json
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -18,6 +20,8 @@ from eprjphys.solvers.benchmark_reference import (
 )
 from eprjphys.solvers.gnd_field_assembly import skin_depth_m
 from eprjphys.solvers.xs_ac_loss import (
+    ACLossFrequencyResult,
+    ACLossResult,
     ConductorRect2D,
     CrossSectionACStack,
     dowell_resistance_ratio,
@@ -26,10 +30,95 @@ from eprjphys.solvers.xs_ac_loss import (
 from eprjphys.solvers.xs_field_2d import CrossSection2D
 
 
-@pytest.mark.analytical
+def _freeze_ac_key(value: Any) -> Any:
+    if isinstance(value, float):
+        return round(value, 12)
+    if isinstance(value, complex):
+        return (round(value.real, 12), round(value.imag, 12))
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return (
+            type(value).__name__,
+            tuple((f.name, _freeze_ac_key(getattr(value, f.name))) for f in dataclasses.fields(value)),
+        )
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze_ac_key(v) for v in value)
+    return value
+
+
+@pytest.fixture(scope="module")
+def cached_solve_ac_loss() -> Callable[..., ACLossResult]:
+    """Module-scoped per-frequency cache so Dowell/proximity tests and calibration wrappers share solves."""
+    cache: dict[Any, tuple[ACLossResult, dict[float, ACLossFrequencyResult]]] = {}
+
+    def _solve(
+        section: CrossSection2D | CrossSectionACStack,
+        frequencies_hz: Sequence[float] | float,
+        *,
+        currents_a: Sequence[complex] | None = None,
+        temp_c: float | None = None,
+        roughness: str | None = None,
+        roughness_model: str | None = None,
+        rq_um: float | None = None,
+        include_fields: bool = False,
+        refinement_scale: float = 1.0,
+    ) -> ACLossResult:
+        freq_list = (
+            [float(frequencies_hz)]
+            if isinstance(frequencies_hz, (int, float))
+            else [float(f) for f in frequencies_hz]
+        )
+        key = _freeze_ac_key(
+            (section, currents_a, temp_c, roughness, roughness_model, rq_um, include_fields, refinement_scale)
+        )
+        entry = cache.get(key)
+        if entry is None:
+            res = solve_cross_section_ac_loss(
+                section,
+                freq_list,
+                currents_a=currents_a,
+                temp_c=temp_c,
+                roughness=roughness,
+                roughness_model=roughness_model,
+                rq_um=rq_um,
+                include_fields=include_fields,
+                refinement_scale=refinement_scale,
+            )
+            freq_map = {round(fr.frequency_hz, 6): fr for fr in res.frequencies}
+            cache[key] = (res, freq_map)
+            return res
+
+        base_res, freq_map = entry
+        missing = [f for f in freq_list if round(f, 6) not in freq_map]
+        if missing:
+            extra = solve_cross_section_ac_loss(
+                section,
+                missing,
+                currents_a=currents_a,
+                temp_c=temp_c,
+                roughness=roughness,
+                roughness_model=roughness_model,
+                rq_um=rq_um,
+                include_fields=include_fields,
+                refinement_scale=refinement_scale,
+            )
+            for fr in extra.frequencies:
+                freq_map[round(fr.frequency_hz, 6)] = fr
+        return dataclasses.replace(
+            base_res,
+            frequencies=tuple(freq_map[round(f, 6)] for f in freq_list),
+        )
+
+    return _solve
+
+
+@pytest.mark.numerical
 @pytest.mark.parametrize("t_mm", [0.035, 0.070])
 @pytest.mark.parametrize("layers", [1, 2, 4])
-def test_dowell_multilayer_matches_analytical_within_2pct(t_mm: float, layers: int) -> None:
+def test_dowell_multilayer_matches_analytical_within_2pct(
+    t_mm: float,
+    layers: int,
+    cached_solve_ac_loss: Callable[..., ACLossResult],
+) -> None:
     """2D MQS FEM matches closed-form Dowell F_R (m = 1, 2, 4) within 2.0% from 100 kHz to 10 MHz."""
     pytest.importorskip("skfem")
     pitch = t_mm + 0.02
@@ -39,7 +128,7 @@ def test_dowell_multilayer_matches_analytical_within_2pct(t_mm: float, layers: i
     )
     stack = CrossSectionACStack(conductors=conds, temp_c=25.0, boundary_mode="dowell_1d")
     freqs = [1.0e5, 5.0e5, 1.0e6, 5.0e6, 1.0e7]
-    res = solve_cross_section_ac_loss(stack, freqs)
+    res = cached_solve_ac_loss(stack, freqs)
 
     for fr in res.frequencies:
         delta = skin_depth_m(fr.frequency_hz, 25.0)
@@ -54,7 +143,7 @@ def test_dowell_multilayer_matches_analytical_within_2pct(t_mm: float, layers: i
         assert fr.is_passive
 
 
-@pytest.mark.analytical
+@pytest.mark.numerical
 def test_dc_limit_recovers_rho_over_area_without_singularity() -> None:
     """DC limit (f = 0 and t / delta < 1e-3) smoothly recovers R_dc = rho(T) / Area within 0.1%."""
     pytest.importorskip("skfem")
@@ -147,13 +236,15 @@ def test_conservation_reciprocity_passivity_single_diff_and_stacked() -> None:
     ],
 )
 def test_mesh_refinement_convergence_at_10mhz(
-    label: str, conductors: tuple[ConductorRect2D, ...]
+    label: str,
+    conductors: tuple[ConductorRect2D, ...],
+    cached_solve_ac_loss: Callable[..., ACLossResult],
 ) -> None:
     """F_R(10 MHz) changes by < 2.0% between default and refined grids."""
     pytest.importorskip("skfem")
     stack = CrossSectionACStack(conductors=conductors, temp_c=25.0)
-    base = solve_cross_section_ac_loss(stack, [1.0e7], refinement_scale=1.0).frequencies[0]
-    refined = solve_cross_section_ac_loss(stack, [1.0e7], refinement_scale=1.5).frequencies[0]
+    base = cached_solve_ac_loss(stack, [1.0e7], refinement_scale=1.0).frequencies[0]
+    refined = cached_solve_ac_loss(stack, [1.0e7], refinement_scale=1.5).frequencies[0]
 
     rel_diff_pct = abs(base.total_f_r - refined.total_f_r) / refined.total_f_r * 100.0
     assert rel_diff_pct < 2.0, (
@@ -231,9 +322,15 @@ def test_p1_elements_and_determinism() -> None:
 
 
 @pytest.mark.numerical
-def test_benchmark_reference_ac_loss_calibrations_pass() -> None:
+def test_benchmark_reference_ac_loss_calibrations_pass(
+    monkeypatch: pytest.MonkeyPatch,
+    cached_solve_ac_loss: Callable[..., ACLossResult],
+) -> None:
     """Deterministic Dowell and 2D side-by-side proximity calibrations in benchmark_reference pass."""
     pytest.importorskip("skfem")
+    import eprjphys.solvers.xs_ac_loss as xs_ac_loss_mod
+
+    monkeypatch.setattr(xs_ac_loss_mod, "solve_cross_section_ac_loss", cached_solve_ac_loss)
     dowell_res = run_dowell_ac_loss_calibration()
     assert dowell_res.passed, f"Dowell calibration failed: {dowell_res.to_dict()}"
 
