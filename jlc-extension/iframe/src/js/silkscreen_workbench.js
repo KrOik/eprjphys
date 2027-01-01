@@ -1269,6 +1269,9 @@
     function bindBoardCanvasInteractions() {
       const canvas = $('silkBoardCanvas');
       if (!canvas || !boardEngine) return;
+      if (typeof EDS !== 'undefined' && EDS && typeof EDS.attachCanvasSemantics === 'function') {
+        EDS.attachCanvasSemantics(canvas, { label: 'PCB 实时丝印放置预览，拖拽标识定位，四角缩放，顶部手柄旋转，滚轮缩放', focusable: true });
+      }
       let dragKind = null; // 'mark' | 'resize' | 'rotate' | 'pan'
       let pointerId = null;
       let dragStartSnap = null;

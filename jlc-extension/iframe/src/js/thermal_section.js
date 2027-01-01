@@ -210,6 +210,9 @@
     function draw() {
       const drawer = $('thSectionDrawer');
       const canvas = /** @type {HTMLCanvasElement | null} */ ($('thSectionCanvas'));
+      if (canvas && typeof EDS !== 'undefined' && EDS && typeof EDS.attachCanvasSemantics === 'function') {
+        EDS.attachCanvasSemantics(canvas, { label: '温度剖面切片画布', focusable: true });
+      }
       const metaEl = $('thSectionMeta');
       const exportBtn = /** @type {HTMLButtonElement | null} */ ($('thSectionExportCsv'));
       const hasSegment = Boolean(measurement && measurement.a && measurement.b && result && Array.isArray(result.fields) && result.fields.length);
