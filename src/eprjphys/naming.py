@@ -62,6 +62,12 @@ class CommandName:
     summary: str
     keywords: tuple[str, ...] = ()
     study: str | None = None
+    priority: int = 50
+    toolset: str | None = None
+
+    @property
+    def canonical_toolset(self) -> str:
+        return self.toolset or self.domain
 
     @property
     def cli_path(self) -> tuple[str, str]:
@@ -105,14 +111,16 @@ BOARD_STUDIES = (
         "Audit missing stackup, interface and power inputs.",
         ("缺失输入", "就绪"),
         study="readiness",
+        priority=4,
     ),
     CommandName(
         "signal",
         "impedance-tolerance",
         _BOTH,
         "Check impedance tolerance and 2D cross-section fields across fabrication variations.",
-        ("阻抗公差", "截面"),
+        ("fem", "阻抗公差", "截面"),
         study="fabband",
+        priority=7,
     ),
     CommandName(
         "signal",
@@ -121,6 +129,7 @@ BOARD_STUDIES = (
         "Analyze routed channels, TDR impedance profiles and PRBS7 eye diagrams.",
         ("眼图", "波形", "反射"),
         study="waveform",
+        priority=2,
     ),
     CommandName(
         "signal",
@@ -129,6 +138,7 @@ BOARD_STUDIES = (
         "Scan edge and broadside NEXT/FEXT crosstalk between traces.",
         ("串扰", "近端", "远端"),
         study="xtalk",
+        priority=3,
     ),
     CommandName(
         "signal",
@@ -137,6 +147,7 @@ BOARD_STUDIES = (
         "Rank EMI and switching interference near clocks and aggressor nets.",
         ("辐射", "干扰", "晶振"),
         study="exposure",
+        priority=8,
     ),
     CommandName(
         "signal",
@@ -153,6 +164,7 @@ BOARD_STUDIES = (
         "Find copper necks, thin remnants, isolated pours and same-net bridges.",
         ("孤岛", "铜皮", "咽喉"),
         study="hazards",
+        priority=5,
     ),
     CommandName(
         "signal",
@@ -169,6 +181,7 @@ BOARD_STUDIES = (
         "Check PDN impedance against each load's frequency mask.",
         ("目标阻抗", "掩模"),
         study="pdntarget",
+        priority=5,
     ),
 )
 
@@ -179,7 +192,8 @@ PAD_PROBES = (
         _BOTH,
         "Inspect a PCB image (view=layout) or directory (e.g. view=pads). Omit view for "
         "local refs, pad distances (pairs) or virtual component moves.",
-        ("图片", "图像", "截图", "看板", "测距", "焊盘", "尺寸", "预移"),
+        ("pcb image", "图片", "图像", "截图", "看板", "测距", "焊盘", "尺寸", "预移"),
+        priority=2,
     ),
     CommandName(
         "power",
@@ -187,6 +201,7 @@ PAD_PROBES = (
         _BOTH,
         "Measure DC resistance and voltage drop between explicit pads on saved copper.",
         ("电阻", "焊盘压降", "固定端点"),
+        priority=7,
     ),
 )
 
@@ -197,6 +212,7 @@ LIVE_COMMANDS = (
         _BOTH,
         "Restore a clean PCB to a revision, append a reverse commit and revalidate.",
         ("回滚", "恢复历史版本", "反向提交"),
+        priority=8,
     ),
     CommandName(
         "workbench",
@@ -204,6 +220,7 @@ LIVE_COMMANDS = (
         _BOTH,
         "Commit with CI rollback, revert a revision, verify HEAD or resume editor sync.",
         ("自动化事务", "commit and signoff", "工作区提交", "提交并签核", "保存并提交"),
+        priority=5,
     ),
     CommandName(
         "workbench",
@@ -211,6 +228,7 @@ LIVE_COMMANDS = (
         _BOTH,
         "Run native DRC on the live PCB. Returns host_drc for CI.",
         ("native", "宿主", "原生", "实时", "在线", "检查设计规则", "设计规则检查"),
+        priority=4,
     ),
     CommandName(
         "workbench",
@@ -218,6 +236,7 @@ LIVE_COMMANDS = (
         _BOTH,
         "List connected EDA panels, readiness and cached boards.",
         ("连接", "面板", "在线列表", "客户端"),
+        priority=2,
     ),
     CommandName(
         "workbench",
@@ -225,6 +244,7 @@ LIVE_COMMANDS = (
         _BOTH,
         "Identify the active EDA project and PCB without exporting.",
         ("当前", "选中", "活动板"),
+        priority=1,
     ),
     CommandName(
         "workbench",
@@ -233,6 +253,7 @@ LIVE_COMMANDS = (
         "Sync the live PCB or a gateway_export file to its workspace and return board_ref "
         "without committing.",
         ("同步", "保存板", "快照", "刷新"),
+        priority=3,
     ),
     CommandName(
         "workbench",
@@ -240,6 +261,7 @@ LIVE_COMMANDS = (
         _BOTH,
         "Locate a synced board, workspace, revision and lock state.",
         ("工作区", "目录"),
+        priority=6,
     ),
     CommandName(
         "workbench",
@@ -261,6 +283,7 @@ LIVE_COMMANDS = (
         _BOTH,
         "Read saved CI rules from repo_root or the live panel's limits.",
         ("规则", "阈值"),
+        priority=7,
     ),
     CommandName(
         "workbench",
@@ -268,6 +291,7 @@ LIVE_COMMANDS = (
         _BOTH,
         "List recent physics analyses for a synced board.",
         ("分析历史", "历史记录"),
+        priority=8,
     ),
     CommandName(
         "patch",
@@ -275,6 +299,7 @@ LIVE_COMMANDS = (
         _BOTH,
         "Plan length matching on existing traces. Returns meander patches for review.",
         ("length matching", "规划", "预览", "等长", "蛇形", "长度匹配"),
+        priority=6,
     ),
     CommandName(
         "workbench",
@@ -292,6 +317,7 @@ LIVE_COMMANDS = (
         "ordered patch_refs for panel or execution.actions for gateway. Optional DSN and "
         "Freerouting SES exports require new files.",
         ("routing", "规划", "布线", "锚点", "差分走线"),
+        priority=5,
     ),
     CommandName(
         "workbench",
@@ -305,7 +331,8 @@ LIVE_COMMANDS = (
         "status",
         _BOTH,
         "Read signoff status by commit, target, report_id or active job_id.",
-        ("签核状态", "任务状态", "门禁状态"),
+        ("gate", "signoff gate", "签核状态", "任务状态", "门禁状态"),
+        priority=2,
     ),
     CommandName(
         "ci",
@@ -326,6 +353,7 @@ LIVE_COMMANDS = (
             "违规",
             "问题清单",
         ),
+        priority=3,
     ),
     CommandName(
         "ci",
@@ -333,6 +361,7 @@ LIVE_COMMANDS = (
         _BOTH,
         "Compare two CI reports for changes to findings and metrics.",
         ("报告对比", "签核对比"),
+        priority=4,
     ),
 )
 
@@ -346,6 +375,7 @@ COMMANDS = (
         _BOTH,
         "Sweep PDN impedance Z(f) and transient load-step droop.",
         ("电源阻抗", "负载阶跃", "瞬态"),
+        priority=4,
     ),
     CommandName(
         "power",
@@ -353,6 +383,7 @@ COMMANDS = (
         _BOTH,
         "Check DC voltage and AC ripple against rail tolerance budgets.",
         ("电压裕量", "纹波"),
+        priority=6,
     ),
     CommandName(
         "power",
@@ -367,6 +398,7 @@ COMMANDS = (
         _BOTH,
         "Import power trees and passive part models into a power intent.",
         ("导入", "供电树"),
+        priority=4,
     ),
     CommandName(
         "kit",
@@ -381,13 +413,15 @@ COMMANDS = (
         _BOTH,
         "Diagnose solver dependencies and lceda-pro availability.",
         ("环境", "自检", "诊断"),
+        priority=3,
     ),
     CommandName(
         "kit",
         "benchmark",
         _BOTH,
         "Benchmark the solvers against analytical and reference results.",
-        ("基准", "校准"),
+        ("fvm", "基准", "校准"),
+        priority=4,
     ),
     CommandName(
         "kit",
@@ -403,6 +437,8 @@ COMMANDS = (
         "Read only the needed JSON by artifact_id and optional pointer. Resume with next_offset "
         "and the same pointer. Join text chunks before parsing.",
         ("续读", "分段读取", "大结果"),
+        priority=2,
+        toolset="core",
     ),
     CommandName(
         "kit",
@@ -411,6 +447,8 @@ COMMANDS = (
         "Search by task or exact name with query. When call_via is present, use it with "
         "name to inspect inputs or add arguments to execute.",
         ("工具", "查找工具", "搜索工具"),
+        priority=1,
+        toolset="core",
     ),
     CommandName(
         "board",
@@ -425,6 +463,7 @@ COMMANDS = (
         _BOTH,
         "Write a new single-PCB .epro2 from a source-pinned layout plan. Never overwrites.",
         ("离线绘板", "摆件写入", "布线副本"),
+        toolset="patch_write",
     ),
     CommandName(
         "board",
@@ -453,6 +492,7 @@ COMMANDS = (
         _BOTH,
         "Screen continuous copper paths and conditional load scenarios.",
         ("载流校核", "连续铜宽"),
+        priority=8,
     ),
     CommandName(
         "board",
@@ -461,6 +501,7 @@ COMMANDS = (
         "Validate PCB geometry and stackup. Includes a labeled board image unless "
         "include_image=false.",
         ("检查板", "板图", "全板图片", "层叠", "解析"),
+        priority=1,
     ),
     CommandName(
         "board",
@@ -469,6 +510,7 @@ COMMANDS = (
         "Compare two saved boards for power, return-path and impedance regressions. "
         "MCP out_markdown exports require a new file.",
         ("compare boards", "物理回归", "板卡对比", "两块板"),
+        priority=3,
     ),
     CommandName(
         "board",
@@ -477,6 +519,7 @@ COMMANDS = (
         "Query schematic pages, parts, nets and pins or check parity with the PCB. "
         "MCP out_path exports require a new file.",
         ("原理图", "引脚", "管脚", "网络表"),
+        priority=7,
     ),
     CommandName(
         "board",
@@ -484,6 +527,7 @@ COMMANDS = (
         _BOTH,
         "Trace power, clock and data-flow paths across components.",
         ("拓扑", "电源树", "时钟树"),
+        priority=6,
     ),
     CommandName(
         "intent",
@@ -491,6 +535,7 @@ COMMANDS = (
         _BOTH,
         "Draft a power-intent YAML file from a board or netlist.",
         ("草拟", "生成工况"),
+        priority=2,
     ),
     CommandName(
         "intent",
@@ -498,6 +543,7 @@ COMMANDS = (
         _MCP,
         "Read saved power rails and operating conditions.",
         ("查看工况", "读取意图"),
+        priority=1,
     ),
     CommandName(
         "intent",
@@ -505,6 +551,7 @@ COMMANDS = (
         _MCP,
         "Update power rail definitions and operating conditions.",
         ("更新工况", "修改意图"),
+        priority=3,
     ),
     CommandName(
         "power",
@@ -512,7 +559,8 @@ COMMANDS = (
         _BOTH,
         "Solve DC IR drop, current density, via loading, return path and coupled temperature "
         "for one rail.",
-        ("ir drop", "压降", "直流压降", "温升", "电热", "电流密度"),
+        ("ir drop", "fvm", "压降", "直流压降", "温升", "电热", "电流密度"),
+        priority=1,
     ),
     CommandName(
         "power",
@@ -520,6 +568,7 @@ COMMANDS = (
         _BOTH,
         "Scan all power rails and rank worst voltage drops and thermal risks.",
         ("全板压降", "全部电源轨", "扫描"),
+        priority=3,
     ),
     CommandName(
         "power",
@@ -547,14 +596,16 @@ COMMANDS = (
         "thermal-solve",
         _BOTH,
         "Estimate board hotspots from device watts or operating currents and compare cooling.",
-        ("结温", "散热仿真", "热分析", "风冷", "降额", "thermal study"),
+        ("hotspot", "fvm", "结温", "散热仿真", "热分析", "风冷", "降额", "thermal study"),
+        priority=2,
     ),
     CommandName(
         "power",
         "ac-loss",
         _BOTH,
         "Solve 2D cross-section AC copper resistance, internal inductance and proximity factor F_R(f).",
-        ("ac loss", "skin effect", "proximity", "趋肤效应", "邻近效应", "交流损耗", "交流铜损"),
+        ("ac loss", "skin effect", "proximity", "fem", "趋肤效应", "邻近效应", "交流损耗", "交流铜损"),
+        priority=8,
     ),
     CommandName(
         "power",
@@ -583,6 +634,7 @@ COMMANDS = (
         _BOTH,
         "Preview return-loop impedance after ground via or decoupling changes.",
         ("回流阻抗", "去耦预演"),
+        priority=5,
     ),
     CommandName(
         "signal",
@@ -590,6 +642,7 @@ COMMANDS = (
         _BOTH,
         "Measure return-path and ground-pour stitching coverage.",
         ("回流覆盖率", "缝合覆盖"),
+        priority=6,
     ),
     CommandName(
         "patch",
@@ -597,6 +650,7 @@ COMMANDS = (
         _BOTH,
         "Preview fanout and stitching vias without changing the board.",
         ("缝合", "接地过孔", "扇出"),
+        priority=4,
     ),
     CommandName(
         "patch",
@@ -604,6 +658,7 @@ COMMANDS = (
         _MCP,
         "Regenerate and apply stitching vias with apply=true.",
         ("写入缝合过孔",),
+        toolset="patch_write",
     ),
     CommandName(
         "signal",
@@ -612,6 +667,7 @@ COMMANDS = (
         "Calculate single-ended and differential impedance, discontinuities and skew on a PCB "
         "or cross-section.",
         ("阻抗", "差分阻抗", "偏斜"),
+        priority=1,
     ),
     CommandName(
         "signal",
@@ -619,13 +675,14 @@ COMMANDS = (
         _BOTH,
         "Analyze ground return current, plane resonance and coupled noise.",
         ("地噪声", "地弹", "回流电流", "谐振"),
+        priority=4,
     ),
     CommandName(
         "signal",
         "foil-ac",
         _BOTH,
         "Solve 2D MQS eddy-current AC copper loss and proximity effect on a routed net.",
-        ("交流铜损", "趋肤效应", "邻近效应", "涡流"),
+        ("skin effect", "fem", "交流铜损", "趋肤效应", "邻近效应", "涡流"),
     ),
     CommandName(
         "signal",
@@ -639,14 +696,14 @@ COMMANDS = (
         "via-3d",
         _BOTH,
         "Solve multilayer 3D via conduction FEM with optional self-heating.",
-        ("三维过孔", "盲埋孔", "孔壁自热"),
+        ("fem", "三维过孔", "盲埋孔", "孔壁自热"),
     ),
     CommandName(
         "power",
         "thermal-volume",
         _BOTH,
         "Solve multilayer 3D steady thermal conduction with thermal vias and 2.5D coupling.",
-        ("三维热传导", "散热过孔", "局部子模型"),
+        ("fem", "三维热传导", "散热过孔", "局部子模型"),
     ),
     CommandName(
         "power",
@@ -660,7 +717,7 @@ COMMANDS = (
         "multiphysics",
         _BOTH,
         "Run unified 3D voxel steady/transient thermal, DC IR, and electrothermal PCB workflows.",
-        ("多物理场", "三维体素", "稳态热", "瞬态热", "直流压降", "电热耦合"),
+        ("fvm", "fem", "多物理场", "三维体素", "稳态热", "瞬态热", "直流压降", "电热耦合"),
     ),
     CommandName(
         "patch",
@@ -668,6 +725,7 @@ COMMANDS = (
         _BOTH,
         "Preview copper or via edits and return patch_refs without changing the board.",
         ("补丁建议", "补强", "加宽", "补孔"),
+        priority=1,
     ),
     CommandName(
         "patch",
@@ -676,6 +734,7 @@ COMMANDS = (
         "Regenerate and apply up to limit rail patches with dry_run=false. "
         "This does not replay individual patch_refs.",
         ("写入补强",),
+        toolset="patch_write",
     ),
     CommandName(
         "patch",
@@ -683,6 +742,7 @@ COMMANDS = (
         _MCP,
         "Simulate patch_refs, candidate_patches or candidate_vias on a copy. Return a prediction.",
         ("预演", "补丁预览", "虚拟修改"),
+        priority=2,
     ),
     CommandName(
         "patch",
@@ -691,6 +751,7 @@ COMMANDS = (
         "Compare before_board_ref and after_board_ref with a predicted change. "
         "Optional output_html requires a new file.",
         ("改后复核", "预测对比", "改善对比"),
+        priority=3,
     ),
     CommandName(
         "plan",
@@ -726,6 +787,7 @@ COMMANDS = (
         _BOTH,
         "Show branch, HEAD, active locks and uncommitted board changes.",
         ("status", "仓库状态", "版本状态", "板子状态", "未提交"),
+        priority=1,
     ),
     CommandName(
         "vcs",
@@ -733,6 +795,7 @@ COMMANDS = (
         _BOTH,
         "Commit a saved board revision to the local repository.",
         ("commit", "提交", "保存版本", "快照"),
+        priority=2,
     ),
     CommandName(
         "vcs",
@@ -740,6 +803,7 @@ COMMANDS = (
         _BOTH,
         "List commit history, tags and CI checks.",
         ("日志", "提交历史", "版本历史"),
+        priority=4,
     ),
     CommandName(
         "vcs",
@@ -768,6 +832,7 @@ COMMANDS = (
         _BOTH,
         "Acquire an exclusive board editing lease.",
         ("加锁", "锁定", "上锁"),
+        priority=5,
     ),
     CommandName(
         "vcs",
@@ -775,6 +840,7 @@ COMMANDS = (
         _BOTH,
         "Release a board editing lease by target or lock ID.",
         ("解锁", "释放锁"),
+        priority=6,
     ),
     CommandName(
         "vcs",
@@ -782,6 +848,7 @@ COMMANDS = (
         _BOTH,
         "List active or expired board locks.",
         ("锁列表", "持锁"),
+        priority=7,
     ),
     CommandName(
         "vcs",
@@ -790,6 +857,7 @@ COMMANDS = (
         "Diff versions or board files for BOM, placement, netlist and copper changes, with "
         "optional physics and visual exports. MCP report destinations must be new files.",
         ("diff", "版本对比", "版本比较", "差异", "变更"),
+        priority=3,
     ),
     CommandName(
         "vcs",
@@ -811,7 +879,8 @@ COMMANDS = (
         _BOTH,
         "Run configured hardware pre-checks, including optional host DRC, and produce CI "
         "reports.",
-        ("预检", "运行预检", "签核"),
+        ("gate", "signoff", "预检", "运行预检", "签核"),
+        priority=1,
     ),
     CommandName(
         "ci",
@@ -819,6 +888,7 @@ COMMANDS = (
         _BOTH,
         "Check pad, solder-mask, cutout and component clearances.",
         ("焊盘间距", "阻焊"),
+        priority=7,
     ),
     CommandName(
         "ci",
@@ -826,6 +896,7 @@ COMMANDS = (
         _BOTH,
         "Check local copper DRC, filled pours and JLCPCB manufacturability on a saved board.",
         ("offline", "local drc", "本地", "离线", "可制造性"),
+        priority=5,
     ),
     CommandName(
         "ci",
@@ -833,6 +904,7 @@ COMMANDS = (
         _BOTH,
         "Check 3D component collisions, height and model coverage.",
         ("碰撞", "干涉"),
+        priority=8,
     ),
     CommandName(
         "ci",
@@ -847,6 +919,7 @@ COMMANDS = (
         _BOTH,
         "Run schematic ERC, PCB pin parity, layout lint and netlist audits.",
         ("电气检查", "网表审查"),
+        priority=6,
     ),
     CommandName(
         "watermark",
@@ -932,11 +1005,57 @@ def iter_mcp_commands() -> tuple[CommandName, ...]:
     return tuple(c for c in COMMANDS if c.on_mcp)
 
 
+_STOPWORDS: frozenset[str] = frozenset(
+    {"eprjphys", "the", "a", "to", "on", "of", "and", "or", "in", "for"}
+)
+
+
 def _words(value: str) -> list[str]:
     return re.findall(r"[a-z0-9]+|[\u3400-\u9fff]+", unicodedata.normalize("NFKC", value).lower())
 
 
-def match_commands(query: str, allowed_names: Iterable[str]) -> list[str]:
+def _token_forms(word: str) -> frozenset[str]:
+    """Return safe English singular/inflection forms without ever stripping prefixes."""
+    if not word.isascii() or not word.isalpha() or len(word) <= 3:
+        return frozenset({word})
+    forms = {word}
+    if word.endswith("ies") and len(word) > 4:
+        forms.add(word[:-3] + "y")
+    elif word.endswith(("ches", "shes", "xes", "zes", "sses")) and len(word) > 4:
+        forms.add(word[:-2])
+    elif word.endswith("s") and not word.endswith(("ss", "us", "is", "as", "os")):
+        forms.add(word[:-1])
+
+    if word.endswith("ied") and len(word) > 4:
+        forms.add(word[:-3] + "y")
+    elif word.endswith("ed") and not word.endswith("eed") and len(word) > 4:
+        stem = word[:-2]
+        if len(stem) >= 4:
+            forms.add(stem)
+        if len(stem) >= 3 and stem[-1] not in "aeiou":
+            forms.add(stem + "e")
+    elif word.endswith("ing") and len(word) > 5:
+        stem = word[:-3]
+        if len(stem) >= 4:
+            forms.add(stem)
+        if len(stem) >= 3 and stem[-1] not in "aeiou":
+            forms.add(stem + "e")
+    return frozenset(forms)
+
+
+def _fold_set(tokens: Iterable[str]) -> set[str]:
+    folded: set[str] = set()
+    for token in tokens:
+        folded.update(_token_forms(token))
+    return folded
+
+
+def match_commands(
+    query: str,
+    allowed_names: Iterable[str],
+    *,
+    limit: int | None = 8,
+) -> list[str]:
     """Rank permitted tools by exact names, task phrases and words. Never route a call."""
     allowed = frozenset(allowed_names)
     words = _words(query)
@@ -946,30 +1065,61 @@ def match_commands(query: str, allowed_names: Iterable[str]) -> list[str]:
     # Dictation often inserts spaces inside a Chinese phrase. Keep Latin word
     # boundaries so "lock" never matches "unlock" and "IR" cannot match "wire".
     han_text = re.sub(r"(?<=[\u3400-\u9fff]) (?=[\u3400-\u9fff])", "", text)
-    scored: list[tuple[int, str]] = []
+    query_words = [w for w in dict.fromkeys(words) if w not in _STOPWORDS]
+    query_forms = {w: _token_forms(w) for w in query_words}
+    scored: list[tuple[int, int, str]] = []
     for cmd in iter_mcp_commands():
         if cmd.mcp not in allowed:
             continue
         if text in (" ".join(_words(cmd.mcp)), " ".join(_words(cmd.cli)[1:])):
             return [cmd.mcp]
         actions = set(_words(cmd.action))
+        folded_actions = _fold_set(actions)
+        domain_and_toolset = {cmd.domain, *set(_words(cmd.canonical_toolset))}
+        folded_domain_and_toolset = _fold_set(domain_and_toolset)
         summary = set(_words(cmd.summary))
+        folded_summary = _fold_set(summary)
         score = 0
-        for word in set(words):
-            if word in {"eprjphys", "the", "a", "to", "on", "of", "and", "or", "in", "for"}:
-                continue
+        for word in query_words:
+            forms = query_forms[word]
             if word in actions:
                 score += 10
-            elif word == cmd.domain:
+            elif forms & folded_actions:
+                score += 8
+            elif word in domain_and_toolset:
                 score += 5
-            elif word in summary:
+            elif forms & folded_domain_and_toolset:
+                score += 4
+            elif word in summary or (forms & folded_summary):
                 score += 1
         for term in cmd.keywords:
-            if term in han_text if not term.isascii() else f" {term} " in f" {text} ":
-                score += 12 + len(term)
+            if not term.isascii():
+                if term in han_text:
+                    score += 12 + len(term)
+                continue
+            term_words = _words(term)
+            if not term_words:
+                continue
+            term_text = " ".join(term_words)
+            if f" {term_text} " in f" {text} ":
+                score += 12 + len(term_text)
+            elif len(term_words) == 1:
+                term_forms = _token_forms(term_words[0])
+                if any(query_forms[w] & term_forms for w in query_words):
+                    score += 10
+            else:
+                significant = [tw for tw in dict.fromkeys(term_words) if tw not in _STOPWORDS]
+                significant_set = set(significant)
+                significant_folded = _fold_set(significant)
+                for word in query_words:
+                    if word in significant_set:
+                        score += 6
+                    elif query_forms[word] & significant_folded:
+                        score += 4
         if score:
-            scored.append((-score, cmd.mcp))
-    return [name for _, name in sorted(scored)[:8]]
+            scored.append((-score, cmd.priority, cmd.mcp))
+    ranked = [name for _, _, name in sorted(scored)]
+    return ranked if limit is None else ranked[:limit]
 
 
 def _build_mcp_index() -> dict[tuple[str, str], str]:

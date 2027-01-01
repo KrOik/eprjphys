@@ -169,7 +169,22 @@ def _hotspot_category_label(category: str) -> str:
     return _label_from_map(category, _HOTSPOT_CATEGORY_LABELS, "其他热点")
 
 
-def _device_model_label(model_kind: str) -> str:
+_NETWORK_TOPOLOGY_LABELS: dict[str, str] = {
+    "epad_leads": "多节点 EPAD+引脚 (epad_leads)",
+    "bga": "多节点 BGA 焊球 (bga)",
+    "leaded": "多节点引脚封装 (leaded)",
+    "legacy_2r": "双热阻 (legacy_2r)",
+    "surface": "表面模型 (surface)",
+}
+
+
+def _device_model_label(model_kind: str, network_topology: str | None = None) -> str:
+    if (
+        network_topology
+        and network_topology in _NETWORK_TOPOLOGY_LABELS
+        and (network_topology in {"epad_leads", "bga", "leaded"} or model_kind == "2r")
+    ):
+        return _NETWORK_TOPOLOGY_LABELS[network_topology]
     return _label_from_map(model_kind, _DEVICE_MODEL_KIND_LABELS, "其他热模型")
 
 
@@ -310,7 +325,7 @@ class DiffPairTableRow:
 
 @dataclass(frozen=True, slots=True)
 class DeviceJunctionTableRow:
-    """Per-device 2-Resistor (2R) junction thermal assessment row."""
+    """Per-device 2-Resistor (2R) / multi-node junction thermal assessment row."""
 
     refdes: str
     layer: str
@@ -324,6 +339,17 @@ class DeviceJunctionTableRow:
     heat_to_top_w: float = 0.0
     heat_to_board_ratio: float = 1.0
     model_kind: str = "2r"  # "2r" | "surface"
+    network_topology: str = "legacy_2r"
+    case_top_temp_c: float | None = None
+    heat_to_epad_w: float | None = None
+    heat_to_leads_w: float | None = None
+    heat_to_balls_inner_w: float | None = None
+    heat_to_balls_outer_w: float | None = None
+    psi_jt_implied_c_per_w: float | None = None
+    psi_jb_implied_c_per_w: float | None = None
+    psi_jt_spec_c_per_w: float | None = None
+    psi_jb_spec_c_per_w: float | None = None
+    energy_balance_rel_err: float | None = None
 
 
 @dataclass(slots=True)
@@ -932,12 +958,50 @@ def _render_device_junction_table(rows_in: Sequence[DeviceJunctionTableRow]) -> 
             if r.junction_temp_c is not None and r.margin_c is not None else "N/A"
         )
         junction_str = f"{r.junction_temp_c:.1f} &deg;C" if r.junction_temp_c is not None else "N/A"
+        case_top_str = (
+            f"{r.case_top_temp_c:.1f} &deg;C" if r.case_top_temp_c is not None else "N/A"
+        )
         board_pct = max(0.0, min(100.0, float(r.heat_to_board_ratio) * 100.0))
         top_pct = max(0.0, 100.0 - board_pct)
         split_str = (
             f"{board_pct:.0f}% / {top_pct:.0f}% "
             f"({r.heat_to_board_w:.2f}W / {r.heat_to_top_w:.2f}W)"
         )
+        path_parts: list[str] = []
+        if r.network_topology == "epad_leads" and (
+            r.heat_to_epad_w is not None or r.heat_to_leads_w is not None
+        ):
+            if r.heat_to_epad_w is not None:
+                path_parts.append(f"EPAD {r.heat_to_epad_w:.2f}W")
+            if r.heat_to_leads_w is not None:
+                path_parts.append(f"引脚 {r.heat_to_leads_w:.2f}W")
+        elif r.network_topology == "bga" and (
+            r.heat_to_balls_inner_w is not None or r.heat_to_balls_outer_w is not None
+        ):
+            if r.heat_to_balls_inner_w is not None:
+                path_parts.append(f"内球 {r.heat_to_balls_inner_w:.2f}W")
+            if r.heat_to_balls_outer_w is not None:
+                path_parts.append(f"外球 {r.heat_to_balls_outer_w:.2f}W")
+        elif r.network_topology == "leaded" and r.heat_to_leads_w is not None:
+            path_parts.append(f"引脚 {r.heat_to_leads_w:.2f}W")
+        if path_parts:
+            split_str += f"<br/><small>{html.escape(' / '.join(path_parts))}</small>"
+        psi_parts: list[str] = []
+        if r.psi_jt_implied_c_per_w is not None:
+            spec_jt = (
+                f" (手册 {r.psi_jt_spec_c_per_w:.2f})"
+                if r.psi_jt_spec_c_per_w is not None
+                else ""
+            )
+            psi_parts.append(f"&Psi;<sub>JT</sub> {r.psi_jt_implied_c_per_w:.2f}{spec_jt}")
+        if r.psi_jb_implied_c_per_w is not None:
+            spec_jb = (
+                f" (手册 {r.psi_jb_spec_c_per_w:.2f})"
+                if r.psi_jb_spec_c_per_w is not None
+                else ""
+            )
+            psi_parts.append(f"&Psi;<sub>JB</sub> {r.psi_jb_implied_c_per_w:.2f}{spec_jb}")
+        psi_str = " / ".join(psi_parts) + " K/W" if psi_parts else "N/A"
         rows.append(
             f'<tr class="{row_cls}">'
             f"<td><code>{html.escape(r.refdes)}</code></td>"
@@ -945,10 +1009,12 @@ def _render_device_junction_table(rows_in: Sequence[DeviceJunctionTableRow]) -> 
             f"<td>{r.power_w:.3f} W</td>"
             f"<td>{r.board_temp_c:.1f} &deg;C</td>"
             f"<td><strong>{junction_str}</strong></td>"
+            f"<td>{case_top_str}</td>"
             f"<td>{tj_max_str}</td>"
             f"<td>{margin_str}</td>"
             f"<td>{split_str}</td>"
-            f"<td>{html.escape(_device_model_label(r.model_kind))}</td>"
+            f"<td>{psi_str}</td>"
+            f"<td>{html.escape(_device_model_label(r.model_kind, r.network_topology))}</td>"
             f"<td>{badge}</td>"
             "</tr>"
         )
@@ -979,8 +1045,9 @@ def _render_device_junction_table(rows_in: Sequence[DeviceJunctionTableRow]) -> 
       <thead>
         <tr>
           <th>位号</th><th>铜层</th><th>功耗</th><th>板面温度</th>
-          <th>估算结温 T<sub>j</sub></th><th>T<sub>j,max</sub></th><th>裕量</th>
-          <th>板底 / 顶面散热占比</th><th>模型</th><th>状态</th>
+          <th>估算结温 T<sub>j</sub></th><th>顶壳温度 T<sub>c,top</sub></th><th>T<sub>j,max</sub></th><th>裕量</th>
+          <th>板底 / 顶面及分路热流</th><th>等效 &Psi;<sub>JT</sub> / &Psi;<sub>JB</sub></th>
+          <th>网络拓扑 / 模型</th><th>状态</th>
         </tr>
       </thead>
       <tbody>{"".join(rows)}</tbody>
