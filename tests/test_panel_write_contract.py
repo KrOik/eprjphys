@@ -1,3 +1,4 @@
+import time
 """Snapshot binding and ESD data at the live panel command boundary."""
 
 import io
