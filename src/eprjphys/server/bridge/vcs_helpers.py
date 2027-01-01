@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import tempfile
 import threading
@@ -22,8 +23,10 @@ from eprjphys.vcs.archive import (
     compute_file_sha256,
     extract_board_snapshot,
     materialized_board_path,
+    read_board_bytes,
 )
-from eprjphys.vcs.manifest import load_manifest
+from eprjphys.vcs.lifecycle import editor_source
+from eprjphys.vcs.manifest import default_manifest, load_manifest
 from eprjphys.vcs.semantic_diff import attach_physics_diff, compute_semantic_diff
 from eprjphys.vcs.store import HardwareRepo
 
@@ -34,6 +37,7 @@ from .common import (
     BridgeValidationError,
     _parse_finite_float,
     _vcs_opt_str,
+    _vcs_require_str,
     _vcs_resolve_path,
 )
 from .repo_root_guard import (
@@ -42,7 +46,14 @@ from .repo_root_guard import (
 from .repo_root_guard import (
     _vcs_validate_repo_root as _vcs_validate_repo_root,
 )
-from .workspace import _ensure_managed_baseline
+from .workspace import (
+    _canonical_upload_digest,
+    _ensure_managed_baseline,
+    _managed_project_key,
+    _managed_workspaces_root,
+    _matches_managed_upload,
+    _workspace_seed,
+)
 
 if TYPE_CHECKING:
     from .cache import BoardCache
@@ -63,6 +74,11 @@ _SUPPORTED_CHECKOUT_PCB_SUFFIXES: frozenset[str] = frozenset(
         ".kicad_pcb",
         ".json",
         ".eprj3",
+        ".xml",
+        ".cvg",
+        ".tgz",
+        ".tar.gz",
+        ".zip",
     }
 )
 
@@ -121,7 +137,9 @@ def _vcs_validate_output_path(
 
     if allowed_suffixes is not None:
         normalized_suffixes = tuple(s.lower() for s in allowed_suffixes)
-        if resolved.suffix.lower() not in normalized_suffixes:
+        resolved_low = resolved.name.lower()
+        resolved_suffix = ".tar.gz" if resolved_low.endswith(".tar.gz") else resolved.suffix.lower()
+        if resolved_suffix not in normalized_suffixes:
             expected = ", ".join(repr(s) for s in normalized_suffixes)
             raise BridgeValidationError(
                 f"{context} '{field_name}' must use an allowed extension ({expected})."
@@ -377,6 +395,12 @@ def _vcs_compute_diff_bundle(
         base_snapshot, base_board = _load_or_cache_snapshot_and_board(
             base_p, board_cache=board_cache
         )
+        if "schematic" not in base_snapshot:
+            from eprjphys.vcs.semantic_diff_snapshot import load_optional_schematic_snapshot
+
+            base_sch = load_optional_schematic_snapshot(base_p, board=base_board)
+            if base_sch is not None:
+                base_snapshot = {**base_snapshot, "schematic": base_sch}
 
     check_solver_cancelled()
     if head_ref is not None:
@@ -398,6 +422,12 @@ def _vcs_compute_diff_bundle(
         head_snapshot, head_board = _load_or_cache_snapshot_and_board(
             head_p, board_cache=board_cache
         )
+        if "schematic" not in head_snapshot:
+            from eprjphys.vcs.semantic_diff_snapshot import load_optional_schematic_snapshot
+
+            head_sch = load_optional_schematic_snapshot(head_p, board=head_board)
+            if head_sch is not None:
+                head_snapshot = {**head_snapshot, "schematic": head_sch}
 
     check_solver_cancelled()
     diff_result = compute_semantic_diff(
@@ -659,3 +689,327 @@ def _vcs_diff_provenance(
         base_revision=base_revision,
         base_geometry_hash=base_canon or None,
     )
+
+
+def _accepts_text_html(accept_header: str | None) -> bool:
+    """Return True when the HTTP Accept header explicitly opts in to ``text/html``."""
+    if not accept_header:
+        return False
+    for raw_part in accept_header.split(","):
+        segments = [seg.strip() for seg in raw_part.split(";") if seg.strip()]
+        if not segments:
+            continue
+        if segments[0].lower() != "text/html":
+            continue
+        rejected = False
+        for param in segments[1:]:
+            if "=" not in param:
+                continue
+            k, v = param.split("=", 1)
+            if k.strip().lower() == "q":
+                try:
+                    if float(v.strip()) <= 0.0:
+                        rejected = True
+                except ValueError:
+                    rejected = True
+        if not rejected:
+            return True
+    return False
+
+
+def _build_manifest_summary(
+    repo_root: str | Path | None,
+    *,
+    board_path: str | Path | None = None,
+    manifest_path: str | None = None,
+) -> dict[str, Any]:
+    """Build a summary dict of the repository's CI manifest (or starter defaults)."""
+    base_root = Path(repo_root).resolve() if repo_root else None
+    cand = _vcs_discover_manifest_path(manifest_path, base_root)
+    if cand is None and board_path:
+        bp = (
+            _vcs_resolve_path(
+                str(board_path),
+                base_root,
+                field_name="board_path",
+                reject_protected_metadata=True,
+            )
+            if base_root is not None
+            else Path(board_path).resolve()
+        )
+        for name in ("eprjphys.yaml", "eprjphys.yml"):
+            c = bp.parent / name
+            if c.is_file():
+                cand = c
+                break
+    if cand is not None and cand.is_file():
+        with contextlib.suppress(Exception):
+            m = load_manifest(cand)
+            return {
+                "exists": True,
+                "path": str(cand),
+                "targets": {name: cfg.to_dict() for name, cfg in m.targets.items()},
+                "gates": m.gates.to_dict(),
+                "protected_branches": list(m.project.protected_branches),
+            }
+    dm = default_manifest()
+    return {
+        "exists": False,
+        "path": str(cand) if cand is not None else None,
+        "targets": {name: cfg.to_dict() for name, cfg in dm.targets.items()},
+        "gates": dm.gates.to_dict(),
+        "protected_branches": list(dm.project.protected_branches),
+    }
+
+
+def _populate_managed_revision_response(
+    *,
+    repo: HardwareRepo,
+    board: Path,
+    name: str,
+    target: Mapping[str, Any],
+    status: Mapping[str, Any],
+    pending: Mapping[str, Any] | None,
+    data: Mapping[str, Any],
+    board_cache: BoardCache,
+    force_editor_sync: bool,
+    response: dict[str, Any],
+) -> None:
+    """Validate managed-workspace binding and populate editor restore or raw copy fields."""
+    token = (
+        _vcs_opt_str(data, "board_token")
+        if force_editor_sync
+        else _vcs_require_str(data, "board_token")
+    )
+    entry = board_cache.get(token) if token else None
+    if entry is None:
+        if not force_editor_sync or not pending:
+            raise ValueError("请先同步当前板卡并确认工作区。")
+        req_proj = _vcs_opt_str(data, "project_uuid")
+        req_doc = _vcs_opt_str(data, "document_uuid")
+        if not req_proj or not req_doc:
+            raise ValueError("请先同步当前板卡并确认工作区。")
+        entry = board_cache.latest(project_uuid=req_proj, document_uuid=req_doc)
+        token = entry.board_token if entry else None
+    if entry is None:
+        # A restart drops board tokens, but not the verified pending revision.
+        # Re-bind only a confirmed resume to its exact vault/project/document.
+        seed = _workspace_seed(name, req_proj, req_doc, None)
+        key = _managed_project_key(seed, name, req_doc)
+        if board != _managed_workspaces_root() / key / name:
+            raise ValueError("当前编辑器与目标板卡不匹配。")
+        project_uuid, document_uuid = req_proj, req_doc
+    else:
+        bound = entry.managed_board_path or (entry.pending_board_path if pending else None)
+        if not bound or Path(bound).resolve() != board:
+            raise ValueError("请先同步当前板卡并确认工作区。")
+        if not pending and not _matches_managed_upload(entry, read_board_bytes(board)):
+            raise ValueError("画布与工作区内容不一致，请重新同步。")
+        project_uuid, document_uuid = entry.project_uuid, entry.document_uuid
+    if document_uuid:
+        if (
+            not project_uuid
+            or project_uuid != data.get("project_uuid")
+            or document_uuid != data.get("document_uuid")
+        ):
+            raise ValueError("当前编辑器与目标板卡不匹配。")
+        try:
+            board_bytes = read_board_bytes(board)
+            target_raw = repo.get_blob(target["raw_blob"])
+            expected_sha = pending["from_sha"] if pending else status["source_sha256"]
+            expected_raw = (
+                repo.get_blob(expected_sha)
+                if pending and repo.has_blob(expected_sha)
+                else (None if pending else board_bytes)
+            )
+            expected_digest = (
+                _canonical_upload_digest(expected_raw) if expected_raw is not None else None
+            )
+            target_digest = _canonical_upload_digest(target_raw)
+            expected_blob = (
+                pending.get("from_editor_blob")
+                if pending
+                else repo.editor_blob(expected_sha, working=True)
+            )
+            try:
+                resolved_expected_source = editor_source(
+                    repo,
+                    expected_sha,
+                    canonical_digest=expected_digest,
+                    raw_bytes=expected_raw,
+                    document_uuid=document_uuid,
+                    blob=expected_blob,
+                )
+            except (FileNotFoundError, ValueError):
+                if not force_editor_sync:
+                    raise
+                resolved_expected_source = ""
+            editor_payload: dict[str, Any] = {
+                "action": "restore",
+                "board_token": token,
+                "project_uuid": project_uuid,
+                "document_uuid": document_uuid,
+                "expected_source": resolved_expected_source,
+                "restore_source": editor_source(
+                    repo,
+                    target["source_sha256"],
+                    canonical_digest=target_digest,
+                    raw_bytes=target_raw,
+                    document_uuid=document_uuid,
+                    blob=target.get("editor_source_blob"),
+                ),
+            }
+            if force_editor_sync:
+                editor_payload["force"] = True
+            response["editor"] = editor_payload
+        except (FileNotFoundError, ValueError) as exc:
+            raise ValueError("缺少编辑器源码，请先同步当前 PCB 或另存历史副本。") from exc
+    else:
+        response.update(
+            filename=name,
+            content_base64=base64.b64encode(repo.get_blob(target["raw_blob"])).decode("ascii"),
+        )
+
+
+def _dispatch_vcs_review_action(
+    repo: HardwareRepo,
+    action: str,
+    data: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Execute one `/api/v1/vcs/reviews` action against *repo* and return the response payload."""
+    base_sha = _vcs_opt_str(data, "base_canonical_sha256")
+    head_sha = _vcs_opt_str(data, "head_canonical_sha256")
+
+    def _require_hashes() -> tuple[str, str]:
+        if not base_sha or not head_sha:
+            raise BridgeValidationError(
+                "Both 'base_canonical_sha256' and 'head_canonical_sha256' are required."
+            )
+        return base_sha, head_sha
+
+    payload: dict[str, Any] = {"ok": True, "action": action}
+    if action == "get":
+        b_sha, h_sha = _require_hashes()
+        payload["review"] = repo.get_review(b_sha, h_sha)
+    elif action == "upsert_pin":
+        b_sha, h_sha = _require_hashes()
+        if data.get("x_mm") is None or data.get("y_mm") is None:
+            raise BridgeValidationError("'x_mm' and 'y_mm' are required for 'upsert_pin'.")
+        pin_body = _vcs_require_str(data, "body")
+        author = _vcs_opt_str(data, "author", "reviewer") or "reviewer"
+        pin, review = repo.upsert_review_pin(
+            b_sha,
+            h_sha,
+            x_mm=data["x_mm"],
+            y_mm=data["y_mm"],
+            body=pin_body,
+            author=author,
+            pin_id=_vcs_opt_str(data, "pin_id"),
+            ecn_id=_vcs_opt_str(data, "ecn_id"),
+            refdes=_vcs_opt_str(data, "refdes"),
+            layer=_vcs_opt_str(data, "layer"),
+            status=_vcs_opt_str(data, "status", "open") or "open",
+        )
+        payload["pin"] = pin
+        payload["review"] = review
+    elif action == "reply_pin":
+        b_sha, h_sha = _require_hashes()
+        pin_id = _vcs_require_str(data, "pin_id")
+        reply_body = _vcs_require_str(data, "body")
+        author = _vcs_opt_str(data, "author", "reviewer") or "reviewer"
+        reply, review = repo.reply_review_pin(
+            b_sha,
+            h_sha,
+            pin_id,
+            body=reply_body,
+            author=author,
+            reply_id=_vcs_opt_str(data, "reply_id"),
+        )
+        payload["reply"] = reply
+        payload["review"] = review
+    elif action == "set_pin_status":
+        b_sha, h_sha = _require_hashes()
+        pin_id = _vcs_require_str(data, "pin_id")
+        status = _vcs_require_str(data, "status")
+        pin, review = repo.set_review_pin_status(b_sha, h_sha, pin_id, status=status)
+        payload["pin"] = pin
+        payload["review"] = review
+    elif action == "delete_pin":
+        b_sha, h_sha = _require_hashes()
+        pin_id = _vcs_require_str(data, "pin_id")
+        deleted_pin, review = repo.delete_review_pin(b_sha, h_sha, pin_id)
+        payload["deleted_pin"] = deleted_pin
+        payload["review"] = review
+    elif action == "set_ecn_status":
+        b_sha, h_sha = _require_hashes()
+        ecn_id = _vcs_require_str(data, "ecn_id")
+        status = _vcs_require_str(data, "status")
+        author = _vcs_opt_str(data, "author", "reviewer") or "reviewer"
+        note = _vcs_opt_str(data, "note", "") or ""
+        ecn_status, review = repo.set_ecn_review_status(
+            b_sha,
+            h_sha,
+            ecn_id,
+            status=status,
+            author=author,
+            note=note,
+        )
+        payload["ecn_status"] = ecn_status
+        payload["review"] = review
+    elif action == "update_checklist":
+        b_sha, h_sha = _require_hashes()
+        items = data.get("items")
+        if not isinstance(items, list):
+            raise BridgeValidationError("'items' must be a list for 'update_checklist'.")
+        author = _vcs_opt_str(data, "author", "reviewer") or "reviewer"
+        payload["review"] = repo.update_review_checklist(b_sha, h_sha, items, author=author)
+    elif action == "delete_checklist_item":
+        b_sha, h_sha = _require_hashes()
+        item_id = _vcs_require_str(data, "item_id")
+        deleted_item, review = repo.delete_review_checklist_item(b_sha, h_sha, item_id)
+        payload["deleted_item"] = deleted_item
+        payload["review"] = review
+    elif action == "record_signoff":
+        b_sha, h_sha = _require_hashes()
+        decision = _vcs_require_str(data, "decision")
+        author = _vcs_require_str(data, "author")
+        note = _vcs_opt_str(data, "note", "") or ""
+        signoff, review = repo.record_review_signoff(
+            b_sha,
+            h_sha,
+            decision=decision,
+            author=author,
+            note=note,
+            signoff_id=_vcs_opt_str(data, "signoff_id"),
+        )
+        payload["signoff"] = signoff
+        payload["review"] = review
+    elif action == "export_bundle":
+        b_sha, h_sha = _require_hashes()
+        base_label = _vcs_opt_str(data, "base_label", "") or ""
+        head_label = _vcs_opt_str(data, "head_label", "") or ""
+        payload["bundle"] = repo.export_review_bundle(
+            b_sha,
+            h_sha,
+            base_label=base_label,
+            head_label=head_label,
+        )
+    elif action == "import_bundle":
+        bundle = data.get("bundle")
+        if not isinstance(bundle, Mapping):
+            raise BridgeValidationError("'bundle' must be a JSON object for 'import_bundle'.")
+        review, stats = repo.import_review_bundle(
+            bundle,
+            base_canonical_sha256=base_sha,
+            head_canonical_sha256=head_sha,
+        )
+        payload["review"] = review
+        payload["merge_stats"] = stats
+    else:
+        raise BridgeValidationError(
+            f"Invalid review action '{action}'; expected one of 'get', 'upsert_pin', "
+            "'reply_pin', 'set_pin_status', 'delete_pin', 'set_ecn_status', "
+            "'update_checklist', 'delete_checklist_item', 'record_signoff', "
+            "'export_bundle', or 'import_bundle'."
+        )
+    return payload

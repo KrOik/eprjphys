@@ -10,6 +10,7 @@ const readLf = (rel) => readFileSync(extUrl(rel), 'utf8').replaceAll('\r\n', '\n
 
 test('single source of truth: dist/index.js and iframe partials contain zero drifted duplicates', () => {
   const protocolSrc = readLf('iframe/src/js/bridge_protocol.js');
+  const workerSrc = readLf('iframe/src/js/board_load_worker.js');
   const hostSrc = readLf('src/index.js');
   const builtHost = readLf('dist/index.js');
   const wbSrc = readLf('iframe/src/js/workbench_bridge.js');
@@ -30,6 +31,7 @@ test('single source of truth: dist/index.js and iframe partials contain zero dri
   const expandedHostSrc = expandHostPartials(hostSrc);
 
   expect(hostSrc).toContain('/* @@bridge-protocol */');
+  expect(hostSrc).toContain('/* @@board-load-worker */');
   for (const forbidden of [
     'PANEL_PRESENCE_TTL_MS',
     'fnv1aSliceHash',
@@ -55,9 +57,17 @@ test('single source of truth: dist/index.js and iframe partials contain zero dri
   const [, start, rest] = protocolSrc.split(/(\/\/ BEGIN shared bridge protocol)/);
   expect(start).toBe('// BEGIN shared bridge protocol');
   const [sharedBody] = rest.split('// END shared bridge protocol');
+  const [, workerStart, workerRest] = workerSrc.split(/(\/\/ BEGIN shared board load worker)/);
+  expect(workerStart).toBe('// BEGIN shared board load worker');
+  const [sharedWorkerBody] = workerRest.split('// END shared board load worker');
   const expectedBuiltHost = expandedHostSrc
     .split('\n')
-    .map((line) => (line.trim() === '/* @@bridge-protocol */' ? sharedBody.replace(/^\n+/, '').trimEnd() : line))
+    .map((line) => {
+      const trimmed = line.trim();
+      if (trimmed === '/* @@bridge-protocol */') return sharedBody.replace(/^\n+/, '').trimEnd();
+      if (trimmed === '/* @@board-load-worker */') return sharedWorkerBody.replace(/^\n+/, '').trimEnd();
+      return line;
+    })
     .join('\n');
   expect(builtHost).toBe(expectedBuiltHost);
 });

@@ -131,7 +131,7 @@ eprjphys kit info --codex-config stdio
 <details>
 <summary><strong>Q：默认端口 <code>49620</code> 已被本机其他服务占用时如何处理？</strong></summary>
 
-启动守护进程时通过 `--port <空闲端口>` 指定新端口号，例如 `eprjphys daemon start --host 127.0.0.1 --port 49625`，随后在扩展面板右下角 **「设置 → 求解器引擎端口」** 中填入 `http://127.0.0.1:49625` 并点击 **「检测服务」** 与 **「保存并连接」**。
+启动守护进程时通过 `--port <空闲端口>` 指定新端口号，例如 `eprjphys daemon start --host 127.0.0.1 --port 49625`，随后点击扩展面板底部状态栏左侧的引擎状态胶囊，在 **「本地计算引擎 → 引擎地址与远程连接」** 中填入 `http://127.0.0.1:49625` 并点击 **「检测服务」** 与 **「应用地址」**。
 </details>
 
 ---

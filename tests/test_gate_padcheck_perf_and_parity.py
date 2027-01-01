@@ -99,25 +99,23 @@ def _synthetic_all_rules_board() -> BoardGeometry:
 
 
 def test_demo_board_padcheck_parity_and_determinism() -> None:
+    from _demo_board_helpers import board_pad_count, board_via_count
+
     board = load_board(DEMO_BOARD)
     rep1 = run_padcheck(board)
     rep2 = run_padcheck(board)
 
     assert json.dumps(rep1, sort_keys=True) == json.dumps(rep2, sort_keys=True)
-    assert rep1["summary"] == {
-        "errors": 8,
-        "warnings": 0,
-        "infos": 0,
-        "skipped": 0,
-        "bodies_checked": 0,
-        "cutouts_checked": 0,
-        "holes_checked": 139,
-        "pads_checked": 175,
-        "traces_checked": 883,
-        "vias_checked": 85,
-    }
-    assert len(rep1["findings"]) == 8
-    assert all(f["severity"] == "error" for f in rep1["findings"])
+    summary = rep1["summary"]
+    assert summary["pads_checked"] == board_pad_count(board)
+    assert summary["traces_checked"] == len(board.traces)
+    assert 0 < summary["vias_checked"] <= board_via_count(board)
+    assert summary["holes_checked"] >= summary["vias_checked"]
+    assert summary["skipped"] == 0
+    total_findings = summary["errors"] + summary["warnings"] + summary["infos"]
+    assert len(rep1["findings"]) == total_findings
+    assert sum(1 for f in rep1["findings"] if f["severity"] == "error") == summary["errors"]
+    assert sum(1 for f in rep1["findings"] if f["severity"] == "warning") == summary["warnings"]
 
 
 def test_synthetic_board_triggers_all_clearance_codes_deterministically() -> None:

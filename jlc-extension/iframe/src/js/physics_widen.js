@@ -364,6 +364,7 @@
       // Enrich rails lacking peak current density: reuse cached solves first, then bounded guarded DC solves
       let enrichedAny = false;
       const pendingEnrich = [];
+      const geomKey = String(state.geometryHash || state.boardToken || '');
       for (let i = 0; i < railsList.length; i += 1) {
         const r = railsList[i];
         if (!r || !r.net) continue;
@@ -371,10 +372,18 @@
           ? resolveRailPeakCurrentDensity(r, { dxMm })
           : (r.peak_j_a_per_mm2 ?? r.max_current_density ?? null);
         if (existingJ != null && Number.isFinite(Number(existingJ))) {
+          const pjNum = Number(existingJ);
           if (r.peak_j_a_per_mm2 == null) {
-            r.peak_j_a_per_mm2 = Number(existingJ);
+            r.peak_j_a_per_mm2 = pjNum;
             enrichedAny = true;
           }
+          if (!state.railPeakJByNet) state.railPeakJByNet = {};
+          const bKey = geomKey + '|' + r.net;
+          state.railPeakJByNet[bKey] = {
+            peak_j_a_per_mm2: pjNum,
+            current_a: r.current_a != null && Number.isFinite(Number(r.current_a)) ? Number(r.current_a) : null,
+            dx_mm: dxMm,
+          };
           continue;
         }
         if (
@@ -398,9 +407,21 @@
           : 12;
         const toEnrich = pendingEnrich.slice(0, maxEnrich);
         const ruleOverrides = typeof buildRuleOverridesPayload === 'function' ? buildRuleOverridesPayload() : null;
+        const ENRICH_RENDER_BATCH = 4;
+        let pendingRenderCount = 0;
+        const flushEnrichedBatch = () => {
+          if (pendingRenderCount <= 0) return;
+          pendingRenderCount = 0;
+          if (typeof sortAndRankRailScanRows === 'function') sortAndRankRailScanRows(railsList);
+          updateRailsTabBadge();
+          if (state.activeRightTab === 'rails') withInspectorScroll(renderRightPane);
+        };
         for (let idx = 0; idx < toEnrich.length; idx += 1) {
           if (state.railScanRun !== run || board !== state.boardToken || state.boardDirty) return;
           if (run.controller.signal.aborted) {
+            if (pendingRenderCount > 0 && typeof sortAndRankRailScanRows === 'function') {
+              sortAndRankRailScanRows(railsList);
+            }
             const abortErr = Object.assign(new Error('cancelled'), { cancelled: true });
             throw abortErr;
           }
@@ -415,6 +436,9 @@
           await new Promise((resolve) => setTimeout(resolve, 0));
           if (state.railScanRun !== run || board !== state.boardToken || state.boardDirty) return;
           if (run.controller.signal.aborted) {
+            if (pendingRenderCount > 0 && typeof sortAndRankRailScanRows === 'function') {
+              sortAndRankRailScanRows(railsList);
+            }
             const abortErr = Object.assign(new Error('cancelled'), { cancelled: true });
             throw abortErr;
           }
@@ -443,6 +467,9 @@
             const dcRes = await bridgeRequest('/api/v1/analyze', 'POST', dcPayload, reqOpts);
             if (state.railScanRun !== run || board !== state.boardToken || state.boardDirty) return;
             if (run.controller.signal.aborted) {
+              if (pendingRenderCount > 0 && typeof sortAndRankRailScanRows === 'function') {
+                sortAndRankRailScanRows(railsList);
+              }
               const abortErr = Object.assign(new Error('cancelled'), { cancelled: true });
               throw abortErr;
             }
@@ -450,20 +477,24 @@
             if (pj != null && Number.isFinite(Number(pj))) {
               r.peak_j_a_per_mm2 = Number(pj);
               if (!state.railPeakJByNet) state.railPeakJByNet = {};
-              const bKey = String(state.geometryHash || state.boardToken || '') + '|' + r.net;
+              const bKey = geomKey + '|' + r.net;
               state.railPeakJByNet[bKey] = {
                 peak_j_a_per_mm2: Number(pj),
                 current_a: Number(r.current_a),
                 dx_mm: dxMm,
               };
               enrichedAny = true;
+              pendingRenderCount += 1;
               if (typeof evaluateRailScanRow === 'function') evaluateRailScanRow(r);
-              if (typeof sortAndRankRailScanRows === 'function') sortAndRankRailScanRows(railsList);
-              updateRailsTabBadge();
-              if (state.activeRightTab === 'rails') withInspectorScroll(renderRightPane);
+              if (pendingRenderCount >= ENRICH_RENDER_BATCH && idx < toEnrich.length - 1) {
+                flushEnrichedBatch();
+              }
             }
           } catch (eJ) {
             if (run.controller.signal.aborted || (eJ && (eJ.cancelled || eJ.name === 'AbortError'))) {
+              if (pendingRenderCount > 0 && typeof sortAndRankRailScanRows === 'function') {
+                sortAndRankRailScanRows(railsList);
+              }
               throw eJ;
             }
             // Break gracefully if mock/legacy bridge lacks /api/v1/analyze so remaining rails are not retried futilely
@@ -473,16 +504,16 @@
           }
         }
       }
+      let changedAny = false;
       if (typeof evaluateRailScanRow === 'function') {
-        let changedAny = false;
         for (const r of railsList) {
           const prev = normalizeSeverity(r.health_level);
           const evRes = evaluateRailScanRow(r);
           if (evRes.sev !== prev) changedAny = true;
         }
-        if ((enrichedAny || changedAny) && typeof sortAndRankRailScanRows === 'function') {
-          sortAndRankRailScanRows(railsList);
-        }
+      }
+      if ((enrichedAny || changedAny) && typeof sortAndRankRailScanRows === 'function') {
+        sortAndRankRailScanRows(railsList);
       }
       const errCnt = railsList.filter((r) => (
         typeof evaluateRailScanRow === 'function' ? evaluateRailScanRow(r).sev : normalizeSeverity(r.health_level)

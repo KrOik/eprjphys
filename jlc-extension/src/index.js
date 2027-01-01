@@ -2,6 +2,7 @@ var edaEsbuildExportName = (() => {
   'use strict';
 
   /* @@bridge-protocol */
+  /* @@board-load-worker */
 
   /* @@include host/bridge_identity.js */
   /* @@include shared/host_diagnostics.js */
@@ -31,6 +32,7 @@ var edaEsbuildExportName = (() => {
     encodeBoard,
     sameEditorSource,
     BridgeProtocol,
+    BoardLoadWorker,
     computeCollapsedBarWidth,
     computeCollapsedBarRect,
     clampRectToViewport,

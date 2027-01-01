@@ -442,13 +442,63 @@ def diagnose_archive_schematic_absence(path: Path | str | None) -> dict[str, Any
         }
     suffix = target.suffix.lower()
     if suffix in {".kicad_pcb", ".kicad_pro"}:
+        pro_path = target if suffix == ".kicad_pro" else target.with_suffix(".kicad_pro")
+        sch_path = target.with_suffix(".kicad_sch")
+        has_pro = pro_path.is_file()
+        has_sch = sch_path.is_file()
+        doc_types_kicad: list[str] = ["KICAD_PCB"]
+        loaded_files: list[str] = []
+        if has_pro:
+            doc_types_kicad.append("KICAD_PRO")
+            loaded_files.append(pro_path.name)
+        if has_sch:
+            doc_types_kicad.append("KICAD_SCH")
+            loaded_files.append(sch_path.name)
+        if has_pro and has_sch:
+            bundle_mode = "full_project"
+            reason_code = "kicad_project_loaded"
+            reason_zh = (
+                f"已加载 KiCad 工程附属文件（{pro_path.name}、{sch_path.name}），"
+                "保留了网络类、设计规则与器件原理图引脚/DNP 属性；"
+                "完整多页原理图网表比对当前仅支持嘉立创工程。"
+            )
+        elif has_sch:
+            bundle_mode = "with_schematic"
+            reason_code = "kicad_sch_loaded"
+            reason_zh = (
+                f"已加载 KiCad 原理图文件（{sch_path.name}）用于器件引脚功能与 DNP 识别，"
+                "未附带 .kicad_pro 项目规则文件。"
+            )
+        elif has_pro:
+            bundle_mode = "with_project"
+            reason_code = "kicad_project_without_sch"
+            reason_zh = (
+                f"已加载 KiCad 项目规则文件（{pro_path.name}），"
+                "但未附带同名 .kicad_sch 原理图文件。"
+            )
+        else:
+            bundle_mode = "pcb_only"
+            reason_code = "kicad_pcb_only"
+            reason_zh = (
+                "当前仅导入独立 KiCad PCB 文件（未附带 .kicad_pro / .kicad_sch），"
+                "网络类、设计规则与原理图引脚信息不可用。"
+            )
         return {
             "ok": False,
-            "reason_code": "kicad_pcb_only",
-            "reason_zh": "当前输入为 KiCad PCB 文件，不包含嘉立创多页原理图数据。",
-            "archive_doc_types": ["KICAD_PCB"],
-            "sheet_count": 0,
-            "sheet_names": [],
+            "reason_code": reason_code,
+            "reason_zh": reason_zh,
+            "archive_doc_types": doc_types_kicad,
+            "sheet_count": 1 if has_sch else 0,
+            "sheet_names": [sch_path.name] if has_sch else [],
+            "source": "kicad_project_bundle" if loaded_files else None,
+            "kicad_sidecars": {
+                "project_file": pro_path.name if has_pro else None,
+                "schematic_file": sch_path.name if has_sch else None,
+                "loaded_files": loaded_files,
+                "has_project": has_pro,
+                "has_schematic": has_sch,
+                "bundle_mode": bundle_mode,
+            },
         }
     doc_types: list[str] = []
     seen_types: set[str] = set()

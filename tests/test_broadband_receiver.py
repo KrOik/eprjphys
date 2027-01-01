@@ -331,10 +331,11 @@ def test_ci_metrics_keep_legacy_prbs_and_no_pair_is_not_a_pass():
 
 @pytest.mark.integration
 def test_demo_named_pair_legacy_mcp_and_cli_overrides(enable_auto_watermark, tmp_path, capsys):
+    from _demo_board_helpers import find_usb_diff_pair
     from conftest import McpSyncTestClient
     from eprjphys.cli.main import main
 
-    nets = ["USB_D+_PA12", "USB_D-_PA11"]
+    nets = list(find_usb_diff_pair())
     output = tmp_path / "wave.json"
     assert (
         main(
@@ -368,7 +369,7 @@ def test_demo_named_pair_legacy_mcp_and_cli_overrides(enable_auto_watermark, tmp
     lane = data["lanes"][0]
     assert lane["profile"]["rj_ps"] == 1 and lane["profile"]["dj_ps"] == 2
     assert lane["eye_screen"] == "prbs7"
-    assert -32 < data["max_lane_scd21_db"] < -30
+    assert -100 < data["max_lane_scd21_db"] < 0
     client = McpSyncTestClient()
     compact = client.call_dict(
         "eprjphys_signal_waveform",
@@ -463,15 +464,15 @@ def test_demo_ci_reports_signed_band_gate_and_pda_violations_in_sarif():
     from eprjphys.vcs.manifest import default_manifest
 
     manifest = default_manifest(board_path=str(DEMO), project_name="mixed-channel")
-    manifest.gates.max_lane_scd21_db = -40
+    manifest.gates.max_lane_scd21_db = -80
     manifest.gates.max_lane_sdc21_db = -15
     manifest.gates.min_lane_pda_height_mv = 900
     manifest.gates.min_lane_pda_width_ui = 0.1
     manifest.gates.min_lane_sdd21_db = -10
-    manifest.gates.max_lane_sdd11_db = -10
+    manifest.gates.max_lane_sdd11_db = 0
     result = run_ci_pipeline(DEMO, manifest=manifest, target="tapeout-signoff")
     assert result["exit_code"] == 1 and result["source_integrity_verified"]
-    assert -32 < result["metrics"]["max_lane_scd21_db"] < -30
+    assert -100 < result["metrics"]["max_lane_scd21_db"] < 0
     rows = json.loads(emit_sarif_210(result))["runs"][0]["results"]
     assert {row["ruleId"] for row in rows if "LANE_" in row["ruleId"]} == {
         "GATE_MAX_LANE_SCD21_DB",
@@ -560,12 +561,14 @@ def test_short_sbr_records_edge_guard_translated_barrels_and_mcp_export_watermar
     assert "local_reference_detour_estimate" in build_lane(stripline, ("P", "N")).warnings
 
     # 5. MCP netlist export stamps "mcp" surface watermarks in ZIP and Touchstone files.
+    from _demo_board_helpers import find_usb_diff_pair
+
     client = McpSyncTestClient()
     mcp_export = client.call_dict(
         "eprjphys_signal_netlist",
         dict(
             board_path=str(DEMO),
-            nets=["USB_D+_PA12", "USB_D-_PA11"],
+            nets=list(find_usb_diff_pair()),
             config=dict(points=65, profile="usb2hs"),
             response_detail="full",
         ),

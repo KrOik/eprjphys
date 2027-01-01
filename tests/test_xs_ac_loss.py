@@ -98,7 +98,7 @@ def proximity_2d_ac_loss_results() -> dict[str, tuple[Any, Any]]:
     return results
 
 
-@pytest.mark.analytical
+@pytest.mark.numerical
 @pytest.mark.parametrize("t_mm", [0.035, 0.070])
 @pytest.mark.parametrize("layers", [1, 2, 4])
 def test_dowell_multilayer_matches_analytical_within_2pct(
@@ -123,7 +123,7 @@ def test_dowell_multilayer_matches_analytical_within_2pct(
         assert fr.is_passive
 
 
-@pytest.mark.analytical
+@pytest.mark.numerical
 def test_dc_limit_recovers_rho_over_area_without_singularity() -> None:
     """DC limit (f = 0 and t / delta < 1e-3) smoothly recovers R_dc = rho(T) / Area within 0.1%."""
     pytest.importorskip("skfem")

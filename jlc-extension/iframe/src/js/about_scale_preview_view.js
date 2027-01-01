@@ -578,13 +578,13 @@
           '<div class="sp-viewport-shell" id="viewportShell">' +
             '<div class="sp-ruler-corner" id="rulerCorner">mm</div>' +
             '<div class="sp-ruler-top">' +
-              '<canvas class="sp-ruler-canvas" id="topRulerCanvas"></canvas>' +
+              '<canvas class="sp-ruler-canvas" id="topRulerCanvas" role="img" aria-label="顶部毫米标尺"></canvas>' +
             '</div>' +
             '<div class="sp-ruler-left">' +
-              '<canvas class="sp-ruler-canvas" id="leftRulerCanvas"></canvas>' +
+              '<canvas class="sp-ruler-canvas" id="leftRulerCanvas" role="img" aria-label="左侧毫米标尺"></canvas>' +
             '</div>' +
             '<div class="sp-canvas-wrap" id="canvasWrap">' +
-              '<canvas id="previewCanvas"></canvas>' +
+              '<canvas id="previewCanvas" role="img" tabindex="0" aria-label="1:1 物理尺寸 PCB 预览画布"></canvas>' +
               '<div class="sp-overflow sp-ov-right" id="ovRight" aria-label="右侧超出">' +
                 '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>' +
                 '<span class="sp-overflow-val" id="ovRightVal">0.0 mm</span>' +
