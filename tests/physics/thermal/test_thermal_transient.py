@@ -317,3 +317,111 @@ def test_piecewise_uniform_time_grid_structure() -> None:
     dts = np.diff(t)
     unique_segments = 1 + int(np.sum(~np.isclose(dts[1:], dts[:-1], rtol=0.01)))
     assert unique_segments <= 6
+
+
+def test_solve_transient_per_step_copper_resistivity_scaling_and_guardrails() -> None:
+    """solve_transient scales copper Joule power with local T(t), clamps cold extremes, and rejects NaN."""
+    from eprjphys.core.units import CU_ALPHA_20C
+
+    xs = np.array([5.0], dtype=np.float64)
+    ys = np.array([5.0], dtype=np.float64)
+    dx_mm = 10.0
+    dy_mm = 10.0
+    t_amb = 25.0
+    # Choose h_conv and Joule power so steady rise is ~+80 C (from 25 C to ~105 C).
+    h_conv = 25.0
+    mats = ThermalMaterialProps(
+        h_conv_top_w_per_m2k=h_conv,
+        h_conv_bottom_w_per_m2k=h_conv,
+        include_radiation=False,
+        use_temp_dependent_convection=False,
+    )
+    layers = [ThermalLayerSpec("TopLayer", 35e-6, 1.0, z_mm=0.0)]
+    model = CachedThermalModel.from_specs(
+        layers,
+        xs,
+        ys,
+        dx_mm,
+        dy_mm,
+        ambient_temp_c=t_amb,
+        materials=mats,
+        default_board_thickness_mm=1.0,
+    )
+    # Effective conductance is ~0.00485 W/K; 0.30 W base Joule with resistivity feedback reaches ~+80 C.
+    base_joule_w = 0.30
+    joule_map = np.array([[[base_joule_w]]], dtype=np.float64)
+
+    tr_scaled = model.solve_transient(
+        duration_s=120.0,
+        n_steps=40,
+        time_grid_mode="uniform",
+        joule_power_map_w=joule_map,
+        joule_ref_temp_c=t_amb,
+        initial_temp_c=t_amb,
+    )
+    tr_fixed = model.solve_transient(
+        duration_s=120.0,
+        n_steps=40,
+        time_grid_mode="uniform",
+        joule_power_map_w=joule_map,
+        joule_ref_temp_c=None,
+        initial_temp_c=t_amb,
+    )
+
+    # At t = 0, T = T_ref so initial Joule power is identical.
+    assert tr_scaled.total_power_w[0] == pytest.approx(base_joule_w, rel=1e-6)
+    assert tr_fixed.total_power_w[0] == pytest.approx(base_joule_w, rel=1e-6)
+
+    # Peak temperature rise with resistivity scaling exceeds fixed-resistivity run,
+    # and the final-step copper Joule power matches base_joule_w * (1 + alpha * (T_prev - T_ref)).
+    assert tr_scaled.peak_temp_c[-1] > tr_fixed.peak_temp_c[-1] + 10.0
+    dt_prev = float(tr_scaled.peak_temp_c[-2] - t_amb)
+    assert dt_prev > 60.0
+    expected_ratio = 1.0 + CU_ALPHA_20C * dt_prev
+    actual_ratio = float(tr_scaled.total_power_w[-1] / tr_scaled.total_power_w[0])
+    assert actual_ratio == pytest.approx(expected_ratio, rel=1e-4)
+    assert actual_ratio > 1.24
+
+    # Preconditioner reuse is preserved on uniform dt (only 1 build for 40 steps).
+    assert tr_scaled.preconditioner_builds <= 2
+
+    # Lower-bound clamping to 0.1 when T_step << T_ref prevents negative Joule power.
+    tr_clamped = model.solve_transient(
+        duration_s=1.0,
+        n_steps=4,
+        time_grid_mode="uniform",
+        joule_power_map_w=joule_map,
+        joule_ref_temp_c=500.0,
+        initial_temp_c=t_amb,
+    )
+    assert tr_clamped.total_power_w[0] == pytest.approx(0.1 * base_joule_w, rel=1e-6)
+    assert np.all(tr_clamped.total_power_w >= 0.1 * base_joule_w - 1e-12)
+
+    # Non-finite Joule maps are rejected even when joule_power_scale is 0.0.
+    bad_map = np.array([[[float("nan")]]], dtype=np.float64)
+    with pytest.raises(ValueError, match="finite"):
+        model.solve_transient(
+            duration_s=1.0,
+            n_steps=2,
+            joule_power_map_w=bad_map,
+            joule_power_scale=0.0,
+            joule_ref_temp_c=t_amb,
+        )
+
+    # Boolean / invalid resistivity parameters are rejected.
+    with pytest.raises(ValueError, match="joule_temp_coeff_per_k"):
+        model.solve_transient(
+            duration_s=1.0,
+            n_steps=2,
+            joule_power_map_w=joule_map,
+            joule_ref_temp_c=t_amb,
+            joule_temp_coeff_per_k=True,  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError, match="joule_ref_temp_c"):
+        model.solve_transient(
+            duration_s=1.0,
+            n_steps=2,
+            joule_power_map_w=joule_map,
+            joule_ref_temp_c=True,  # type: ignore[arg-type]
+        )
+
