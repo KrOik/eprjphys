@@ -333,11 +333,20 @@ def _build_3d_hex_mesh(
         hit = shapely.contains_xy(geom, xx_c.ravel(), yy_c.ravel()).reshape(ny, nx)
         if not np.any(hit):
             # Fallback for very thin features narrower than cell spacing: check cell-box intersection.
-            for r in range(ny):
-                for c in range(nx):
-                    cb = box(x_nodes_mm[c], y_nodes_mm[r], x_nodes_mm[c + 1], y_nodes_mm[r + 1])
-                    if geom.intersects(cb):
-                        hit[r, c] = True
+            gminx, gminy, gmaxx, gmaxy = geom.bounds
+            c0 = max(0, int(math.floor((gminx - roi_box.xmin_mm) / eff_dx)) - 1)
+            c1 = min(nx, int(math.ceil((gmaxx - roi_box.xmin_mm) / eff_dx)) + 1)
+            r0 = max(0, int(math.floor((gminy - roi_box.ymin_mm) / eff_dy)) - 1)
+            r1 = min(ny, int(math.ceil((gmaxy - roi_box.ymin_mm) / eff_dy)) + 1)
+            if c0 < c1 and r0 < r1:
+                shapely.prepare(geom)
+                cell_boxes = shapely.box(
+                    x_nodes_mm[c0:c1][None, :],
+                    y_nodes_mm[r0:r1][:, None],
+                    x_nodes_mm[c0 + 1 : c1 + 1][None, :],
+                    y_nodes_mm[r0 + 1 : r1 + 1][:, None],
+                )
+                hit[r0:r1, c0:c1] = shapely.intersects(geom, cell_boxes)
         cu_frac[l_i, hit] = 1.0
 
     # 2. Rasterize plated via barrels and conductive via fills with exact area fractions.
@@ -348,6 +357,8 @@ def _build_3d_hex_mesh(
     cu_fill_frac = np.zeros((n_layers, ny, nx), dtype=np.float64)
     cu_fill_sigma = np.zeros((n_layers, ny, nx), dtype=np.float64)
     cell_area = eff_dx * eff_dy
+    # Inscribed apothem factor of a regular 96-gon (Point.buffer(..., quad_segs=24)).
+    cos_pi_96 = math.cos(math.pi / 96.0)
 
     for v in roi_vias:
         lo = min(layer_index[v.start_layer], layer_index[v.end_layer])
@@ -355,7 +366,9 @@ def _build_3d_hex_mesh(
         r_outer = max(0.5 * v.drill_mm, 1.0e-4)
         plating_mm = max(float(v.plating_m) * 1.0e3, 0.0)
         r_inner = max(0.0, r_outer - plating_mm)
+        has_inner = r_inner > 1.0e-9
         has_fill = float(v.fill_sigma_s_per_m) > 0.0
+        fill_sigma = float(v.fill_sigma_s_per_m)
 
         c0 = max(0, int(math.floor((v.x_mm - r_outer - roi_box.xmin_mm) / eff_dx)))
         c1 = min(nx, int(math.ceil((v.x_mm + r_outer - roi_box.xmin_mm) / eff_dx)))
@@ -364,43 +377,88 @@ def _build_3d_hex_mesh(
         if c0 >= c1 or r0 >= r1:
             continue
 
-        center = Point(v.x_mm, v.y_mm)
-        outer_disk = center.buffer(r_outer, quad_segs=24)
-        inner_disk = center.buffer(r_inner, quad_segs=24) if r_inner > 1.0e-9 else Polygon()
-        barrel_ring = outer_disk.difference(inner_disk) if not inner_disk.is_empty else outer_disk
+        x0_w = x_nodes_mm[c0:c1]
+        x1_w = x_nodes_mm[c0 + 1 : c1 + 1]
+        y0_w = y_nodes_mm[r0:r1]
+        y1_w = y_nodes_mm[r0 + 1 : r1 + 1]
 
-        for r in range(r0, r1):
-            for c in range(c0, c1):
-                cb = box(x_nodes_mm[c], y_nodes_mm[r], x_nodes_mm[c + 1], y_nodes_mm[r + 1])
-                f_barrel = cb.intersection(barrel_ring).area / cell_area
-                f_inner = (cb.intersection(inner_disk).area / cell_area) if not inner_disk.is_empty else 0.0
-                if f_barrel <= 1.0e-9 and f_inner <= 1.0e-9:
-                    continue
+        dx_min = np.maximum(0.0, np.maximum(x0_w - v.x_mm, v.x_mm - x1_w))
+        dy_min = np.maximum(0.0, np.maximum(y0_w - v.y_mm, v.y_mm - y1_w))
+        d_min_sq = dy_min[:, None] ** 2 + dx_min[None, :] ** 2
 
-                # Dielectric gaps spanned by this via.
-                for g_i in range(lo, hi):
-                    if f_barrel > 1.0e-9:
-                        gap_cu_frac[g_i, r, c] = min(1.0, gap_cu_frac[g_i, r, c] + f_barrel)
-                    if has_fill and f_inner > 1.0e-9:
-                        new_f = min(1.0 - gap_cu_frac[g_i, r, c], gap_fill_frac[g_i, r, c] + f_inner)
-                        if new_f > 0.0:
-                            gap_fill_frac[g_i, r, c] = new_f
-                            gap_fill_sigma[g_i, r, c] = float(v.fill_sigma_s_per_m)
+        dx_max = np.maximum(np.abs(v.x_mm - x0_w), np.abs(v.x_mm - x1_w))
+        dy_max = np.maximum(np.abs(v.y_mm - y0_w), np.abs(v.y_mm - y1_w))
+        d_max_sq = dy_max[:, None] ** 2 + dx_max[None, :] ** 2
 
-                # Copper layers spanned by this via: cut hollow drill bore or apply fill conductivity.
-                for l_i in range(lo, hi + 1):
-                    if f_inner > 1.0e-9:
-                        if has_fill:
-                            # Replace inner bore copper with fill material conductivity.
-                            cu_rem = max(0.0, cu_frac[l_i, r, c] - f_inner)
-                            cu_frac[l_i, r, c] = min(1.0, cu_rem + f_barrel) if cu_rem > 0 else f_barrel
-                            cu_fill_frac[l_i, r, c] = min(1.0 - cu_frac[l_i, r, c], f_inner)
-                            cu_fill_sigma[l_i, r, c] = float(v.fill_sigma_s_per_m)
-                        else:
-                            # Hollow plated via: subtract unplated inner bore from copper sheet.
-                            cu_frac[l_i, r, c] = max(0.0, cu_frac[l_i, r, c] - f_inner)
-                            if cu_frac[l_i, r, c] < 1.0e-4:
-                                cu_frac[l_i, r, c] = 0.0
+        r_outer_sq = r_outer * r_outer
+        r_outer_in_sq = (r_outer * cos_pi_96) ** 2
+
+        f_outer = np.zeros(d_min_sq.shape, dtype=np.float64)
+        f_outer[d_max_sq <= r_outer_in_sq] = 1.0
+        outer_bnd = (d_min_sq < r_outer_sq) & (d_max_sq > r_outer_in_sq)
+        if np.any(outer_bnd):
+            rr_o, cc_o = np.nonzero(outer_bnd)
+            boxes_o = shapely.box(x0_w[cc_o], y0_w[rr_o], x1_w[cc_o], y1_w[rr_o])
+            outer_disk = Point(v.x_mm, v.y_mm).buffer(r_outer, quad_segs=24)
+            f_outer[rr_o, cc_o] = (
+                shapely.area(shapely.intersection(boxes_o, outer_disk)) / cell_area
+            )
+
+        f_inner = np.zeros(d_min_sq.shape, dtype=np.float64)
+        if has_inner:
+            r_inner_sq = r_inner * r_inner
+            r_inner_in_sq = (r_inner * cos_pi_96) ** 2
+            f_inner[d_max_sq <= r_inner_in_sq] = 1.0
+            inner_bnd = (d_min_sq < r_inner_sq) & (d_max_sq > r_inner_in_sq)
+            if np.any(inner_bnd):
+                rr_i, cc_i = np.nonzero(inner_bnd)
+                boxes_i = shapely.box(x0_w[cc_i], y0_w[rr_i], x1_w[cc_i], y1_w[rr_i])
+                inner_disk = Point(v.x_mm, v.y_mm).buffer(r_inner, quad_segs=24)
+                f_inner[rr_i, cc_i] = (
+                    shapely.area(shapely.intersection(boxes_i, inner_disk)) / cell_area
+                )
+
+        f_barrel = np.maximum(0.0, f_outer - f_inner)
+        m_barrel = f_barrel > 1.0e-9
+        m_inner = f_inner > 1.0e-9
+        has_any_barrel = bool(np.any(m_barrel))
+        has_any_inner = bool(np.any(m_inner))
+        if not has_any_barrel and not has_any_inner:
+            continue
+
+        # Dielectric gaps spanned by this via.
+        if lo < hi:
+            g_cu = gap_cu_frac[lo:hi, r0:r1, c0:c1]
+            if has_any_barrel:
+                g_cu[:, m_barrel] = np.minimum(1.0, g_cu[:, m_barrel] + f_barrel[m_barrel])
+            if has_fill and has_any_inner:
+                g_ff = gap_fill_frac[lo:hi, r0:r1, c0:c1]
+                g_fs = gap_fill_sigma[lo:hi, r0:r1, c0:c1]
+                cur_ff = g_ff[:, m_inner]
+                cur_fs = g_fs[:, m_inner]
+                new_f = np.minimum(1.0 - g_cu[:, m_inner], cur_ff + f_inner[m_inner])
+                pos = new_f > 0.0
+                if np.any(pos):
+                    g_ff[:, m_inner] = np.where(pos, new_f, cur_ff)
+                    g_fs[:, m_inner] = np.where(pos, fill_sigma, cur_fs)
+
+        # Copper layers spanned by this via: cut hollow drill bore or apply fill conductivity.
+        if has_any_inner:
+            c_cu = cu_frac[lo : hi + 1, r0:r1, c0:c1]
+            fi_sel = f_inner[m_inner]
+            if has_fill:
+                fb_sel = f_barrel[m_inner]
+                cu_rem = np.maximum(0.0, c_cu[:, m_inner] - fi_sel)
+                new_cu = np.where(cu_rem > 0.0, np.minimum(1.0, cu_rem + fb_sel), fb_sel)
+                c_cu[:, m_inner] = new_cu
+                cu_fill_frac[lo : hi + 1, r0:r1, c0:c1][:, m_inner] = np.minimum(
+                    1.0 - new_cu, fi_sel
+                )
+                cu_fill_sigma[lo : hi + 1, r0:r1, c0:c1][:, m_inner] = fill_sigma
+            else:
+                new_cu = np.maximum(0.0, c_cu[:, m_inner] - fi_sel)
+                new_cu[new_cu < 1.0e-4] = 0.0
+                c_cu[:, m_inner] = new_cu
 
     # 3. Assemble active element lists across (nz, ny, nx).
     active_3d = np.zeros((nz, ny, nx), dtype=bool)
@@ -1057,6 +1115,100 @@ def solve_dc_fem_3d(
     )
 
 
+def _interp_coarse_v_batch(
+    coarse_result: DcIr25DResult,
+    l_idx: int,
+    x_mm: np.ndarray,
+    y_mm: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Vectorized bilinear interpolation of coarse 2.5D voltage on layer *l_idx*.
+
+    Returns ``(values, valid_mask)`` where ``valid_mask[i]`` is True iff a valid
+    bilinear or nearest-active-cell voltage was found for ``(x_mm[i], y_mm[i])``.
+    """
+    x_arr = np.asarray(x_mm, dtype=np.float64)
+    y_arr = np.asarray(y_mm, dtype=np.float64)
+    n = x_arr.size
+    if n == 0:
+        return np.empty(0, dtype=np.float64), np.empty(0, dtype=bool)
+
+    xs = coarse_result.x_coords_mm
+    ys = coarse_result.y_coords_mm
+    v_layer = coarse_result.voltage_v[l_idx]
+    act_layer = coarse_result.active_mask[l_idx]
+    nx_c, ny_c = len(xs), len(ys)
+
+    c_hi = np.searchsorted(xs, x_arr)
+    r_hi = np.searchsorted(ys, y_arr)
+    c0 = np.clip(c_hi - 1, 0, nx_c - 1)
+    c1 = np.clip(c_hi, 0, nx_c - 1)
+    r0 = np.clip(r_hi - 1, 0, ny_c - 1)
+    r1 = np.clip(r_hi, 0, ny_c - 1)
+
+    dx_span = xs[c1] - xs[c0]
+    dy_span = ys[r1] - ys[r0]
+    tx = np.divide(x_arr - xs[c0], dx_span, out=np.zeros(n, dtype=np.float64), where=c1 != c0)
+    ty = np.divide(y_arr - ys[r0], dy_span, out=np.zeros(n, dtype=np.float64), where=r1 != r0)
+    np.clip(tx, 0.0, 1.0, out=tx)
+    np.clip(ty, 0.0, 1.0, out=ty)
+
+    w00 = (1.0 - tx) * (1.0 - ty)
+    w01 = tx * (1.0 - ty)
+    w10 = (1.0 - tx) * ty
+    w11 = tx * ty
+
+    v00 = v_layer[r0, c0]
+    v01 = v_layer[r0, c1]
+    v10 = v_layer[r1, c0]
+    v11 = v_layer[r1, c1]
+
+    m00 = act_layer[r0, c0] & np.isfinite(v00)
+    m01 = act_layer[r0, c1] & np.isfinite(v01)
+    m10 = act_layer[r1, c0] & np.isfinite(v10)
+    m11 = act_layer[r1, c1] & np.isfinite(v11)
+
+    w_sum = (
+        np.where(m00, w00, 0.0)
+        + np.where(m01, w01, 0.0)
+        + np.where(m10, w10, 0.0)
+        + np.where(m11, w11, 0.0)
+    )
+    v_sum = (
+        np.where(m00, v00, 0.0) * w00
+        + np.where(m01, v01, 0.0) * w01
+        + np.where(m10, v10, 0.0) * w10
+        + np.where(m11, v11, 0.0) * w11
+    )
+
+    out_val = np.zeros(n, dtype=np.float64)
+    out_valid = w_sum > 1.0e-12
+    out_val[out_valid] = v_sum[out_valid] / w_sum[out_valid]
+
+    # Fallback to nearest active coarse cell within 1.6 coarse cells for the few misses.
+    fallback_idx = np.flatnonzero(~out_valid)
+    if fallback_idx.size > 0:
+        max_d2 = (1.6 * max(coarse_result.dx_mm, coarse_result.dy_mm)) ** 2
+        for idx in fallback_idx:
+            xm = float(x_arr[idx])
+            ym = float(y_arr[idx])
+            c_near = int(np.clip(np.argmin(np.abs(xs - xm)), 0, nx_c - 1))
+            r_near = int(np.clip(np.argmin(np.abs(ys - ym)), 0, ny_c - 1))
+            best_v: float | None = None
+            best_d2 = max_d2
+            for rr in range(max(0, r_near - 2), min(ny_c, r_near + 3)):
+                for cc in range(max(0, c_near - 2), min(nx_c, c_near + 3)):
+                    if act_layer[rr, cc] and np.isfinite(v_layer[rr, cc]):
+                        d2 = float((xs[cc] - xm) ** 2 + (ys[rr] - ym) ** 2)
+                        if d2 <= best_d2:
+                            best_d2 = d2
+                            best_v = float(v_layer[rr, cc])
+            if best_v is not None:
+                out_val[idx] = best_v
+                out_valid[idx] = True
+
+    return out_val, out_valid
+
+
 def _interp_coarse_v(
     coarse_result: DcIr25DResult,
     l_idx: int,
@@ -1064,49 +1216,46 @@ def _interp_coarse_v(
     y_mm: float,
 ) -> float | None:
     """Bilinearly interpolate coarse 2.5D voltage on layer *l_idx* at (x_mm, y_mm)."""
-    xs = coarse_result.x_coords_mm
-    ys = coarse_result.y_coords_mm
-    v_layer = coarse_result.voltage_v[l_idx]
-    act_layer = coarse_result.active_mask[l_idx]
-    nx_c, ny_c = len(xs), len(ys)
+    vals, valid = _interp_coarse_v_batch(
+        coarse_result,
+        l_idx,
+        np.array([x_mm], dtype=np.float64),
+        np.array([y_mm], dtype=np.float64),
+    )
+    return float(vals[0]) if valid[0] else None
 
-    c_hi = int(np.searchsorted(xs, x_mm))
-    r_hi = int(np.searchsorted(ys, y_mm))
-    c0 = max(0, min(c_hi - 1, nx_c - 1))
-    c1 = max(0, min(c_hi, nx_c - 1))
-    r0 = max(0, min(r_hi - 1, ny_c - 1))
-    r1 = max(0, min(r_hi, ny_c - 1))
 
-    tx = float(np.clip((x_mm - xs[c0]) / (xs[c1] - xs[c0]) if c1 != c0 else 0.0, 0.0, 1.0))
-    ty = float(np.clip((y_mm - ys[r0]) / (ys[r1] - ys[r0]) if r1 != r0 else 0.0, 0.0, 1.0))
+def _terminal_may_overlap_roi(
+    region: Any,
+    active_layer_mask: np.ndarray,
+    r_start: int,
+    r_end: int,
+    c_start: int,
+    c_end: int,
+    exp_xmin: float,
+    exp_ymin: float,
+    exp_xmax: float,
+    exp_ymax: float,
+) -> bool:
+    """Cheap ROI pre-filter before calling full-board ``terminal_to_mask``."""
+    if isinstance(region, np.ndarray):
+        arr = np.asarray(region, dtype=bool)
+        if arr.shape != active_layer_mask.shape:
+            # Let terminal_to_mask raise its standard shape ValueError.
+            return True
+        return bool(
+            np.any(arr[r_start:r_end, c_start:c_end] & active_layer_mask[r_start:r_end, c_start:c_end])
+        )
+    from eprjphys.solvers.mesh_geometry import terminal_geometry
 
-    w_sum = 0.0
-    v_sum = 0.0
-    for rr, cc, w in (
-        (r0, c0, (1.0 - tx) * (1.0 - ty)),
-        (r0, c1, tx * (1.0 - ty)),
-        (r1, c0, (1.0 - tx) * ty),
-        (r1, c1, tx * ty),
-    ):
-        if act_layer[rr, cc] and np.isfinite(v_layer[rr, cc]):
-            v_sum += w * float(v_layer[rr, cc])
-            w_sum += w
-    if w_sum > 1.0e-12:
-        return v_sum / w_sum
-
-    # Fallback to nearest active coarse cell within 1.6 coarse cells.
-    c_near = int(np.clip(np.argmin(np.abs(xs - x_mm)), 0, nx_c - 1))
-    r_near = int(np.clip(np.argmin(np.abs(ys - y_mm)), 0, ny_c - 1))
-    best_v: float | None = None
-    best_d2 = (1.6 * max(coarse_result.dx_mm, coarse_result.dy_mm)) ** 2
-    for rr in range(max(0, r_near - 2), min(ny_c, r_near + 3)):
-        for cc in range(max(0, c_near - 2), min(nx_c, c_near + 3)):
-            if act_layer[rr, cc] and np.isfinite(v_layer[rr, cc]):
-                d2 = float((xs[cc] - x_mm) ** 2 + (ys[rr] - y_mm) ** 2)
-                if d2 <= best_d2:
-                    best_d2 = d2
-                    best_v = float(v_layer[rr, cc])
-    return best_v
+    geom = terminal_geometry(region)
+    if geom is None:
+        # Unknown region type: let terminal_to_mask raise TypeError.
+        return True
+    if geom.is_empty:
+        return False
+    minx, miny, maxx, maxy = geom.bounds
+    return not (maxx < exp_xmin or minx > exp_xmax or maxy < exp_ymin or miny > exp_ymax)
 
 
 def solve_dc_fem_3d_roi(
@@ -1206,17 +1355,65 @@ def solve_dc_fem_3d_roi(
     # 1. Preserve internal original voltage sources on physical copper surface inside ROI.
     from eprjphys.solvers.mesh_geometry import terminal_to_mask
 
+    exp_xmin = snapped_box.xmin_mm - dx_c
+    exp_xmax = snapped_box.xmax_mm + dx_c
+    exp_ymin = snapped_box.ymin_mm - dy_c
+    exp_ymax = snapped_box.ymax_mm + dy_c
+
     for src in resolved_sources:
         if src.layer not in layer_index or src.voltage_v is None:
             continue
         l_i = layer_index[src.layer]
+        if not _terminal_may_overlap_roi(
+            src.region,
+            coarse_result.active_mask[l_i],
+            r_start,
+            r_end,
+            c_start,
+            c_end,
+            exp_xmin,
+            exp_ymin,
+            exp_xmax,
+            exp_ymax,
+        ):
+            continue
         c_t = terminal_to_mask(src.region, xs_c, ys_c, dx_c, dy_c) & coarse_result.active_mask[l_i]
         if np.any(c_t[r_start:r_end, c_start:c_end]):
             _apply_surface_dirichlet_terminal(
                 hex_mesh, src, l_i, n_layers, pad_surface, dir_mask, dir_val
             )
 
-    # 2. Transfer coarse boundary voltages / fluxes onto the 3D ROI perimeter vertical faces
+    # 2. Preserve internal original current sinks on physical copper surface inside ROI.
+    for snk in resolved_sinks:
+        if snk.layer not in layer_index or snk.current_a is None:
+            continue
+        l_i = layer_index[snk.layer]
+        if not _terminal_may_overlap_roi(
+            snk.region,
+            coarse_result.active_mask[l_i],
+            r_start,
+            r_end,
+            c_start,
+            c_end,
+            exp_xmin,
+            exp_ymin,
+            exp_xmax,
+            exp_ymax,
+        ):
+            continue
+        c_t = terminal_to_mask(snk.region, xs_c, ys_c, dx_c, dy_c) & coarse_result.active_mask[l_i]
+        n_total_c = int(np.count_nonzero(c_t))
+        if n_total_c == 0:
+            continue
+        n_in_c = int(np.count_nonzero(c_t[r_start:r_end, c_start:c_end]))
+        if n_in_c == 0:
+            continue
+        i_eff = float(snk.current_a) * (float(n_in_c) / float(n_total_c))
+        _apply_surface_neumann_terminal(
+            hex_mesh, snk, l_i, n_layers, pad_surface, i_eff, dir_mask, nodal_rhs
+        )
+
+    # 3. Transfer coarse boundary voltages / fluxes onto the 3D ROI perimeter vertical faces
     #    in two passes: Pass 1 pins all Dirichlet faces; Pass 2 distributes outflow onto
     #    the remaining strictly free vertices (~dir_mask).
     if np.ndim(temp_c) == 0:
@@ -1245,16 +1442,20 @@ def solve_dc_fem_3d_roi(
     ] = []
 
     def _assign_dirichlet_dofs(l_i: int, dofs: np.ndarray) -> None:
-        for d in dofs:
-            v_int = _interp_coarse_v(
-                coarse_result,
-                l_i,
-                float(hex_mesh.node_coords_mm[0, d]),
-                float(hex_mesh.node_coords_mm[1, d]),
-            )
-            if v_int is not None:
-                dir_mask[d] = True
-                dir_val[d] = v_int
+        if dofs.size == 0:
+            return
+        vals, valid = _interp_coarse_v_batch(
+            coarse_result,
+            l_i,
+            hex_mesh.node_coords_mm[0, dofs],
+            hex_mesh.node_coords_mm[1, dofs],
+        )
+        if np.any(valid):
+            valid_dofs = dofs[valid]
+            dir_mask[valid_dofs] = True
+            dir_val[valid_dofs] = vals[valid]
+
+    layer_dir_verts: set[int] | None = None
 
     def _classify_perimeter_face(
         l_i: int,
@@ -1343,6 +1544,8 @@ def solve_dc_fem_3d_roi(
 
         if eff_bc_mode == "flux_matched" and i_into_roi < -1.0e-12:
             pending_outflow_faces.append((l_i, -i_into_roi, face_quads, face_verts_set))
+        elif layer_dir_verts is not None:
+            layer_dir_verts.update(face_verts_set)
         else:
             d_arr = np.array(sorted(face_verts_set), dtype=np.int64)
             _assign_dirichlet_dofs(l_i, d_arr)
@@ -1362,6 +1565,7 @@ def solve_dc_fem_3d_roi(
 
     # Pass 1: classify all four perimeter sides and pin all Dirichlet faces.
     for l_i in range(n_layers):
+        layer_dir_verts = set() if eff_bc_mode == "dirichlet" else None
         if c_start > 0:
             for idx_r, rc in enumerate(range(r_start, r_end)):
                 _classify_perimeter_face(
@@ -1382,6 +1586,8 @@ def solve_dc_fem_3d_roi(
                 _classify_perimeter_face(
                     l_i, r_end - 1, cc, r_end, cc, False, "top", fine_cols_for_c[idx_c]
                 )
+        if layer_dir_verts:
+            _assign_dirichlet_dofs(l_i, np.array(sorted(layer_dir_verts), dtype=np.int64))
 
     # 3. Preserve internal original current sinks on physical copper surface inside ROI
     #    (applied after Pass 1 so perimeter Dirichlet faces cannot overwrite sink RHS).
@@ -1429,9 +1635,12 @@ def solve_dc_fem_3d_roi(
 
     # Safety fallback if no Dirichlet nodes were found on the perimeter or interior.
     if not np.any(dir_mask):
+        dofs_by_layer: dict[int, list[np.ndarray]] = {}
         for l_i, d_arr in outflow_face_dofs:
             nodal_rhs[d_arr] = 0.0
-            _assign_dirichlet_dofs(l_i, d_arr)
+            dofs_by_layer.setdefault(l_i, []).append(d_arr)
+        for l_i, arrs in dofs_by_layer.items():
+            _assign_dirichlet_dofs(l_i, np.unique(np.concatenate(arrs)))
         has_outflow_faces = False
         raw_perimeter_outflow_a = 0.0
         if not np.any(dir_mask):

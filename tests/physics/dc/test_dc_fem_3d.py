@@ -444,6 +444,350 @@ def test_benchmark_reference_3d_calibrations(
     assert filled_via.passed, f"Filled via calibration failed: {filled_via}"
 
 
+def _reference_scalar_via_raster(
+    layer_specs: list[LayerCopperSpec],
+    vias: list[ViaSpec],
+    roi_box: RoiBox,
+    x_nodes_mm: np.ndarray,
+    y_nodes_mm: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Reference scalar Shapely implementation of copper + via rasterization."""
+    import math
+
+    import shapely
+    from shapely.geometry import Point, Polygon
+
+    from eprjphys.solvers.dc_fem_3d import _build_layer_copper_geoms
+
+    n_layers = len(layer_specs)
+    nx = len(x_nodes_mm) - 1
+    ny = len(y_nodes_mm) - 1
+    eff_dx = (roi_box.xmax_mm - roi_box.xmin_mm) / float(nx)
+    eff_dy = (roi_box.ymax_mm - roi_box.ymin_mm) / float(ny)
+    xc_mm = 0.5 * (x_nodes_mm[:-1] + x_nodes_mm[1:])
+    yc_mm = 0.5 * (y_nodes_mm[:-1] + y_nodes_mm[1:])
+    xx_c, yy_c = np.meshgrid(xc_mm, yc_mm)
+    clip_poly = box(roi_box.xmin_mm, roi_box.ymin_mm, roi_box.xmax_mm, roi_box.ymax_mm)
+    copper_geoms = _build_layer_copper_geoms(layer_specs, clip_poly)
+
+    cu_frac = np.zeros((n_layers, ny, nx), dtype=np.float64)
+    for l_i, geom in enumerate(copper_geoms):
+        if geom.is_empty:
+            continue
+        hit = shapely.contains_xy(geom, xx_c.ravel(), yy_c.ravel()).reshape(ny, nx)
+        if not np.any(hit):
+            for r in range(ny):
+                for c in range(nx):
+                    cb = box(x_nodes_mm[c], y_nodes_mm[r], x_nodes_mm[c + 1], y_nodes_mm[r + 1])
+                    if geom.intersects(cb):
+                        hit[r, c] = True
+        cu_frac[l_i, hit] = 1.0
+
+    layer_index = {spec.name: i for i, spec in enumerate(layer_specs)}
+    n_gaps = max(0, n_layers - 1)
+    gap_cu_frac = np.zeros((n_gaps, ny, nx), dtype=np.float64)
+    gap_fill_frac = np.zeros((n_gaps, ny, nx), dtype=np.float64)
+    gap_fill_sigma = np.zeros((n_gaps, ny, nx), dtype=np.float64)
+    cu_fill_frac = np.zeros((n_layers, ny, nx), dtype=np.float64)
+    cu_fill_sigma = np.zeros((n_layers, ny, nx), dtype=np.float64)
+    cell_area = eff_dx * eff_dy
+
+    for v in vias:
+        lo = min(layer_index[v.start_layer], layer_index[v.end_layer])
+        hi = max(layer_index[v.start_layer], layer_index[v.end_layer])
+        r_outer = max(0.5 * v.drill_mm, 1.0e-4)
+        plating_mm = max(float(v.plating_m) * 1.0e3, 0.0)
+        r_inner = max(0.0, r_outer - plating_mm)
+        has_fill = float(v.fill_sigma_s_per_m) > 0.0
+        c0 = max(0, int(math.floor((v.x_mm - r_outer - roi_box.xmin_mm) / eff_dx)))
+        c1 = min(nx, int(math.ceil((v.x_mm + r_outer - roi_box.xmin_mm) / eff_dx)))
+        r0 = max(0, int(math.floor((v.y_mm - r_outer - roi_box.ymin_mm) / eff_dy)))
+        r1 = min(ny, int(math.ceil((v.y_mm + r_outer - roi_box.ymin_mm) / eff_dy)))
+        if c0 >= c1 or r0 >= r1:
+            continue
+        center = Point(v.x_mm, v.y_mm)
+        outer_disk = center.buffer(r_outer, quad_segs=24)
+        inner_disk = center.buffer(r_inner, quad_segs=24) if r_inner > 1.0e-9 else Polygon()
+        barrel_ring = outer_disk.difference(inner_disk) if not inner_disk.is_empty else outer_disk
+        for r in range(r0, r1):
+            for c in range(c0, c1):
+                cb = box(x_nodes_mm[c], y_nodes_mm[r], x_nodes_mm[c + 1], y_nodes_mm[r + 1])
+                f_barrel = cb.intersection(barrel_ring).area / cell_area
+                f_inner = (cb.intersection(inner_disk).area / cell_area) if not inner_disk.is_empty else 0.0
+                if f_barrel <= 1.0e-9 and f_inner <= 1.0e-9:
+                    continue
+                for g_i in range(lo, hi):
+                    if f_barrel > 1.0e-9:
+                        gap_cu_frac[g_i, r, c] = min(1.0, gap_cu_frac[g_i, r, c] + f_barrel)
+                    if has_fill and f_inner > 1.0e-9:
+                        new_f = min(1.0 - gap_cu_frac[g_i, r, c], gap_fill_frac[g_i, r, c] + f_inner)
+                        if new_f > 0.0:
+                            gap_fill_frac[g_i, r, c] = new_f
+                            gap_fill_sigma[g_i, r, c] = float(v.fill_sigma_s_per_m)
+                for l_i in range(lo, hi + 1):
+                    if f_inner > 1.0e-9:
+                        if has_fill:
+                            cu_rem = max(0.0, cu_frac[l_i, r, c] - f_inner)
+                            cu_frac[l_i, r, c] = min(1.0, cu_rem + f_barrel) if cu_rem > 0 else f_barrel
+                            cu_fill_frac[l_i, r, c] = min(1.0 - cu_frac[l_i, r, c], f_inner)
+                            cu_fill_sigma[l_i, r, c] = float(v.fill_sigma_s_per_m)
+                        else:
+                            cu_frac[l_i, r, c] = max(0.0, cu_frac[l_i, r, c] - f_inner)
+                            if cu_frac[l_i, r, c] < 1.0e-4:
+                                cu_frac[l_i, r, c] = 0.0
+    return cu_frac, cu_fill_frac, cu_fill_sigma, gap_cu_frac, gap_fill_frac, gap_fill_sigma
+
+
+def test_vectorized_via_rasterization_matches_scalar_reference() -> None:
+    """Vectorized via rasterization matches scalar Shapely reference on hollow, filled, solid, and overlapping vias."""
+    pytest.importorskip("skfem")
+    from eprjphys.solvers.dc_fem_3d import _build_3d_hex_mesh
+
+    t_m = oz_to_m(2.0)
+    layer_specs = [
+        LayerCopperSpec("Top", t_m, polygons=[box(0.0, 0.0, 2.0, 2.0)], z_mm=0.035),
+        LayerCopperSpec("Mid", t_m, polygons=[box(0.0, 0.0, 2.0, 2.0)], z_mm=0.50),
+        LayerCopperSpec("Bot", t_m, polygons=[box(0.0, 0.0, 2.0, 2.0)], z_mm=0.965),
+    ]
+    vias = [
+        # Hollow plated via
+        ViaSpec(0.50, 0.50, 0.40, "Top", "Bot", pad_mm=0.6, plating_m=25.0e-6, fill_sigma_s_per_m=0.0),
+        # Conductive filled via overlapping the hollow via
+        ViaSpec(0.75, 0.55, 0.40, "Top", "Bot", pad_mm=0.6, plating_m=25.0e-6, fill_sigma_s_per_m=2.5e7),
+        # Second overlapping filled via with different fill conductivity
+        ViaSpec(0.95, 0.65, 0.36, "Top", "Mid", pad_mm=0.5, plating_m=20.0e-6, fill_sigma_s_per_m=5.0e7),
+        # Solid plated via (plating >= r_outer -> r_inner == 0)
+        ViaSpec(1.50, 1.40, 0.30, "Mid", "Bot", pad_mm=0.5, plating_m=200.0e-6, fill_sigma_s_per_m=0.0),
+    ]
+    roi = RoiBox(0.0, 0.0, 2.0, 2.0)
+    hex_mesh = _build_3d_hex_mesh(
+        layer_specs,
+        (0.035, 0.50, 0.965),
+        vias,
+        roi,
+        dx_mm=0.05,
+        dy_mm=0.05,
+        nz_copper=1,
+        nz_via=1,
+        max_dofs_3d=200_000,
+        strict_dof_limit=False,
+    )
+
+    cu_f, cu_ff, cu_fs, g_cu, g_ff, g_fs = _reference_scalar_via_raster(
+        layer_specs, vias, roi, hex_mesh.x_nodes_mm, hex_mesh.y_nodes_mm
+    )
+
+    nz = len(hex_mesh.slices)
+    ny = len(hex_mesh.y_nodes_mm) - 1
+    nx = len(hex_mesh.x_nodes_mm) - 1
+    ref_f_cu = np.zeros((nz, ny, nx), dtype=np.float64)
+    ref_f_fill = np.zeros((nz, ny, nx), dtype=np.float64)
+    ref_sig = np.zeros((nz, ny, nx), dtype=np.float64)
+    ref_act = np.zeros((nz, ny, nx), dtype=bool)
+    for k, sl in enumerate(hex_mesh.slices):
+        if sl.kind == "copper":
+            ref_f_cu[k] = cu_f[sl.layer_idx]
+            ref_f_fill[k] = cu_ff[sl.layer_idx]
+            ref_sig[k] = cu_fs[sl.layer_idx]
+        else:
+            ref_f_cu[k] = g_cu[sl.layer_idx]
+            ref_f_fill[k] = g_ff[sl.layer_idx]
+            ref_sig[k] = g_fs[sl.layer_idx]
+        ref_act[k] = (ref_f_cu[k] + ref_f_fill[k]) > 1.0e-6
+
+    got_act = hex_mesh.elem_grid_id >= 0
+    np.testing.assert_array_equal(got_act, ref_act)
+
+    ks, rs, cs = hex_mesh.elem_krc[:, 0], hex_mesh.elem_krc[:, 1], hex_mesh.elem_krc[:, 2]
+    np.testing.assert_allclose(hex_mesh.elem_f_cu, ref_f_cu[ks, rs, cs], atol=1.0e-12, rtol=1.0e-12)
+    np.testing.assert_allclose(hex_mesh.elem_f_fill, ref_f_fill[ks, rs, cs], atol=1.0e-12, rtol=1.0e-12)
+    np.testing.assert_allclose(hex_mesh.elem_fill_sigma, ref_sig[ks, rs, cs], atol=1.0e-12, rtol=1.0e-12)
+
+
+def test_vectorized_thin_copper_fallback_matches_scalar_reference() -> None:
+    """Vectorized thin-feature fallback matches scalar box intersection on narrow strips."""
+    pytest.importorskip("skfem")
+    from eprjphys.solvers.dc_fem_3d import _build_3d_hex_mesh
+
+    t_m = oz_to_m(1.0)
+    # Pitch 0.10 mm -> cell centers at 0.05, 0.15, ...; narrow strips miss all cell centers.
+    layer_specs = [
+        LayerCopperSpec(
+            "Top",
+            t_m,
+            polygons=[box(0.20, 0.096, 1.60, 0.104), box(0.299, 0.20, 0.301, 1.50)],
+            z_mm=0.0175,
+        ),
+    ]
+    roi = RoiBox(0.0, 0.0, 2.0, 2.0)
+    hex_mesh = _build_3d_hex_mesh(
+        layer_specs,
+        (0.0175,),
+        [],
+        roi,
+        dx_mm=0.10,
+        dy_mm=0.10,
+        nz_copper=1,
+        nz_via=1,
+        max_dofs_3d=50_000,
+        strict_dof_limit=False,
+    )
+    cu_f, _, _, _, _, _ = _reference_scalar_via_raster(
+        layer_specs, [], roi, hex_mesh.x_nodes_mm, hex_mesh.y_nodes_mm
+    )
+    got_act = hex_mesh.elem_grid_id[0] >= 0
+    np.testing.assert_array_equal(got_act, cu_f[0] > 1.0e-6)
+    assert np.count_nonzero(got_act) > 0
+
+
+def test_batch_coarse_voltage_interpolation_matches_scalar_reference() -> None:
+    """_interp_coarse_v_batch matches scalar bilinear interpolation and nearest-cell fallback."""
+    from eprjphys.solvers.dc_fem_3d import _interp_coarse_v_batch
+
+    xs = np.array([0.25, 0.75, 1.25, 1.75, 2.25], dtype=np.float64)
+    ys = np.array([0.25, 0.75, 1.25, 1.75], dtype=np.float64)
+    v = np.arange(20, dtype=np.float64).reshape(1, 4, 5) * 0.1 + 1.0
+    act = np.ones((1, 4, 5), dtype=bool)
+    # Punch inactive/NaN cells to exercise partial-corner masking and nearest-cell fallback.
+    act[0, 1, 2] = False
+    v[0, 2, 2] = np.nan
+    act[0, 0, 4] = False
+    act[0, 1, 4] = False
+    act[0, 0, 3] = False
+    act[0, 1, 3] = False
+
+    class _StubCoarse:
+        x_coords_mm = xs
+        y_coords_mm = ys
+        voltage_v = v
+        active_mask = act
+        dx_mm = 0.5
+        dy_mm = 0.5
+
+    def _scalar_ref(x_mm: float, y_mm: float) -> float | None:
+        v_layer = v[0]
+        act_layer = act[0]
+        nx_c, ny_c = len(xs), len(ys)
+        c_hi = int(np.searchsorted(xs, x_mm))
+        r_hi = int(np.searchsorted(ys, y_mm))
+        c0 = max(0, min(c_hi - 1, nx_c - 1))
+        c1 = max(0, min(c_hi, nx_c - 1))
+        r0 = max(0, min(r_hi - 1, ny_c - 1))
+        r1 = max(0, min(r_hi, ny_c - 1))
+        tx = float(np.clip((x_mm - xs[c0]) / (xs[c1] - xs[c0]) if c1 != c0 else 0.0, 0.0, 1.0))
+        ty = float(np.clip((y_mm - ys[r0]) / (ys[r1] - ys[r0]) if r1 != r0 else 0.0, 0.0, 1.0))
+        w_sum = 0.0
+        v_sum = 0.0
+        for rr, cc, w in (
+            (r0, c0, (1.0 - tx) * (1.0 - ty)),
+            (r0, c1, tx * (1.0 - ty)),
+            (r1, c0, (1.0 - tx) * ty),
+            (r1, c1, tx * ty),
+        ):
+            if act_layer[rr, cc] and np.isfinite(v_layer[rr, cc]):
+                v_sum += w * float(v_layer[rr, cc])
+                w_sum += w
+        if w_sum > 1.0e-12:
+            return v_sum / w_sum
+        c_near = int(np.clip(np.argmin(np.abs(xs - x_mm)), 0, nx_c - 1))
+        r_near = int(np.clip(np.argmin(np.abs(ys - y_mm)), 0, ny_c - 1))
+        best_v: float | None = None
+        best_d2 = (1.6 * max(0.5, 0.5)) ** 2
+        for rr in range(max(0, r_near - 2), min(ny_c, r_near + 3)):
+            for cc in range(max(0, c_near - 2), min(nx_c, c_near + 3)):
+                if act_layer[rr, cc] and np.isfinite(v_layer[rr, cc]):
+                    d2 = float((xs[cc] - x_mm) ** 2 + (ys[rr] - y_mm) ** 2)
+                    if d2 <= best_d2:
+                        best_d2 = d2
+                        best_v = float(v_layer[rr, cc])
+        return best_v
+
+    qx = np.array([0.0, 0.25, 0.5, 1.25, 1.35, 1.9, 2.25, 5.0], dtype=np.float64)
+    qy = np.array([0.0, 0.25, 0.6, 0.75, 1.10, 0.4, 0.25, 5.0], dtype=np.float64)
+    vals, valid = _interp_coarse_v_batch(_StubCoarse(), 0, qx, qy)  # type: ignore[arg-type]
+
+    for i in range(len(qx)):
+        ref = _scalar_ref(float(qx[i]), float(qy[i]))
+        if ref is None:
+            assert not valid[i], f"index {i}: expected invalid"
+        else:
+            assert valid[i], f"index {i}: expected valid"
+            assert vals[i] == pytest.approx(ref, rel=1.0e-12, abs=1.0e-12)
+
+
+def test_roi_terminal_prefilter_skips_off_roi_and_preserves_boundary_terminals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """terminal_to_mask is skipped for off-ROI terminals while boundary-adjacent and ndarray terminals are preserved."""
+    pytest.importorskip("skfem")
+    from eprjphys.solvers import mesh_geometry
+
+    board = _make_two_layer_via_board(oz=4.0)
+    coarse = solve_dc_ir_from_board(
+        board,
+        "PWR",
+        source_refs=("J1",),
+        sink_refs=("U1",),
+        v_source=5.0,
+        total_current_a=4.0,
+        dx_mm=0.25,
+        dy_mm=0.25,
+    )
+    roi_box = RoiBox(3.0, 0.25, 5.0, 1.75, reason="via_cluster")
+    cfg = Roi3DConfig(dx_mm=0.1, dy_mm=0.1, nz_copper=2, nz_via=2, max_dofs_3d=20_000)
+
+    ny_c, nx_c = coarse.active_mask.shape[1:]
+    off_mask = np.zeros((ny_c, nx_c), dtype=bool)
+    off_mask[0, 0] = True  # Outside ROI [3.0, 5.0] x [0.25, 1.75]
+
+    in_mask = np.zeros((ny_c, nx_c), dtype=bool)
+    in_mask[ny_c // 2, nx_c // 2] = True  # Inside ROI near (4.0, 1.0)
+
+    sources = [
+        # Strictly outside expanded ROI -> must NOT call terminal_to_mask
+        TerminalSpec("SRC_FAR", "Top", box(0.1, 0.2, 0.9, 1.8), voltage_v=5.0),
+        TerminalSpec("SRC_FAR_PT", "Top", (0.5, 1.0), voltage_v=5.0),
+        TerminalSpec("SRC_FAR_MASK", "Top", off_mask, voltage_v=5.0),
+    ]
+    sinks = [
+        # Strictly outside expanded ROI -> must NOT call terminal_to_mask
+        TerminalSpec("SNK_FAR_1", "Bot", box(7.1, 0.2, 7.9, 1.8), current_a=2.0),
+        TerminalSpec("SNK_FAR_2", "Bot", (7.5, 1.0, 0.4, 0.4), current_a=1.0),
+        TerminalSpec("SNK_FAR_MASK", "Bot", off_mask, current_a=0.5),
+        # Boundary-adjacent point within 1 coarse cell of ROI left edge (x=3.0, dx_c=0.25) -> MUST call terminal_to_mask
+        TerminalSpec("SNK_ADJ", "Bot", (2.88, 1.0), current_a=0.5),
+        # Overlapping ndarray mask -> MUST call terminal_to_mask
+        TerminalSpec("SNK_IN_MASK", "Bot", in_mask, current_a=0.5),
+    ]
+
+    called_regions: list[object] = []
+    orig_t2m = mesh_geometry.terminal_to_mask
+
+    def _spy_t2m(region, *args, **kwargs):
+        called_regions.append(region)
+        return orig_t2m(region, *args, **kwargs)
+
+    monkeypatch.setattr(mesh_geometry, "terminal_to_mask", _spy_t2m)
+
+    res = solve_dc_fem_3d_roi(
+        board,
+        "PWR",
+        coarse,
+        roi_box,
+        resolved_sources=sources,
+        resolved_sinks=sinks,
+        config=cfg,
+        bc_mode="dirichlet",
+    )
+    assert res is not None
+    _assert_balance_1e10(res)
+
+    # Only SNK_ADJ (boundary-adjacent) and SNK_IN_MASK (overlapping ndarray) should reach terminal_to_mask.
+    assert len(called_regions) == 2
+    assert called_regions[0] == (2.88, 1.0)
+    assert called_regions[1] is in_mask
+
+
 @pytest.mark.parametrize(
     ("drill_mm", "plating_um", "expected_j"),
     [
