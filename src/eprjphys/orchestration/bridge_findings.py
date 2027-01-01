@@ -1092,6 +1092,8 @@ def _build_temp_finding(
         "x_mil": _mm_to_mil(tx),
         "y_mil": _mm_to_mil(ty),
         "zoom_box_mil": _zoom_box_mil(tx, ty),
+        "fix_patch_ids": [],
+        "fix_native": False,
     }
 
 
@@ -1161,6 +1163,8 @@ def _build_device_tj_findings(
                 "x_mil": _mm_to_mil(dx_x),
                 "y_mil": _mm_to_mil(dx_y),
                 "zoom_box_mil": _zoom_box_mil(dx_x, dx_y),
+                "fix_patch_ids": [],
+                "fix_native": False,
             }
         )
     return out
