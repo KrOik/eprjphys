@@ -34,6 +34,9 @@ from eprjphys.orchestration.thermal_derating import (
 )
 from eprjphys.orchestration.thermal_spatial import (
     _attach_trial_transient_payload,
+    _build_cached_snapshots,
+    _extract_solid_volumes,
+    _serialize_solid_voxels,
     _store_spatial_volume,
 )
 from eprjphys.solvers.collision_3d import (
@@ -130,7 +133,8 @@ def _stage(data, stage, include_thermal_resistance=None):
 
 def thermal_trial(board, data, get_grid, dc=None, *, pinout=None, stage=None,
                   include_thermal_resistance=None, geometry_hash=None, force_refresh=False,
-                  intent: PowerIntent | None = None, scenario_key: str | None = None):
+                  intent: PowerIntent | None = None, scenario_key: str | None = None,
+                  volume_key: str | None = None):
     """Solve temperature alone or return a complete study, reusing the last working point."""
     from eprjphys.core.vault_crypto import vault_key_fingerprint
     from eprjphys.orchestration.board_cache import compute_geometry_hash
@@ -147,7 +151,7 @@ def thermal_trial(board, data, get_grid, dc=None, *, pinout=None, stage=None,
     geom_hash = geometry_hash or compute_geometry_hash(board)
     signature = (vault_key_fingerprint(), geom_hash,
                  _components_digest(board), _active_grid_budget())
-    resolved_scenario_key = scenario_key or compute_thermal_scenario_key(
+    resolved_scenario_key = volume_key or scenario_key or compute_thermal_scenario_key(
         board,
         data,
         dc,
@@ -587,7 +591,7 @@ def _trial_heat_sources(board, devices, raw, metadata):
 
 def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=False,
                    signature=None, projection=None, resistance=True, refresh=False,
-                   scenario_key: str | None = None):
+                   scenario_key: str | None = None, volume_key: str | None = None):
     """Map trial devices without updating the stored intent or the IR analysis."""
     for flag in (
         "radiation",
@@ -692,14 +696,15 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
     edges = data.get("edge_cooling", data.get("board_end_cooling", True))
     conductances = data.get("connector_conductance_w_per_k")
     key = None
-    if not comparison:
-        from eprjphys.orchestration.thermal_study_cache import _json_digest
+    from eprjphys.orchestration.thermal_study_cache import _canonical_dc_key, _json_digest
 
+    canonical_dc = _canonical_dc_key(dc)
+    if not comparison:
         key = _json_digest((
             signature, dx, xx.tobytes().hex(), yy.tobytes().hex(),
             ambient, materials, connectors, edges, conductances, raw_chassis,
             data.get("vias", True), data.get("copper", True),
-            [replace(s, power_w=1.) for s in sources], dc,
+            [replace(s, power_w=1.) for s in sources], canonical_dc,
         ))
 
     def build():
@@ -736,32 +741,33 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
             init_junc_temp_c: Mapping[str, float] | float | None = None
             joule_map_w: np.ndarray | None = None
             joule_ref_temp_c: np.ndarray | float | None = None
-            ground_joule_power_w = 0.0
-            return_net: str | None = None
-            return_notes: tuple[str, ...] = ()
             iterations = 0
             feedback_ok = True
             joule_power_w = 0.0
+            supply_joule_power_w = 0.0
+            ground_joule_power_w = 0.0
             drop_mv = None
+            joule_rails_summary: list[dict[str, Any]] = []
+            return_net: str | None = None
+            return_notes: tuple[str, ...] = ()
 
             if tr_opts.initial_state == "steady_preheat":
                 if dc:
-                    from .thermal_feedback import solve_feedback
+                    from .thermal_feedback import solve_feedback_rails
 
-                    ir, preheat_res, iterations, feedback_ok = solve_feedback(
-                        board, dc, grid, model, ambient
-                    )
-                    joule_map_w = (
-                        preheat_res.joule_power_map_w
-                        if preheat_res.joule_power_map_w is not None
-                        else ir.joule_power_map_w
-                    )
+                    fb = solve_feedback_rails(board, dc, grid, model, ambient)
+                    preheat_res = fb.result
+                    iterations = fb.iterations
+                    feedback_ok = fb.converged
+                    joule_map_w = np.asarray(fb.total_joule_map_w, dtype=np.float64)
                     joule_ref_temp_c = preheat_res.temperature_c
-                    ground_joule_power_w = float(preheat_res.ground_joule_power_w)
+                    joule_power_w = fb.joule_power_w
+                    supply_joule_power_w = fb.supply_joule_power_w
+                    ground_joule_power_w = fb.ground_joule_power_w
+                    drop_mv = fb.drop_mv
+                    joule_rails_summary = list(fb.rail_losses)
                     return_net = preheat_res.return_net
                     return_notes = tuple(preheat_res.return_notes)
-                    joule_power_w = float(np.sum(joule_map_w))
-                    drop_mv = 1000 * ir.max_ir_drop_v
                 else:
                     init_delta = initial_board_rise(model, sum(power.values()))
                     preheat_res = model.solve_with_joule(
@@ -781,45 +787,81 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                     init_junc_temp_c = scalar_t0
                 if dc:
                     from eprjphys.solvers.dc_ir_25d import CachedDCIRModel
+                    from eprjphys.solvers.loop_ir import build_return_model
 
-                    dc_copy = dict(dc)
-                    include_ground = bool(dc_copy.pop("include_loop_gnd", False))
-                    ground_net = dc_copy.pop("gnd_net", None)
-                    rail = CachedDCIRModel.from_board(
-                        board,
-                        **dc_copy,
-                        dx_mm=grid.dx_mm,
-                        dy_mm=grid.dx_mm,
-                        max_grid_cells=grid.max_grid_cells,
-                        discretization=grid,
-                        ignore_disconnected_sinks=True,
-                    )
+                    from .thermal_feedback import _normalize_dc_specs
+
                     t_init_val = float(init_temp_c) if isinstance(init_temp_c, (int, float)) else ambient
-                    t_init_grid = np.full(rail.copper_mask.shape, t_init_val, dtype=float)
-                    ir = rail.solve_with_temperature(temp_c=t_init_grid)
-                    joule_map_w = np.asarray(ir.joule_power_map_w, dtype=np.float64)
-                    if include_ground:
-                        from eprjphys.solvers.loop_ir import build_return_model
-
-                        path, ground = build_return_model(
+                    return_nets: list[str] = []
+                    return_notes_acc: list[str] = []
+                    max_drop = 0.0
+                    for raw_dc in _normalize_dc_specs(dc):
+                        dc_copy = dict(raw_dc)
+                        include_ground = bool(dc_copy.pop("include_loop_gnd", False))
+                        ground_net = dc_copy.pop("gnd_net", None)
+                        rail = CachedDCIRModel.from_board(
                             board,
-                            power=ir,
                             **dc_copy,
-                            gnd_net=ground_net,
+                            dx_mm=grid.dx_mm,
+                            dy_mm=grid.dx_mm,
                             max_grid_cells=grid.max_grid_cells,
+                            discretization=grid,
+                            ignore_disconnected_sinks=True,
                         )
-                        ground_ir = ground.solve_with_temperature(temp_c=t_init_grid)
-                        joule_map_w = joule_map_w + np.asarray(
-                            ground_ir.joule_power_map_w, dtype=np.float64
+                        temp_arr = np.full(rail.copper_mask.shape, t_init_val, dtype=float)
+                        ir = rail.solve_with_temperature(temp_c=temp_arr)
+                        rail_supply_w = float(ir.joule_power_map_w.sum())
+                        rail_drop_mv = 1000.0 * float(ir.max_ir_drop_v)
+                        max_drop = max(max_drop, rail_drop_mv)
+                        rail_map = np.asarray(ir.joule_power_map_w, dtype=np.float64)
+                        joule_map_w = rail_map if joule_map_w is None else joule_map_w + rail_map
+                        supply_joule_power_w += rail_supply_w
+                        rail_ground_w = 0.0
+                        rail_ret_net: str | None = None
+                        rail_ret_notes: tuple[str, ...] = ()
+                        if include_ground:
+                            path, ground = build_return_model(
+                                board,
+                                power=ir,
+                                **dc_copy,
+                                gnd_net=ground_net,
+                                max_grid_cells=grid.max_grid_cells,
+                            )
+                            ground_ir = ground.solve_with_temperature(temp_c=temp_arr)
+                            joule_map_w = joule_map_w + np.asarray(
+                                ground_ir.joule_power_map_w, dtype=np.float64
+                            )
+                            rail_ground_w = float(ground_ir.joule_power_w)
+                            ground_joule_power_w += rail_ground_w
+                            rail_ret_net = path.net
+                            if rail_ret_net and rail_ret_net not in return_nets:
+                                return_nets.append(rail_ret_net)
+                            rail_ret_notes = tuple(path.notes)
+                            for note in rail_ret_notes:
+                                if note not in return_notes_acc:
+                                    return_notes_acc.append(note)
+                        joule_rails_summary.append(
+                            {
+                                "net": str(dc_copy["net"]),
+                                "current_a": float(dc_copy["total_current_a"]),
+                                "supply_joule_power_w": rail_supply_w,
+                                "ground_joule_power_w": rail_ground_w,
+                                "joule_power_w": rail_supply_w + rail_ground_w,
+                                "drop_mv": rail_drop_mv,
+                                "include_loop_gnd": include_ground,
+                                "return_net": rail_ret_net,
+                                "ground_return_estimated": bool(rail_ret_notes),
+                                "return_notes": list(rail_ret_notes),
+                            }
                         )
-                        ground_joule_power_w = float(ground_ir.joule_power_w)
-                        return_net = path.net
-                        return_notes = tuple(path.notes)
-                    if not np.isfinite(joule_map_w).all():
+                    if joule_map_w is not None and not np.isfinite(joule_map_w).all():
                         raise ValueError("焦耳热功率场无效，请核对边界和电流")
                     joule_ref_temp_c = t_init_val
-                    joule_power_w = float(np.sum(joule_map_w))
-                    drop_mv = 1000 * ir.max_ir_drop_v
+                    joule_power_w = supply_joule_power_w + ground_joule_power_w
+                    drop_mv = max_drop
+                    if return_nets:
+                        return_net = return_nets[0] if len(return_nets) == 1 else ", ".join(return_nets)
+                        return_notes = tuple(return_notes_acc)
 
             default_wf = (
                 tr_opts.waveform.model_dump(mode="json", exclude_none=True)
@@ -898,13 +940,19 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                                 initial_delta = predicted
                     model.set_device_powers(power)
                 if dc:
-                    from .thermal_feedback import solve_feedback
+                    from .thermal_feedback import solve_feedback_rails
 
-                    ir, result, state.iterations, state.feedback_ok = solve_feedback(
+                    fb = solve_feedback_rails(
                         board, dc, grid, model, ambient, initial_delta=initial_delta
                     )
-                    state.joule_power_w = float(ir.joule_power_map_w.sum()) + result.ground_joule_power_w
-                    state.drop_mv = 1000 * ir.max_ir_drop_v
+                    result = fb.result
+                    state.iterations = fb.iterations
+                    state.feedback_ok = fb.converged
+                    state.joule_power_w = fb.joule_power_w
+                    state.supply_joule_power_w = fb.supply_joule_power_w
+                    state.ground_joule_power_w = fb.ground_joule_power_w
+                    state.drop_mv = fb.drop_mv
+                    state.joule_rails_summary = fb.rail_losses
                 else:
                     if initial_delta is None:
                         initial_delta = initial_board_rise(model, sum(power.values()))
@@ -917,6 +965,9 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                 result = state.result
             iterations, feedback_ok = state.iterations, state.feedback_ok
             joule_power_w, drop_mv = state.joule_power_w, state.drop_mv
+            supply_joule_power_w = state.supply_joule_power_w
+            ground_joule_power_w = state.ground_joule_power_w
+            joule_rails_summary = list(state.joule_rails_summary)
             self_rth_map = model.compute_device_self_rth_c_per_w() if resistance else {}
             matrix = None
             if resistance and model.thermal_resistance_matrix is not None:
@@ -1067,12 +1118,14 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
     fields = []
     displayed = result.peak_map_c if result.peak_map_c is not None else result.temperature_c
     origin_mm = [float(xx[0] - dx / 2), float(yy[0] - dx / 2)]
+    solids_data = _extract_solid_volumes(result)
     geom_key = (
         str(signature[1])
         if isinstance(signature, tuple) and len(signature) >= 2 and signature[1]
         else ""
     )
-    resolved_scenario_key = str(scenario_key or "").strip()
+    resolved_scenario_key = str(volume_key or scenario_key or "").strip()
+    resolved_volume_key: str | None = resolved_scenario_key or None
     if not comparison and resolved_scenario_key:
         _store_spatial_volume(
             resolved_scenario_key,
@@ -1083,13 +1136,15 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
             dx_mm=float(dx),
             nx=len(xx),
             ny=len(yy),
-            temperature_c=np.asarray(displayed, dtype=np.float64).copy(),
+            temperature_c=np.asarray(displayed, dtype=np.float32).copy(),
             board_mask=(
                 np.asarray(board_area_frac > 0.0, dtype=bool).copy()
                 if np.any(board_area_frac > 0.0)
                 else None
             ),
             ambient_temp_c=float(ambient),
+            solids=solids_data,
+            snapshots=_build_cached_snapshots(tr_res),
         )
     for i in layer_indices:
         temp = displayed[i]
@@ -1136,8 +1191,9 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         ),
         device_power_w=device_power_w,
         joule_power_w=joule_power_w,
-        ground_joule_power_w=result.ground_joule_power_w,
-        supply_joule_power_w=joule_power_w - result.ground_joule_power_w,
+        ground_joule_power_w=ground_joule_power_w if dc else result.ground_joule_power_w,
+        supply_joule_power_w=supply_joule_power_w if dc else (joule_power_w - result.ground_joule_power_w),
+        joule_rails=joule_rails_summary,
         return_net=result.return_net,
         ground_return_estimated=bool(result.return_notes),
         return_notes=list(result.return_notes),
@@ -1174,6 +1230,10 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         h_conv_bottom_w_per_m2k=round(result.mean_h_conv_bottom_w_per_m2k, 2),
         bottom_rayleigh=ra_down,
     )
+    if resolved_volume_key is not None:
+        out_payload["volume_key"] = resolved_volume_key
+    if solids_data and not comparison:
+        out_payload["solid_voxels"] = _serialize_solid_voxels(solids_data)
     if tr_res is not None:
         _attach_trial_transient_payload(
             out_payload,
@@ -1181,11 +1241,13 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
             tr_opts=tr_opts,
             board_area_frac=board_area_frac,
             layer_names=layer_names,
+            layer_z_mm=layer_z_mm,
             layer_indices=layer_indices,
             ambient=ambient,
             min_temp_c=min_temp_c,
             all_converged=all_converged,
             all_balanced=all_balanced,
             max_bal_err=max_bal_err,
+            comparison=comparison,
         )
     return out_payload

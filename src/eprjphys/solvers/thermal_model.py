@@ -10,7 +10,7 @@ import numpy as np
 import shapely
 from scipy.sparse import coo_matrix, csr_matrix
 
-from eprjphys.core.ir import Via
+from eprjphys.core.ir import ThermalEdgeClamp, Via
 from eprjphys.core.units import CU_ALPHA_20C
 from eprjphys.solvers.collision_3d import BoardSurface3D
 from eprjphys.solvers.dc_ir_25d import ViaSpec, _CachedSpdFactorSolver
@@ -329,6 +329,105 @@ class CachedThermalModel:
         self._csr_indptr = template.indptr
         self._csr_indices = template.indices
         self._base_csr_data = template.data
+        self._edge_clamp_cache_key: tuple[tuple[ThermalEdgeClamp, ...], float] | None = None
+        self._edge_clamp_cache_value: (
+            tuple[
+                list[np.ndarray],
+                np.ndarray,
+                np.ndarray | slice,
+                np.ndarray,
+                tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None,
+            ]
+            | None
+        ) = None
+
+    def _get_edge_clamp_structures(
+        self,
+    ) -> tuple[
+        list[np.ndarray],
+        np.ndarray,
+        np.ndarray | slice,
+        np.ndarray,
+        tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None,
+    ]:
+        """Lazily validate and cache static edge-clamp masks and reduced free-DOF CSR template."""
+        mats = self.materials
+        clamps_key = tuple(mats.edge_clamps) if mats.edge_clamps else ()
+        cache_key = (clamps_key, float(self.ambient_temp_c))
+        if (
+            self._edge_clamp_cache_value is not None
+            and self._edge_clamp_cache_key == cache_key
+        ):
+            return self._edge_clamp_cache_value
+
+        clamp_ids: list[np.ndarray] = []
+        fixed = np.zeros(self.n_total, bool)
+        target = np.zeros(self.n_total)
+        if clamps_key:
+            xx, yy = np.meshgrid(self.x_coords_mm, self.y_coords_mm)
+            layer_name_to_idx = {name: i for i, name in enumerate(self.layer_names)}
+            n_cells = self.ny * self.nx
+            for clamp in clamps_key:
+                x, y = clamp.start_mm
+                u, v = np.subtract(clamp.end_mm, clamp.start_mm)
+                if not (u or v) or clamp.strip_width_mm <= 0:
+                    raise ValueError("Invalid clamp dimensions")
+                if clamp.layers is not None:
+                    if not clamp.layers:
+                        raise ValueError("ThermalEdgeClamp.layers cannot be empty")
+                    unknown = [ln for ln in clamp.layers if ln not in layer_name_to_idx]
+                    if unknown:
+                        raise ValueError(f"ThermalEdgeClamp references unknown layers: {unknown!r}")
+                    target_layers = tuple(layer_name_to_idx[ln] for ln in clamp.layers)
+                else:
+                    target_layers = tuple(range(self.n_layers))
+                t = np.clip(((xx - x) * u + (yy - y) * v) / (u * u + v * v), 0, 1)
+                mask = np.hypot(xx - x - t * u, yy - y - t * v) <= clamp.strip_width_mm + 1e-10
+                if self.board_area_fraction is not None:
+                    mask &= self.board_area_fraction > 0
+                mask_flat = mask.ravel()
+                cell_ids = np.flatnonzero(mask_flat)
+                prim_parts = [li * n_cells + cell_ids for li in target_layers]
+                if len(self.sec_all_nodes):
+                    sec_mask = (
+                        np.isin(self.sec_all_layers, target_layers)
+                        & mask_flat[self.sec_all_cells]
+                    )
+                    sec_ids = self.sec_all_nodes[sec_mask]
+                    if len(sec_ids):
+                        prim_parts.append(sec_ids)
+                ids = np.concatenate(prim_parts) if prim_parts else np.zeros(0, dtype=np.int64)
+                if not len(ids) or fixed[ids].any():
+                    raise ValueError("Empty or overlapping clamp strips")
+                fixed[ids] = True
+                target[ids] = clamp.temperature_c - self.ambient_temp_c
+                clamp_ids.append(ids)
+
+        free: np.ndarray | slice = ~fixed if clamp_ids else slice(None)
+        reduced_csr_template: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None
+        if clamp_ids and len(self._csr_diag_slots) == self.n_total:
+            base_template = csr_matrix(
+                (self._base_csr_data, self._csr_indices, self._csr_indptr),
+                shape=(self.n_total, self.n_total),
+                copy=False,
+            )
+            reduced_template = base_template[free][:, free].tocsr()
+            n_free = reduced_template.shape[0]
+            red_row_counts = np.diff(reduced_template.indptr)
+            red_rows = np.repeat(np.arange(n_free, dtype=np.int32), red_row_counts)
+            red_diag_slots = np.flatnonzero(red_rows == reduced_template.indices)
+            if len(red_diag_slots) == n_free:
+                reduced_csr_template = (
+                    reduced_template.indptr,
+                    reduced_template.indices,
+                    reduced_template.data,
+                    red_diag_slots,
+                )
+
+        cached = (clamp_ids, fixed, free, target, reduced_csr_template)
+        self._edge_clamp_cache_key = cache_key
+        self._edge_clamp_cache_value = cached
+        return cached
 
     @_model_transaction
     def set_device_powers(self, watts: Mapping[str, float]) -> None:

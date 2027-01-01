@@ -159,6 +159,9 @@ def pytest_collection_modifyitems(
                     required = analysis.required_tiers_for(_item_qualname(item))
                     if not required:
                         item.add_marker(pytest.mark.unit)
+                    else:
+                        for tier in sorted(required):
+                            item.add_marker(getattr(pytest.mark, tier))
                 else:
                     item.add_marker(pytest.mark.unit)
 
@@ -590,6 +593,60 @@ def enable_auto_watermark(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> It
         yield ep_home
     finally:
         reset_default_tracker()
+
+
+@pytest.fixture(autouse=True)
+def _activate_watermark_marker(request: pytest.FixtureRequest) -> None:
+    """Automatically activate ``enable_auto_watermark`` for tests marked ``@pytest.mark.watermark``."""
+    if request.node.get_closest_marker("watermark") is not None:
+        request.getfixturevalue("enable_auto_watermark")
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_setup(item: pytest.Item) -> Iterator[None]:
+    """Re-assert watermark opt-in after all module/function fixtures finish setup.
+
+    Module-level ``autouse`` fixtures (e.g. ``local`` or ``isolated_home``) run
+    after ``conftest.py`` fixtures and often override ``EPRJPHYS_HOME`` and call
+    ``reset_default_tracker()``. Re-enabling watermarking here ensures
+    ``@pytest.mark.watermark`` always takes effect in the test's active isolated
+    home directory.
+    """
+    yield
+    if item.get_closest_marker("watermark") is not None:
+        from eprjphys.core.telemetry import get_telemetry_tracker, reset_default_tracker
+
+        reset_default_tracker()
+        get_telemetry_tracker().set_watermark(enabled=True)
+
+
+def assert_seal_valid(
+    payload: Any,
+    *,
+    expected_surface: str | None = None,
+    key: str | bytes | None = None,
+    field_name: str = "integrity_seal",
+) -> Any:
+    """Verify a structured export payload carries a valid EPWM integrity seal.
+
+    Raises a descriptive ``AssertionError`` when ``verify_structured_dict`` returns
+    ``None`` (for example, when a test forgot ``@pytest.mark.watermark`` or
+    ``enable_auto_watermark``).
+    """
+    from eprjphys.core.watermark import verify_structured_dict
+
+    wm = verify_structured_dict(payload, key=key, field_name=field_name)
+    if wm is None:
+        raise AssertionError(
+            "verify_structured_dict(payload) returned None (missing or invalid integrity_seal). "
+            "Opt in with @pytest.mark.watermark or the enable_auto_watermark fixture."
+        )
+    assert wm.mac_valid, f"integrity_seal MAC validation failed (surface={wm.surface!r})"
+    if expected_surface is not None:
+        assert wm.surface == expected_surface, (
+            f"Expected watermark surface {expected_surface!r}, got {wm.surface!r}"
+        )
+    return wm
 
 
 @pytest.fixture(scope="module")

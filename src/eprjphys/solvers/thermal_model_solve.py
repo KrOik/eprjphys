@@ -346,48 +346,7 @@ def solve_with_joule_model(
     if rad_max_iter < 1:
         raise ValueError("rad_max_iter must be positive.")
     n_rad_loops = rad_max_iter if mats.include_radiation else 1
-    clamp_ids = []
-    fixed = np.zeros(self.n_total, bool)
-    target = np.zeros(self.n_total)
-    if mats.edge_clamps:
-        xx, yy = np.meshgrid(self.x_coords_mm, self.y_coords_mm)
-        layer_name_to_idx = {name: i for i, name in enumerate(self.layer_names)}
-        n_cells = self.ny * self.nx
-        for clamp in mats.edge_clamps:
-            x, y = clamp.start_mm
-            u, v = np.subtract(clamp.end_mm, clamp.start_mm)
-            if not (u or v) or clamp.strip_width_mm <= 0:
-                raise ValueError("Invalid clamp dimensions")
-            if clamp.layers is not None:
-                if not clamp.layers:
-                    raise ValueError("ThermalEdgeClamp.layers cannot be empty")
-                unknown = [ln for ln in clamp.layers if ln not in layer_name_to_idx]
-                if unknown:
-                    raise ValueError(f"ThermalEdgeClamp references unknown layers: {unknown!r}")
-                target_layers = tuple(layer_name_to_idx[ln] for ln in clamp.layers)
-            else:
-                target_layers = tuple(range(self.n_layers))
-            t = np.clip(((xx - x) * u + (yy - y) * v) / (u * u + v * v), 0, 1)
-            mask = np.hypot(xx - x - t * u, yy - y - t * v) <= clamp.strip_width_mm + 1e-10
-            if self.board_area_fraction is not None:
-                mask &= self.board_area_fraction > 0
-            mask_flat = mask.ravel()
-            cell_ids = np.flatnonzero(mask_flat)
-            prim_parts = [li * n_cells + cell_ids for li in target_layers]
-            if len(self.sec_all_nodes):
-                sec_mask = (
-                    np.isin(self.sec_all_layers, target_layers)
-                    & mask_flat[self.sec_all_cells]
-                )
-                sec_ids = self.sec_all_nodes[sec_mask]
-                if len(sec_ids):
-                    prim_parts.append(sec_ids)
-            ids = np.concatenate(prim_parts) if prim_parts else np.zeros(0, dtype=np.int64)
-            if not len(ids) or fixed[ids].any():
-                raise ValueError("Empty or overlapping clamp strips")
-            fixed[ids] = True
-            target[ids] = clamp.temperature_c - self.ambient_temp_c
-            clamp_ids.append(ids)
+    clamp_ids, fixed, free, target, reduced_csr_template = self._get_edge_clamp_structures()
     temp_dep_conv = bool(mats.use_temp_dependent_convection) or (
         mats.small_board_convection
         and mats.airflow_m_per_s == 0.0
@@ -970,13 +929,26 @@ def solve_with_joule_model(
         tangent_rhs = rhs_eff + jac * delta_t_flat - q_b
 
         if len(self._csr_diag_slots) == self.n_total:
+            full_diag = diag + self._off_diag_contrib
             csr_data = self._base_csr_data.copy()
-            csr_data[self._csr_diag_slots] = diag + self._off_diag_contrib
+            csr_data[self._csr_diag_slots] = full_diag
             mat_csr = csr_matrix(
                 (csr_data, self._csr_indices, self._csr_indptr),
                 shape=(self.n_total, self.n_total),
                 copy=False,
             )
+            if clamp_ids and reduced_csr_template is not None:
+                red_indptr, red_indices, red_base_data, red_diag_slots = reduced_csr_template
+                red_data = red_base_data.copy()
+                red_data[red_diag_slots] = full_diag[free]
+                n_free = len(red_diag_slots)
+                matrix = csr_matrix(
+                    (red_data, red_indices, red_indptr),
+                    shape=(n_free, n_free),
+                    copy=False,
+                )
+            else:
+                matrix = mat_csr[free][:, free] if clamp_ids else mat_csr
         else:
             mat_csr = coo_matrix(
                 (np.concatenate([diag, self.off_vals]),
@@ -984,10 +956,9 @@ def solve_with_joule_model(
                   np.concatenate([self.diag_idx, self.off_cols]))),
                 shape=(self.n_total, self.n_total),
             ).tocsr()
+            matrix = mat_csr[free][:, free] if clamp_ids else mat_csr
 
         x0_vec = delta_t_flat
-        free = ~fixed if clamp_ids else slice(None)
-        matrix = mat_csr[free][:, free] if clamp_ids else mat_csr
         reduced_rhs = (tangent_rhs - mat_csr @ target)[free] if clamp_ids else tangent_rhs
         x0_arg = (
             None

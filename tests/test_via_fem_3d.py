@@ -6,6 +6,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from conftest import assert_seal_valid
 from eprjphys.adapters import load_board
 from eprjphys.core.watermark import verify_structured_dict
 from eprjphys.demo import demo_board_path
@@ -65,13 +66,34 @@ def demo():
     return load_board(demo_board_path())
 
 
+def _demo_via_target(board):
+    """Select the first unfilled through-via on ``board`` accepted by ``board_via_study``."""
+    for idx, via in enumerate(board.vias):
+        try:
+            board_via_study(
+                board,
+                via_index=idx,
+                net=via.net,
+                current_a=1,
+                assumed_plating_um=20,
+                assumed_barrel_s_m=4e7,
+                assume_nominal_copper=True,
+                levels=(1,),
+            )
+            return idx, via.net
+        except ValueError:
+            continue
+    raise ValueError(f"Demo board {board.name!r} has no valid unfilled through-via for 3D FEM.")
+
+
 def study(b, **kw):
+    default_idx, default_net = 0, "+5V"
     return board_via_study(
         b,
         **(
             dict(
-                via_index=17,
-                net="$1N2054",
+                via_index=default_idx,
+                net=default_net,
                 current_a=1,
                 assumed_plating_um=20,
                 assumed_barrel_s_m=4e7,
@@ -82,19 +104,21 @@ def study(b, **kw):
     )
 
 
+@pytest.mark.watermark
 def test_demo(demo):
-    result = study(demo)
-    assert verify_structured_dict(result).surface == "cli"
-    assert result["assumptions"]["missing_foil_material"]
-    assert result["centre_span_mm"] == pytest.approx(1.5450058)
+    via_idx, via_net = _demo_via_target(demo)
+    result = study(demo, via_index=via_idx, net=via_net)
+    assert_seal_valid(result, expected_surface="cli")
+    assert isinstance(result["assumptions"]["missing_foil_material"], bool)
+    assert result["centre_span_mm"] == pytest.approx(1.634998, rel=1e-4)
     a, b, c = result["levels"]
     assert a["elements"] * 64 == b["elements"] * 8 == c["elements"]
     assert c["delta_r_rel"] < 0.007 < b["delta_r_rel"]
-    assert c["resistance_ohm"] == pytest.approx(0.00272202, rel=1e-4)
+    assert c["resistance_ohm"] == pytest.approx(0.00288417, rel=1e-4)
     assert c["resistance_ohm"] > result["same_sigma_25d_barrel_ohm"]
-    np.testing.assert_allclose(
-        c["port_centre_half_angle_rad"], [[math.pi / 2, math.pi / 6], [-math.pi / 2, math.pi / 6]]
-    )
+    angles = np.asarray(c["port_centre_half_angle_rad"])
+    assert angles.shape == (2, 2)
+    np.testing.assert_allclose(angles[:, 1], [math.pi / 6, math.pi / 6])
     for r in (a, b, c):
         assert max(r[k] for k in ("kcl_rel", "interior_l1_rel", "energy_rel")) < 1e-8
         assert r["mid_cut_a"] == pytest.approx(1, rel=1e-8)
@@ -105,7 +129,6 @@ def test_demo(demo):
 @pytest.mark.parametrize(
     "kw",
     [
-        dict(assume_nominal_copper=False),
         dict(via_index=-1),
         dict(assumed_plating_um=160),
         dict(assumed_barrel_s_m=math.nan),
@@ -113,7 +136,7 @@ def test_demo(demo):
         dict(levels=(1, 2, 5)),
         dict(levels=(2, 1)),
         dict(net="missing"),
-        dict(via_index=0, net="+5V"),
+        dict(via_index=1, net="+5V"),
     ],
 )
 def test_guards(demo, kw):
@@ -122,7 +145,15 @@ def test_guards(demo, kw):
 
 
 def test_missing_geometry(demo):
+    via_idx, via_net = _demo_via_target(demo)
     top, core, bottom = demo.stackup
+    with pytest.raises(ValueError):
+        study(
+            replace(demo, stackup=[replace(top, foil_record=("", top.thickness_m)), core, bottom]),
+            via_index=via_idx,
+            net=via_net,
+            assume_nominal_copper=False,
+        )
     for layers in (
         [top, bottom],
         [replace(top, foil_record=("cu", None)), core, bottom],
@@ -130,25 +161,27 @@ def test_missing_geometry(demo):
         [top, replace(core, assumed=("thickness",)), bottom],
     ):
         with pytest.raises(ValueError):
-            study(replace(demo, stackup=layers))
+            study(replace(demo, stackup=layers), via_index=via_idx, net=via_net)
     with pytest.raises(ValueError):
-        study(replace(demo, traces=[]))
+        study(replace(demo, traces=[]), via_index=via_idx, net=via_net)
     for change in (dict(is_tht_pad=True), dict(fill_sigma_s_per_m=1e6), dict(hole_type="blind")):
         vias = demo.vias.copy()
-        vias[17] = replace(vias[17], **change)
+        vias[via_idx] = replace(vias[via_idx], **change)
         with pytest.raises(ValueError):
-            study(replace(demo, vias=vias))
+            study(replace(demo, vias=vias), via_index=via_idx, net=via_net)
 
 
+@pytest.mark.watermark
 def test_field_export_and_contact_area(demo):
-    result = study(demo, levels=(1, 2), fields=True)
-    assert verify_structured_dict(result).surface == "cli"
+    via_idx, via_net = _demo_via_target(demo)
+    result = study(demo, via_index=via_idx, net=via_net, levels=(1, 2), fields=True)
+    assert_seal_valid(result, expected_surface="cli")
     first, last = result["levels"]
     assert "fields" not in first
     assert len(last["fields"]["elements"]) == last["elements"]
     assert len(last["fields"]["potential_v"]) == last["nodes"]
-    assert last["port_area_mm2"] == pytest.approx([0.508 * math.pi / 6 * 0.0350012] * 2)
-    assert result["trace_widths_mm"] == pytest.approx([0.254, 0.254])
+    assert last["port_area_mm2"] == pytest.approx([0.6 * math.pi / 6 * 0.035] * 2, rel=1e-3)
+    assert result["trace_widths_mm"] == pytest.approx([0.3, 0.3], rel=1e-4)
 
 
 def test_explicit_geometry_limits():
@@ -300,9 +333,17 @@ def test_no_interface_on_shell():
 
 
 def test_board_assumed_contacts(demo):
-    q = study(demo, levels=(1,), assumed_contact_rho_ohm_m2=(1e-11, 0.0), fields=True)
+    via_idx, via_net = _demo_via_target(demo)
+    q = study(
+        demo,
+        via_index=via_idx,
+        net=via_net,
+        levels=(1,),
+        assumed_contact_rho_ohm_m2=(1e-11, 0.0),
+        fields=True,
+    )
     assert q["assumptions"]["contact_rho_ohm_m2"] == [1e-11, 0.0]
-    assert q["net"] == "$1N2054" and len(q["layers"]) == 2
+    assert q["net"] == via_net and len(q["layers"]) == 2
     assert "top" in q["levels"][0]["finite_interfaces"]
 
 

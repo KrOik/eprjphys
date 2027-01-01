@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -519,13 +520,40 @@ def solve_transient_model(
     snapshot_times: list[float] = []
     last_res: Thermal25DResult | None = None
     last_dt: float | None = None
+    last_bucket: int | None = None
     precond_builds = 0
+    max_precond_buckets = 2 if self.n_total >= 100_000 else 4
+    log_dt_ratio = math.log(1.25)
+    precond_cache: OrderedDict[int, tuple[Any, ...]] = OrderedDict()
     try:
         for k in range(1, n_pts):
             check_solver_cancelled()
             t_next = float(times_s[k])
             dt_step = float(times_s[k] - times_s[k - 1])
-            if last_dt is not None and not math.isclose(dt_step, last_dt, rel_tol=0.25):
+            if (
+                last_dt is not None
+                and last_bucket is not None
+                and math.isclose(dt_step, last_dt, rel_tol=1.0e-9)
+            ):
+                dt_bucket = last_bucket
+            else:
+                dt_bucket = round(math.log(max(dt_step, 1.0e-300)) / log_dt_ratio)
+            last_dt = dt_step
+            last_bucket = dt_bucket
+            cached_state = precond_cache.get(dt_bucket)
+            if cached_state is not None:
+                precond_cache.move_to_end(dt_bucket)
+                (
+                    self._lu_factor,
+                    self._lu_precond,
+                    self._lu_shape,
+                    self._amg_precond,
+                    self._amg_shape,
+                    self._amg_hierarchy,
+                    self._schur_hierarchy,
+                    self._schur_shape,
+                ) = cached_state
+            else:
                 self._lu_factor = None
                 self._lu_precond = None
                 self._lu_shape = None
@@ -534,7 +562,6 @@ def solve_transient_model(
                 self._amg_hierarchy = None
                 self._schur_hierarchy = None
                 self._schur_shape = None
-            last_dt = dt_step
             prev_precond = (self._lu_factor, self._amg_hierarchy, self._schur_hierarchy)
             c_over_dt = cap_vec / dt_step
             step_temp_c = (
@@ -560,8 +587,25 @@ def solve_transient_model(
                 _initial_delta_t_full=delta_t,
             )
             cur_precond = (self._lu_factor, self._amg_hierarchy, self._schur_hierarchy)
-            if cur_precond != prev_precond and any(p is not None for p in cur_precond):
+            has_precond = any(p is not None for p in cur_precond)
+            if cur_precond != prev_precond and has_precond:
                 precond_builds += 1
+            if has_precond:
+                precond_cache[dt_bucket] = (
+                    self._lu_factor,
+                    self._lu_precond,
+                    self._lu_shape,
+                    self._amg_precond,
+                    self._amg_shape,
+                    self._amg_hierarchy,
+                    self._schur_hierarchy,
+                    self._schur_shape,
+                )
+                precond_cache.move_to_end(dt_bucket)
+                while len(precond_cache) > max_precond_buckets:
+                    precond_cache.popitem(last=False)
+            elif dt_bucket in precond_cache:
+                del precond_cache[dt_bucket]
             delta_t = self._last_delta_t_flat.copy()
             peak_traj[k] = step_res.peak_temp_c
             mean_traj[k] = step_res.mean_temp_c
@@ -581,6 +625,7 @@ def solve_transient_model(
                 snapshot_times.append(t_next)
             last_res = step_res
     finally:
+        precond_cache.clear()
         self._lu_factor, self._lu_precond, self._lu_shape = saved_lu
         self._amg_precond, self._amg_shape, self._amg_hierarchy = saved_amg
         self._schur_hierarchy, self._schur_shape = saved_schur

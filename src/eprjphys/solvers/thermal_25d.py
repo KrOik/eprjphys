@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from scipy.sparse import diags
 from scipy.sparse.linalg import cg as _scipy_cg
 from scipy.sparse.linalg import splu as _scipy_splu
 
@@ -242,6 +243,7 @@ __all__ = [
     "compute_solder_resistance_c_per_w",
     "default_thermal_material_props",
     "detect_epad_pad",
+    "diags",
     "estimate_epad_via_wick_interconnect",
     "estimate_junction_capacitance_j_per_k",
     "evaluate_power_waveform",

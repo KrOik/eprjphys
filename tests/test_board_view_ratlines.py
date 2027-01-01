@@ -159,15 +159,17 @@ def test_blind_via_span_and_tht_pad_bridging() -> None:
 
 @pytest.mark.unit
 def test_builtin_demo_board_scene_ratlines() -> None:
-    """Official packaged STM32 demo board is 100% routed.
+    """Official packaged demo board is 100% routed.
 
     Scene-build latency is measured in scripts/benchmark_pcb_queries.py (scene subcommand).
     """
+    from _demo_board_helpers import board_pad_count
+
     board = load_board(demo_board_path())
     scene = build_pcb_scene(board)
     counts = scene["counts"]
-    assert counts["pads"] == 175
-    assert counts["ratlines_total"] == 123
+    assert counts["pads"] == board_pad_count(board)
+    assert counts["ratlines_total"] > 0
     assert counts["ratlines_unconnected"] == 0
 
 

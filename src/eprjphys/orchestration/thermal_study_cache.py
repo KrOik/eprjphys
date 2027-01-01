@@ -17,6 +17,7 @@ from eprjphys.orchestration.thermal_spatial import (
     _THERMAL_CACHE_LOCK,
     _THERMAL_CATALOG_CACHE,
     _THERMAL_SPATIAL_CACHE,
+    _THERMAL_SPATIAL_LATEST_BY_GEOM,
     _THERMAL_TRIAL_CACHE,
 )
 from eprjphys.orchestration.thermal_trial_runner import (
@@ -28,10 +29,25 @@ from eprjphys.orchestration.thermal_trial_runner import (
 )
 
 
+def _clone_solid_voxels(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    return [
+        {
+            **{k: v for k, v in s.items() if k not in ("centers_mm", "cell_sizes_mm", "temperatures_c")},
+            "centers_mm": list(s.get("centers_mm") or ()),
+            "cell_sizes_mm": list(s.get("cell_sizes_mm") or ()),
+            "temperatures_c": list(s.get("temperatures_c") or ()),
+        }
+        for s in raw
+        if isinstance(s, Mapping)
+    ]
+
+
 def _clone_trial_response(payload: Mapping[str, Any]) -> dict[str, Any]:
     """Clone a cached thermal trial dict without recursive deepcopy overhead on large 2D float lists."""
     out = {
-        k: (v if k in ("fields", "transient") else copy.deepcopy(v))
+        k: (v if k in ("fields", "transient", "solid_voxels") else copy.deepcopy(v))
         for k, v in payload.items()
     }
     if isinstance(payload.get("fields"), list):
@@ -43,6 +59,8 @@ def _clone_trial_response(payload: Mapping[str, Any]) -> dict[str, Any]:
             }
             for f in payload["fields"]
         ]
+    if isinstance(payload.get("solid_voxels"), list):
+        out["solid_voxels"] = _clone_solid_voxels(payload["solid_voxels"])
     if isinstance(payload.get("transient"), Mapping):
         tr_src = payload["transient"]
         tr_copy = {
@@ -52,11 +70,20 @@ def _clone_trial_response(payload: Mapping[str, Any]) -> dict[str, Any]:
         if isinstance(tr_src.get("snapshots"), list):
             tr_copy["snapshots"] = [
                 {
-                    **{sk: sv for sk, sv in snap.items() if sk != "fields"},
+                    **{sk: sv for sk, sv in snap.items() if sk not in ("fields", "solid_voxels")},
                     "fields": [
-                        {"layer": sf["layer"], "temp_c": list(sf["temp_c"])}
+                        {
+                            "layer": sf["layer"],
+                            **({"z_mm": float(sf["z_mm"])} if "z_mm" in sf and sf["z_mm"] is not None else {}),
+                            "temp_c": list(sf["temp_c"]),
+                        }
                         for sf in (snap.get("fields") or ())
                     ],
+                    **(
+                        {"solid_voxels": _clone_solid_voxels(snap["solid_voxels"])}
+                        if isinstance(snap.get("solid_voxels"), list)
+                        else {}
+                    ),
                 }
                 for snap in tr_src["snapshots"]
             ]
@@ -143,6 +170,7 @@ def clear_thermal_study_cache() -> None:
         _THERMAL_CATALOG_CACHE.clear()
         _THERMAL_TRIAL_CACHE.clear()
         _THERMAL_SPATIAL_CACHE.clear()
+        _THERMAL_SPATIAL_LATEST_BY_GEOM.clear()
         _OPERATORS.clear()
 
 
@@ -191,6 +219,20 @@ def cached_thermal_catalog(
     return computed
 
 
+def _canonical_dc_key(dc: Any) -> Any:
+    """Return an order-independent canonical representation of single- or multi-rail DC inputs."""
+    if dc is None:
+        return None
+    if isinstance(dc, Mapping):
+        return [dict(dc)]
+    if isinstance(dc, (list, tuple)):
+        return sorted(
+            (dict(r) if isinstance(r, Mapping) else r for r in dc),
+            key=lambda r: str(r.get("net") or "") if isinstance(r, Mapping) else str(r),
+        )
+    return dc
+
+
 def compute_thermal_scenario_key(
     board,
     data: Mapping[str, Any] | None = None,
@@ -221,6 +263,12 @@ def compute_thermal_scenario_key(
         trial_params["devices"] = sorted(
             trial_params["devices"], key=lambda d: str(d.get("refdes") or "")
         )
+    if isinstance(trial_params.get("joule_rails"), list) and all(
+        isinstance(r, Mapping) for r in trial_params["joule_rails"]
+    ):
+        trial_params["joule_rails"] = sorted(
+            trial_params["joule_rails"], key=lambda r: str(r.get("net") or "")
+        )
     return _json_digest(
         {
             "v": vault_key_fingerprint(),
@@ -230,7 +278,7 @@ def compute_thermal_scenario_key(
             "i": _intent_digest(intent),
             "b": _active_grid_budget(),
             "t": trial_params,
-            "dc": dc,
+            "dc": _canonical_dc_key(dc),
         }
     )
 

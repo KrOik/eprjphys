@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 import numpy as np
@@ -60,9 +61,16 @@ def assemble_thermal_result(
     h_eff_top_last, h_tot_bot_last = films
     # Keep the public multi-port thermal resistance a frozen SECANT response,
     # not the incremental conductance of the Newton tangent.
-    mat_csr_solved = (mat_csr + diags(sec_final - jac, format="csr")
-                      if np.any(sec_final != jac) else mat_csr)
-    matrix_solved = mat_csr_solved[free][:,free] if clamp_ids else mat_csr_solved
+    matrix_solved: csr_matrix | None = None
+    if _cap_over_dt is None:
+        facade = sys.modules.get("eprjphys.solvers.thermal_25d")
+        diags_fn = getattr(facade, "diags", diags) if facade is not None else diags
+        mat_csr_solved = (
+            mat_csr + diags_fn(sec_final - jac, format="csr")
+            if np.any(sec_final != jac)
+            else mat_csr
+        )
+        matrix_solved = mat_csr_solved[free][:, free] if clamp_ids else mat_csr_solved
     temp_c = amb + delta_t_flat[:self.n_grid].reshape(temp_c.shape)
     junc_temp_c = np.array(
         [amb + delta_t_flat[junc.node_idx] for junc in self.junction_specs],
@@ -231,6 +239,9 @@ def assemble_thermal_result(
                     heat_to_board_w=q_to_board,
                     heat_to_ambient_w=q_to_amb,
                     warnings=vdev.warnings,
+                    centers_mm=vdev.voxel_centers_mm,
+                    cell_sizes_mm=vdev.voxel_sizes_mm,
+                    temperatures_c=np.asarray(v_temps, dtype=np.float32),
                 )
             )
             device_results.append(
@@ -401,9 +412,11 @@ def assemble_thermal_result(
     else:
         mean_h_top = float(np.mean(h_conv_top_last))
         mean_h_bot = float(np.mean(h_conv_bot_last))
-    q_rad_offset_final = sec_final * delta_t_flat - q_b_final
-    clamp_residual = rhs_eff + q_rad_offset_final - mat_csr_solved @ delta_t_flat
-    removed = [float(clamp_residual[ids].sum()) for ids in clamp_ids]
+    if clamp_ids:
+        clamp_residual = rhs_eff + jac * delta_t_flat - q_b_final - mat_csr @ delta_t_flat
+        removed = [float(clamp_residual[ids].sum()) for ids in clamp_ids]
+    else:
+        removed = []
     return Thermal25DResult(
         ambient_heat_w=ambient_heat_w,
         peak_map_c=peak_map if peak_map is not temp_c else None,
