@@ -90,6 +90,7 @@ class _Request:
 class PanelMailbox:
     def __init__(self):
         self._lock = threading.Lock()
+        self._state_cond = threading.Condition(self._lock)
         self._panels = {}
         self._pending = {}
         self._uncertain_writes: dict[tuple[str, str], str] = {}
@@ -126,6 +127,7 @@ class PanelMailbox:
                 if req is not None:
                     req.event.set()
                     woken += 1
+            self._state_cond.notify_all()
         return woken
 
     def close(self) -> int:
@@ -138,6 +140,7 @@ class PanelMailbox:
                 req.event.set()
                 woken += 1
             self._pending.clear()
+            self._state_cond.notify_all()
         return woken
 
     def poll(self, peer, data):
@@ -162,6 +165,7 @@ class PanelMailbox:
                     else {}
                 ),
             }
+            self._state_cond.notify_all()
             request = self._pending.get(key)
             if not request or request.result is not None:
                 return None
@@ -246,6 +250,7 @@ class PanelMailbox:
                 }
             )
             self._pending[key] = request
+            self._state_cond.notify_all()
         try:
             request.event.wait(timeout)
         finally:
