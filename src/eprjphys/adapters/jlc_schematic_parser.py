@@ -1170,6 +1170,7 @@ def _solve_page_connectivity(
                     is_net_port=False,
                     device_title=info.get("title") or symbol_name,
                     value=value,
+                    part_unit=part_id,
                 )
             )
 

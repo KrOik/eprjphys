@@ -565,7 +565,7 @@ def test_dir08_step_rings_mirror_void_and_3pad_energy(monkeypatch):
 def challenger_bridge():
     with local_client_scope(enabled=True):
         server = BridgeServer("127.0.0.1", 0, quiet=True)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         host, port = server.server_address
         base_url = f"http://{host}:{port}"
@@ -579,6 +579,7 @@ def challenger_bridge():
             thread.join(timeout=5.0)
 
 
+@pytest.mark.integration
 def test_bridge_via_3d_json_string_keys_port_excitations(challenger_bridge):
     """Regression: JSON object keys for port_currents_a / port_voltages_v are strings.
 
@@ -618,6 +619,7 @@ def test_bridge_via_3d_json_string_keys_port_excitations(challenger_bridge):
     assert resp_vol["ok"] is True
 
 
+@pytest.mark.integration
 def test_bridge_step_contact_solid_pins_validation_no_500(challenger_bridge):
     """Regression: malformed or dict solid_pins must not cause HTTP 500 IndexError/KeyError.
 

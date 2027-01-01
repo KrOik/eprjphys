@@ -169,6 +169,7 @@
         : '引擎未连接时可直接离线预览内置示例板；连接引擎后可一键同步当前 PCB 或打开本地文件。';
 
     const syncIdAttr = surface === 'canvas' ? ' id="btnPhyGuideSync"' : '';
+    const fileIdAttr = surface === 'canvas' ? ' id="btnPhyGuideOpenLocal"' : '';
     const demoIdAttr = surface === 'canvas' ? ' id="btnPhyGuideDemo"' : ' id="btnOpenBuiltinDemo"';
     const disabledAttr = (!connected || busy) ? ' disabled' : '';
     const disabledTitle = !connected ? ' title="请先连接计算引擎"' : '';
@@ -183,7 +184,7 @@
     const showFileBtn = isStandard || Boolean($('btnLocalFile'));
 
     const dropHintHtml = !hasBoard
-      ? '<button type="button" class="eds-board-drop-hint" data-empty-action="file" title="从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 工程文件"' + disabledAttr + disabledTitle + '>' +
+      ? '<button type="button" class="eds-board-drop-hint" data-empty-action="file" title="从电脑选择 .kicad_pcb / .kicad_pro / .kicad_sch / .zip 或 .epro2 / .epcb2 / .epru / .eprj3 工程文件"' + disabledAttr + disabledTitle + '>' +
           '<span class="eds-board-drop-icon" aria-hidden="true">' +
             '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">' +
               '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>' +
@@ -192,9 +193,12 @@
               '<path d="m9 15 3-3 3 3"/>' +
             '</svg>' +
           '</span>' +
-          '<span class="eds-board-drop-title">拖放 PCB 文件到此处导入</span>' +
+          '<span class="eds-board-drop-title">拖放 KiCad 工程包或 PCB 文件到此处导入</span>' +
           '<span class="eds-board-drop-formats">' +
             '<span class="eds-board-format-chip">.kicad_pcb</span>' +
+            '<span class="eds-board-format-chip">.kicad_pro</span>' +
+            '<span class="eds-board-format-chip">.kicad_sch</span>' +
+            '<span class="eds-board-format-chip">.zip</span>' +
             '<span class="eds-board-format-chip">.epro2</span>' +
             '<span class="eds-board-format-chip">.epcb2</span>' +
             '<span class="eds-board-format-chip">.epru</span>' +
@@ -214,7 +218,7 @@
         '<div class="phy-guide-actions">' +
           '<button type="button"' + syncIdAttr + ' class="' + syncBtnClass + '" data-empty-action="sync"' + disabledAttr + disabledTitle + '>' + syncLabel + '</button>' +
           (showFileBtn
-            ? '<button type="button" class="btn btn-xs" data-empty-action="file" title="从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 工程文件"' + disabledAttr + disabledTitle + '>打开文件…</button>'
+            ? '<button type="button"' + fileIdAttr + ' class="btn btn-xs" data-empty-action="file" title="从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 工程文件"' + disabledAttr + disabledTitle + '>打开文件…</button>'
             : '') +
           (!hasBoard
             ? '<button type="button"' + demoIdAttr + ' class="' + demoBtnClass + '" data-empty-action="demo"' + demoDisabledAttr + demoTitle + '>' + demoLabel + '</button>'
@@ -267,6 +271,7 @@
     if (demoBtn) {
       demoBtn.addEventListener('click', () => {
         if (state.txRunning || state.activeBusyTasks > 0) return;
+        if (typeof EDS !== 'undefined' && EDS?.SpotlightGuide?.dismiss) EDS.SpotlightGuide.dismiss(false);
         if (typeof handleOpenBuiltinDemo === 'function') handleOpenBuiltinDemo();
       });
     }

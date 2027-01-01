@@ -98,6 +98,7 @@ def test_evidence(board):
     assert route_probe(board, CATALOG)["lines"] == []
 
 
+@pytest.mark.integration
 def test_bridge(tmp_path, monkeypatch):
     monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
     monkeypatch.setenv("EPRJPHYS_TELEMETRY", "0")

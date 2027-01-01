@@ -242,7 +242,10 @@ describe('Analytics trend point drilldown and chart export', () => {
     expect(popover.textContent).toContain('c2d3e4f');
     expect(popover.textContent).toContain('main');
     expect(popover.textContent).toContain('14.20 mV');
-    expect(popover.textContent).toContain('12-28 14:22');
+    const expectedDt = new Date('2026-12-28T14:22:00Z');
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const expectedTs = `${pad2(expectedDt.getMonth() + 1)}-${pad2(expectedDt.getDate())} ${pad2(expectedDt.getHours())}:${pad2(expectedDt.getMinutes())}`;
+    expect(popover.textContent).toContain(expectedTs);
     expect(popover.textContent).toContain('9f3a1c00');
 
     // Click dot stops propagation to card and pins popover
