@@ -2,6 +2,7 @@
     const esc = escapeHtml;
     let chassisContacts = [];
     let edgeClamps = [];
+    let transientDefaultWaveform = null;
     const thInput = id => /** @type {HTMLInputElement} */ ($(id));
     const fmt = (n, digits=1) => {
       if (!Number.isFinite(n)) return '—';
@@ -224,18 +225,23 @@
     }
     function applyTransientPreset(preset) {
       const setVal = (id, v) => { const el = $(id); if (el) el.value = String(v); };
+      let wf = null;
       if (preset === 'step') {
         setVal('thDurationS', 10); setVal('thNSteps', 40); setVal('thInitialState', 'ambient'); setVal('thSnapshots', 8);
-        for (const d of enabled()) d.spec.waveform = { kind: 'step', t_start_s: 0.5, scale: 1.0, idle_scale: 0.0 };
+        wf = { kind: 'step', t_start_s: 0.5, scale: 1.0, idle_scale: 0.0 };
       } else if (preset === 'pulse_50ms') {
         setVal('thDurationS', 0.2); setVal('thNSteps', 40); setVal('thInitialState', 'ambient'); setVal('thSnapshots', 8);
-        for (const d of enabled()) d.spec.waveform = { kind: 'pulse', t_start_s: 0.01, pulse_width_s: 0.05, scale: 2.0, idle_scale: 0.0 };
+        wf = { kind: 'pulse', t_start_s: 0.01, pulse_width_s: 0.05, scale: 2.0, idle_scale: 0.0 };
       } else if (preset === 'duty_20') {
         setVal('thDurationS', 5); setVal('thNSteps', 50); setVal('thInitialState', 'ambient'); setVal('thSnapshots', 10);
-        for (const d of enabled()) d.spec.waveform = { kind: 'duty_cycle', t_start_s: 0.0, period_s: 1.0, duty_cycle: 0.2, scale: 1.5, idle_scale: 0.0 };
+        wf = { kind: 'duty_cycle', t_start_s: 0.0, period_s: 1.0, duty_cycle: 0.2, scale: 1.5, idle_scale: 0.0 };
       } else if (preset === 'cooldown') {
         setVal('thDurationS', 30); setVal('thNSteps', 40); setVal('thInitialState', 'steady_preheat'); setVal('thSnapshots', 8);
-        for (const d of enabled()) d.spec.waveform = { kind: 'cooldown', t_off_s: 0.0, scale: 1.0, idle_scale: 0.0 };
+        wf = { kind: 'cooldown', t_off_s: 0.0, scale: 1.0, idle_scale: 0.0 };
+      }
+      transientDefaultWaveform = wf ? { ...wf } : null;
+      if (wf) {
+        for (const d of enabled()) d.spec.waveform = { ...wf };
       }
     }
     function stopScrubPlay() {
@@ -780,6 +786,33 @@
       if (isPowerShuntResistor(ref, val, fp)) return '功率电阻';
       return '其他器件';
     }
+    function cleanInterconnect(ic) {
+      if (!ic || typeof ic !== 'object') return null;
+      const out = {};
+      if (ic.void_fraction != null && ic.void_fraction !== '' && Number.isFinite(Number(ic.void_fraction))) {
+        const v = Number(ic.void_fraction);
+        if (v >= 0 && v <= 1) out.void_fraction = v;
+      }
+      if (ic.stencil_coverage != null && ic.stencil_coverage !== '' && Number.isFinite(Number(ic.stencil_coverage))) {
+        const v = Number(ic.stencil_coverage);
+        if (v > 0 && v <= 1) out.stencil_coverage = v;
+      }
+      if (ic.leadframe_alloy === 'copper' || ic.leadframe_alloy === 'alloy42') {
+        out.leadframe_alloy = ic.leadframe_alloy;
+      }
+      for (const [k, v] of Object.entries(ic)) {
+        if (k in out || k === 'void_fraction' || k === 'stencil_coverage' || k === 'leadframe_alloy') continue;
+        if (v != null && v !== '') out[k] = v;
+      }
+      return Object.keys(out).length ? out : null;
+    }
+    const TOPOLOGY_LABELS = {
+      epad_leads: '多节点 EPAD+引脚 (epad_leads)',
+      bga: '多节点 BGA 焊球 (bga)',
+      leaded: '多节点引脚封装 (leaded)',
+      legacy_2r: 'JEDEC 2R (legacy_2r)',
+      surface: '表面模型 (surface)',
+    };
     function thermalSpec(c,saved,origin) {
       const s={refdes:c.ref,package_family:c.family || '',dissipation_w:0};
       // Discard generated package overrides from the general DC draft. They must
@@ -788,9 +821,14 @@
         (!saved?.thermal_source && (!origin.estimated || saved?.thermal_model_source));
       if (manualModel && saved) {
         for (const k of ['package_family','layer','footprint_size_mm','theta_ja_c_per_w','theta_jb_c_per_w',
-          'theta_jc_c_per_w','tj_max_c','thermal_model_source']) {
+          'theta_jc_c_per_w','theta_jc_bottom_c_per_w','psi_jt_c_per_w','psi_jb_c_per_w','tj_max_c','thermal_model_source']) {
           if (saved[k]!=null && saved[k]!=='') s[k]=saved[k];
         }
+        if (saved.interconnect_mode === 'auto' || saved.interconnect_mode === 'legacy_2r') {
+          s.interconnect_mode = saved.interconnect_mode;
+        }
+        const ic = cleanInterconnect(saved.interconnect);
+        if (ic) s.interconnect = ic;
         if (!s.thermal_model_source && saved.thermal_source==='user' && saved.thermal_basis) {
           s.thermal_model_source=String(saved.thermal_basis);
         }
@@ -855,6 +893,7 @@
       invalidate();
       result=null; resistance=null; baseline=null; resultStale=false;
       transientSnapIdx=-1;
+      transientDefaultWaveform=null;
       lastSolveElapsedMs=0; userToggledAutoSolve=false; currentByNet.clear();
       filter='all'; table='rank'; face=0;
       closedGroups.clear();
@@ -1334,25 +1373,50 @@
           <div ${advanced?'':'hidden'}>
           ${numeric('θJB (K/W)','theta_jb_c_per_w',r?.theta_jb??'未指定')}
           ${numeric('θJC 顶 (K/W)','theta_jc_c_per_w',r?.theta_jc??'未指定')}
+          ${numeric('θJC 底 (K/W)','theta_jc_bottom_c_per_w',r?.theta_jc_bottom??'按封装默认')}
+          ${numeric('ΨJT (K/W)','psi_jt_c_per_w',r?.psi_jt_spec_c_per_w??r?.psi_jt??'未指定')}
+          ${numeric('ΨJB (K/W)','psi_jb_c_per_w',r?.psi_jb_spec_c_per_w??r?.psi_jb??'未指定')}
+          <label>互连网络模式<select data-spec="interconnect_mode">
+            ${option('','自动多节点 (auto)')}
+            ${option('legacy_2r','传统 2R (legacy_2r)')}
+          </select></label>
+          <label>焊料空洞率 (0~1)<input type="number" min="0" max="1" step="0.05" data-ic="void_fraction" value="${esc(spec.interconnect?.void_fraction ?? '')}" placeholder="0"></label>
+          <label>钢网覆盖率 (0~1)<input type="number" min="0.05" max="1" step="0.05" data-ic="stencil_coverage" value="${esc(spec.interconnect?.stencil_coverage ?? '')}" placeholder="0.75"></label>
+          <label>引线框架合金<select data-ic="leadframe_alloy">
+            ${option('','默认铜 (copper)')}
+            ${option('copper','铜 (copper)')}
+            ${option('alloy42','42合金 (alloy42)')}
+          </select></label>
           <label class="th-calibration">热阻标定依据（可选）
             <input type="text" maxlength="240" data-spec="thermal_model_source" placeholder="手册页码或实测记录编号" value="${esc(spec.thermal_model_source||'')}" ${spec.theta_jb_c_per_w && spec.theta_jc_c_per_w?'':'disabled'}><!-- eds-allow: copy -->
           </label>
           <small ${pads?'hidden':''}>手动填写 θJB、θJC 后可补充标定依据。缺少依据时仅作估算，单独使用 θJA 无法推算本板结温。</small>
           </div>
-          ${line('模型',onlyBoard?esc(thermalLabel):r?.model_kind==='2r'?'JEDEC 2R':r?'表面模型':twoR?'JEDEC 2R (待求解)':'表面模型')}
+          ${line('模型',onlyBoard?esc(thermalLabel):r?.network_topology && TOPOLOGY_LABELS[r.network_topology]?TOPOLOGY_LABELS[r.network_topology]:r?.model_kind==='2r'?'JEDEC 2R':r?'表面模型':twoR?'JEDEC 2R (待求解)':'表面模型')}
           ${onlyBoard?'':line('θJB / θJC',rthPair(r?.theta_jb??spec.theta_jb_c_per_w??pkg?.jb, r?.theta_jc??spec.theta_jc_c_per_w??pkg?.jc))}
+          ${!onlyBoard && Number.isFinite(r?.case_top_temp_c)?line('顶壳温度 Tc,top',temp(r.case_top_temp_c)):''}
           <div class="th-resistance-details">${resistanceDetails(r)}</div>
           ${line('流向板内',watt(r?.heat_to_board_w,4))}
           ${line('流向顶部',watt(r?.heat_to_top_w,4))}
+          ${!onlyBoard && Number.isFinite(r?.heat_to_epad_w)?line('EPAD 散热',watt(r.heat_to_epad_w,4)):''}
+          ${!onlyBoard && Number.isFinite(r?.heat_to_leads_w)?line('引脚散热',watt(r.heat_to_leads_w,4)):''}
+          ${!onlyBoard && Number.isFinite(r?.heat_to_balls_inner_w)?line('内圈焊球',watt(r.heat_to_balls_inner_w,4)):''}
+          ${!onlyBoard && Number.isFinite(r?.heat_to_balls_outer_w)?line('外圈焊球',watt(r.heat_to_balls_outer_w,4)):''}
+          ${!onlyBoard && Number.isFinite(r?.psi_jt_implied_c_per_w)?line('等效 ΨJT',fmt(r.psi_jt_implied_c_per_w,2)+' K/W'+(Number.isFinite(r?.psi_jt_spec_c_per_w)?' (手册 '+fmt(r.psi_jt_spec_c_per_w,2)+')':'')):''}
+          ${!onlyBoard && Number.isFinite(r?.psi_jb_implied_c_per_w)?line('等效 ΨJB',fmt(r.psi_jb_implied_c_per_w,2)+' K/W'+(Number.isFinite(r?.psi_jb_spec_c_per_w)?' (手册 '+fmt(r.psi_jb_spec_c_per_w,2)+')':'')):''}
         </details>
       </div>`;
       /** @type {HTMLSelectElement} */ (el.querySelector('[data-spec="package_family"]')).value=spec.package_family;
+      const icModeSel=/** @type {HTMLSelectElement | null} */ (el.querySelector('[data-spec="interconnect_mode"]'));
+      if (icModeSel) icModeSel.value=spec.interconnect_mode==='legacy_2r' ? 'legacy_2r' : '';
+      const icAlloySel=/** @type {HTMLSelectElement | null} */ (el.querySelector('[data-ic="leadframe_alloy"]'));
+      if (icAlloySel) icAlloySel.value=spec.interconnect?.leadframe_alloy || '';
       const wfKindSel=/** @type {HTMLSelectElement | null} */ (el.querySelector('[data-wf="kind"]'));
       if (wfKindSel) wfKindSel.value=spec.waveform?.kind || 'constant';
       const rthInput=/** @type {HTMLInputElement} */ (el.querySelector('[data-spec="heatsink_rth_c_per_w"]'));
       if (rthInput) rthInput.disabled=!twoR;
       if (pads) {
-        for (const control of el.querySelectorAll('.th-package [data-spec],.th-model [data-spec],[data-spec="use_package_model"]')) {
+        for (const control of el.querySelectorAll('.th-package [data-spec],.th-model [data-spec],.th-model [data-ic],[data-spec="use_package_model"]')) {
           control.setAttribute('disabled','');
         }
       }
@@ -2033,14 +2097,14 @@
           if (d.current_model==='load') out.operating_voltage_v=s.operating_voltage_v;
           if (d.current_model==='resistive') out.resistance_ohm=s.resistance_ohm;
         }
-        if (s.pad_heat_only) return {...out,pad_heat_only:true};
         if (isTransientMode()) {
           const cleanWf = cleanWaveformForRequest(s.waveform);
           if (cleanWf) out.waveform = cleanWf;
-          if (s.junction_capacitance_j_per_k != null && s.junction_capacitance_j_per_k !== '' && Number.isFinite(Number(s.junction_capacitance_j_per_k)) && Number(s.junction_capacitance_j_per_k) >= 0) {
+          if (!s.pad_heat_only && s.junction_capacitance_j_per_k != null && s.junction_capacitance_j_per_k !== '' && Number.isFinite(Number(s.junction_capacitance_j_per_k)) && Number(s.junction_capacitance_j_per_k) >= 0) {
             out.junction_capacitance_j_per_k = Number(s.junction_capacitance_j_per_k);
           }
         }
+        if (s.pad_heat_only) return {...out,pad_heat_only:true};
         if (!s.use_package_model) return out;
         out.use_package_model=true;
         if (s.theta_jb_c_per_w && s.theta_jc_c_per_w && s.thermal_model_source?.trim()) {
@@ -2049,9 +2113,15 @@
         if (s.package_family) out.package_family = s.package_family;
         if (s.layer) out.layer = s.layer;
         if (s.footprint_size_mm) out.footprint_size_mm = s.footprint_size_mm;
-        for (const k of ['theta_ja_c_per_w','theta_jb_c_per_w','theta_jc_c_per_w','heatsink_rth_c_per_w','tj_max_c']) {
+        for (const k of ['theta_ja_c_per_w','theta_jb_c_per_w','theta_jc_c_per_w','theta_jc_bottom_c_per_w',
+          'psi_jt_c_per_w','psi_jb_c_per_w','heatsink_rth_c_per_w','tj_max_c']) {
           if (s[k] != null && Number.isFinite(Number(s[k])) && Number(s[k]) > 0) out[k] = Number(s[k]);
         }
+        if (s.interconnect_mode === 'auto' || s.interconnect_mode === 'legacy_2r') {
+          out.interconnect_mode = s.interconnect_mode;
+        }
+        const ic = cleanInterconnect(s.interconnect);
+        if (ic) out.interconnect = ic;
         return out;
       });
       const req={
@@ -2082,6 +2152,22 @@
           const t0 = $('thInitialTempC')?.valueAsNumber;
           if (!Number.isFinite(t0) || t0 < -40 || t0 > 300) throw new Error('初始板温需在 -40 ~ 300 °C 之间。');
           trOpts.initial_temp_c = t0;
+        }
+        const activeTrWf = cleanWaveformForRequest(transientDefaultWaveform);
+        if (activeTrWf) {
+          trOpts.waveform = activeTrWf;
+        }
+        if (req.joule) {
+          const devWfs = devicePayload.map(d => d.waveform).filter(Boolean);
+          const jouleWf = activeTrWf || (
+            devWfs.length > 0 && devWfs.every(w => JSON.stringify(w) === JSON.stringify(devWfs[0]))
+              ? { ...devWfs[0] }
+              : null
+          );
+          if (jouleWf) {
+            trOpts.joule_waveform = jouleWf;
+            if (!trOpts.waveform) trOpts.waveform = { ...jouleWf };
+          }
         }
         req.mode = 'transient';
         req.mesh_check = false;
@@ -2531,6 +2617,7 @@
           }
           wf[wKey]=val;
         }
+        transientDefaultWaveform = null;
         if ($('thTransientPreset')) $('thTransientPreset').value='custom';
         afterParamEdit();
         if (wKey==='kind') render();
@@ -2567,9 +2654,38 @@
       if (input.id==='thCurrent') {
         currentByNet.set(net,{value:input.value,estimated:false});
       }
-      const ref=input.dataset.enable, key=input.dataset.spec;
+      const ref=input.dataset.enable, key=input.dataset.spec, icKey=input.dataset.ic;
       let focusWattInput = false;
-      if (ref) {
+      if (icKey) {
+        const d=get(selected);
+        if (!d) return;
+        const ic = Object.assign({}, d.spec.interconnect || {});
+        if (icKey === 'leadframe_alloy') {
+          if (input.value === 'copper' || input.value === 'alloy42') ic.leadframe_alloy = input.value;
+          else delete ic.leadframe_alloy;
+        } else {
+          const rawStr = String(input.value || '').trim();
+          if (rawStr === '') {
+            delete ic[icKey];
+          } else {
+            const val = input.valueAsNumber;
+            const bad = input.validity.badInput || !Number.isFinite(val) ||
+              (icKey === 'void_fraction' && (val < 0 || val > 1)) ||
+              (icKey === 'stencil_coverage' && (val <= 0 || val > 1));
+            if (bad) {
+              input.setCustomValidity(icKey === 'void_fraction' ? '请输入 0 ~ 1 之间的空洞率。' : '请输入 (0, 1] 之间的覆盖率。');
+              input.reportValidity();
+              input.value = d.spec.interconnect?.[icKey] ?? '';
+              input.setCustomValidity('');
+              return;
+            }
+            ic[icKey] = val;
+          }
+        }
+        const cleaned = cleanInterconnect(ic);
+        if (cleaned) d.spec.interconnect = cleaned;
+        else delete d.spec.interconnect;
+      } else if (ref) {
         const d=get(ref);
         if (!d) return;
         d.enabled=input.checked; selected=ref;
@@ -2582,15 +2698,18 @@
           d.spec[key]=input.checked;
         } else if (key==='thermal_model_source') {
           d.spec.thermal_model_source=input.value.trim();
+        } else if (key==='interconnect_mode') {
+          if (input.value === 'auto' || input.value === 'legacy_2r') d.spec.interconnect_mode = input.value;
+          else delete d.spec.interconnect_mode;
         } else if (key==='package_family') {
           delete d.spec.thermal_model_source;
           d.spec.package_family=input.value;
-          for (const k of ['theta_ja_c_per_w','theta_jb_c_per_w','theta_jc_c_per_w','tj_max_c','footprint_size_mm']) delete d.spec[k];
+          for (const k of ['theta_ja_c_per_w','theta_jb_c_per_w','theta_jc_c_per_w','theta_jc_bottom_c_per_w','psi_jt_c_per_w','psi_jb_c_per_w','tj_max_c','footprint_size_mm']) delete d.spec[k];
           sinkDraft=null;
           removeSink(d.spec);
         } else {
           const val=input.valueAsNumber;
-          if (input.validity.badInput || val<0 || ((['tj_max_c','operating_current_a','operating_voltage_v','resistance_ohm'].includes(key) || key.startsWith('theta_')) && val===0)) {
+          if (input.validity.badInput || val<0 || ((['tj_max_c','operating_current_a','operating_voltage_v','resistance_ohm'].includes(key) || key.startsWith('theta_') || key.startsWith('psi_')) && val===0)) {
             input.setCustomValidity('请输入有效的正数或留空。');
             input.reportValidity();
             input.value=d.spec[key]??'';
@@ -2904,10 +3023,16 @@
           out.thermal_basis = basisStr;
           out.thermal_source = 'user';
         }
-        for (const k of ['theta_ja_c_per_w','theta_jb_c_per_w','theta_jc_c_per_w','heatsink_rth_c_per_w',
+        for (const k of ['theta_ja_c_per_w','theta_jb_c_per_w','theta_jc_c_per_w','theta_jc_bottom_c_per_w',
+            'psi_jt_c_per_w','psi_jb_c_per_w','heatsink_rth_c_per_w',
             'heatsink_fin_density_per_cm','heatsink_conductivity_w_per_mk','heatsink_fin_height_mm','tj_max_c']) {
           if (s[k]!=null && Number.isFinite(Number(s[k])) && Number(s[k])>0) out[k]=Number(s[k]);
         }
+        if (s.interconnect_mode === 'auto' || s.interconnect_mode === 'legacy_2r') {
+          out.interconnect_mode = s.interconnect_mode;
+        }
+        const ic = cleanInterconnect(s.interconnect);
+        if (ic) out.interconnect = ic;
         if (Number(s.heatsink_rth_c_per_w) > 0 && typeof s.heatsink_rth_manual === 'boolean') {
           out.heatsink_rth_manual = s.heatsink_rth_manual;
         }

@@ -130,6 +130,15 @@ _VIA_STATUS_LABELS: dict[str, str] = {
     "overload": "过载",
 }
 
+_TOPOLOGY_LABELS: dict[str, str] = {
+    "microstrip": "微带线",
+    "coated_microstrip": "涂覆微带线",
+    "stripline": "带状线",
+    "asymmetric_stripline": "非对称带状线",
+    "cpwg": "共面波导 (CPWG)",
+    "embedded_cpwg": "嵌入式共面波导",
+}
+
 
 def _label_from_map(value: str, mapping: Mapping[str, str], fallback: str) -> str:
     raw = (value or "").strip()
@@ -160,7 +169,22 @@ def _hotspot_category_label(category: str) -> str:
     return _label_from_map(category, _HOTSPOT_CATEGORY_LABELS, "其他热点")
 
 
-def _device_model_label(model_kind: str) -> str:
+_NETWORK_TOPOLOGY_LABELS: dict[str, str] = {
+    "epad_leads": "多节点 EPAD+引脚 (epad_leads)",
+    "bga": "多节点 BGA 焊球 (bga)",
+    "leaded": "多节点引脚封装 (leaded)",
+    "legacy_2r": "双热阻 (legacy_2r)",
+    "surface": "表面模型 (surface)",
+}
+
+
+def _device_model_label(model_kind: str, network_topology: str | None = None) -> str:
+    if (
+        network_topology
+        and network_topology in _NETWORK_TOPOLOGY_LABELS
+        and (network_topology in {"epad_leads", "bga", "leaded"} or model_kind == "2r")
+    ):
+        return _NETWORK_TOPOLOGY_LABELS[network_topology]
     return _label_from_map(model_kind, _DEVICE_MODEL_KIND_LABELS, "其他热模型")
 
 
@@ -170,6 +194,11 @@ def _via_status_label(status: str) -> str:
 
 def _return_path_kind_label(kind: str) -> str:
     return _label_from_map(kind, RETURN_PATH_KIND_LABELS, "回流路径不连续")
+
+
+def _topology_label(topology: str) -> str:
+    raw = (topology or "").strip()
+    return _label_from_map(raw, _TOPOLOGY_LABELS, raw or "未知拓扑")
 
 
 @dataclass(slots=True)
@@ -296,7 +325,7 @@ class DiffPairTableRow:
 
 @dataclass(frozen=True, slots=True)
 class DeviceJunctionTableRow:
-    """Per-device 2-Resistor (2R) junction thermal assessment row."""
+    """Per-device 2-Resistor (2R) / multi-node junction thermal assessment row."""
 
     refdes: str
     layer: str
@@ -310,6 +339,17 @@ class DeviceJunctionTableRow:
     heat_to_top_w: float = 0.0
     heat_to_board_ratio: float = 1.0
     model_kind: str = "2r"  # "2r" | "surface"
+    network_topology: str = "legacy_2r"
+    case_top_temp_c: float | None = None
+    heat_to_epad_w: float | None = None
+    heat_to_leads_w: float | None = None
+    heat_to_balls_inner_w: float | None = None
+    heat_to_balls_outer_w: float | None = None
+    psi_jt_implied_c_per_w: float | None = None
+    psi_jb_implied_c_per_w: float | None = None
+    psi_jt_spec_c_per_w: float | None = None
+    psi_jb_spec_c_per_w: float | None = None
+    energy_balance_rel_err: float | None = None
 
 
 @dataclass(slots=True)
@@ -918,12 +958,50 @@ def _render_device_junction_table(rows_in: Sequence[DeviceJunctionTableRow]) -> 
             if r.junction_temp_c is not None and r.margin_c is not None else "N/A"
         )
         junction_str = f"{r.junction_temp_c:.1f} &deg;C" if r.junction_temp_c is not None else "N/A"
+        case_top_str = (
+            f"{r.case_top_temp_c:.1f} &deg;C" if r.case_top_temp_c is not None else "N/A"
+        )
         board_pct = max(0.0, min(100.0, float(r.heat_to_board_ratio) * 100.0))
         top_pct = max(0.0, 100.0 - board_pct)
         split_str = (
             f"{board_pct:.0f}% / {top_pct:.0f}% "
             f"({r.heat_to_board_w:.2f}W / {r.heat_to_top_w:.2f}W)"
         )
+        path_parts: list[str] = []
+        if r.network_topology == "epad_leads" and (
+            r.heat_to_epad_w is not None or r.heat_to_leads_w is not None
+        ):
+            if r.heat_to_epad_w is not None:
+                path_parts.append(f"EPAD {r.heat_to_epad_w:.2f}W")
+            if r.heat_to_leads_w is not None:
+                path_parts.append(f"引脚 {r.heat_to_leads_w:.2f}W")
+        elif r.network_topology == "bga" and (
+            r.heat_to_balls_inner_w is not None or r.heat_to_balls_outer_w is not None
+        ):
+            if r.heat_to_balls_inner_w is not None:
+                path_parts.append(f"内球 {r.heat_to_balls_inner_w:.2f}W")
+            if r.heat_to_balls_outer_w is not None:
+                path_parts.append(f"外球 {r.heat_to_balls_outer_w:.2f}W")
+        elif r.network_topology == "leaded" and r.heat_to_leads_w is not None:
+            path_parts.append(f"引脚 {r.heat_to_leads_w:.2f}W")
+        if path_parts:
+            split_str += f"<br/><small>{html.escape(' / '.join(path_parts))}</small>"
+        psi_parts: list[str] = []
+        if r.psi_jt_implied_c_per_w is not None:
+            spec_jt = (
+                f" (手册 {r.psi_jt_spec_c_per_w:.2f})"
+                if r.psi_jt_spec_c_per_w is not None
+                else ""
+            )
+            psi_parts.append(f"&Psi;<sub>JT</sub> {r.psi_jt_implied_c_per_w:.2f}{spec_jt}")
+        if r.psi_jb_implied_c_per_w is not None:
+            spec_jb = (
+                f" (手册 {r.psi_jb_spec_c_per_w:.2f})"
+                if r.psi_jb_spec_c_per_w is not None
+                else ""
+            )
+            psi_parts.append(f"&Psi;<sub>JB</sub> {r.psi_jb_implied_c_per_w:.2f}{spec_jb}")
+        psi_str = " / ".join(psi_parts) + " K/W" if psi_parts else "N/A"
         rows.append(
             f'<tr class="{row_cls}">'
             f"<td><code>{html.escape(r.refdes)}</code></td>"
@@ -931,10 +1009,12 @@ def _render_device_junction_table(rows_in: Sequence[DeviceJunctionTableRow]) -> 
             f"<td>{r.power_w:.3f} W</td>"
             f"<td>{r.board_temp_c:.1f} &deg;C</td>"
             f"<td><strong>{junction_str}</strong></td>"
+            f"<td>{case_top_str}</td>"
             f"<td>{tj_max_str}</td>"
             f"<td>{margin_str}</td>"
             f"<td>{split_str}</td>"
-            f"<td>{html.escape(_device_model_label(r.model_kind))}</td>"
+            f"<td>{psi_str}</td>"
+            f"<td>{html.escape(_device_model_label(r.model_kind, r.network_topology))}</td>"
             f"<td>{badge}</td>"
             "</tr>"
         )
@@ -965,8 +1045,9 @@ def _render_device_junction_table(rows_in: Sequence[DeviceJunctionTableRow]) -> 
       <thead>
         <tr>
           <th>位号</th><th>铜层</th><th>功耗</th><th>板面温度</th>
-          <th>估算结温 T<sub>j</sub></th><th>T<sub>j,max</sub></th><th>裕量</th>
-          <th>板底 / 顶面散热占比</th><th>模型</th><th>状态</th>
+          <th>估算结温 T<sub>j</sub></th><th>顶壳温度 T<sub>c,top</sub></th><th>T<sub>j,max</sub></th><th>裕量</th>
+          <th>板底 / 顶面及分路热流</th><th>等效 &Psi;<sub>JT</sub> / &Psi;<sub>JB</sub></th>
+          <th>网络拓扑 / 模型</th><th>状态</th>
         </tr>
       </thead>
       <tbody>{"".join(rows)}</tbody>
@@ -1146,7 +1227,7 @@ def _render_si_section(
             f'<tr class="{"row-pass" if r.passed else "row-fail"}">'
             f"<td><code>{html.escape(r.net)}</code></td>"
             f"<td>{html.escape(r.layer)}</td>"
-            f"<td>{html.escape(r.topology)}</td>"
+            f"<td>{html.escape(_topology_label(r.topology))}</td>"
             f'<td data-sort-value="{_sort_attr(r.width_mm)}">{_fmt_finite(r.width_mm, 3)}</td>'
             f'<td data-sort-value="{_sort_attr(r.z0_ohm)}">'
             f"<strong>{_fmt_finite(r.z0_ohm, 1)}</strong> / "
@@ -1234,6 +1315,29 @@ def _render_si_section(
         )
     )
 
+    se_tools = (
+        '<div class="table-tools" data-filter-table="si-impedance-table">'
+        '<input class="table-search" type="search" '
+        'aria-label="筛选单端网络" '
+        'placeholder="筛选单端网络..." />'
+        '<label class="meta"><input type="checkbox" data-fail-only /> 仅看超差项</label>'
+        f'<span class="meta" data-filter-count>{se_n} / {se_n} 行</span>'
+        "</div>"
+        if se_n
+        else ""
+    )
+    dp_tools = (
+        '<div class="table-tools" data-filter-table="si-diffpair-table">'
+        '<input class="table-search" type="search" '
+        'aria-label="筛选差分对" '
+        'placeholder="筛选差分对..." />'
+        '<label class="meta"><input type="checkbox" data-fail-only /> 仅看超差项</label>'
+        f'<span class="meta" data-filter-count>{dp_n} / {dp_n} 行</span>'
+        "</div>"
+        if dp_n
+        else ""
+    )
+
     return f"""<section class="panel" id="si-impedance-panel">
   <h2>
     <span class="tier-tag">明细</span>
@@ -1245,16 +1349,7 @@ def _render_si_section(
     <span class="badge {dp_tally_cls}">差分对：{dp_n - dp_fail}/{dp_n} 通过</span>
   </p>
   <h3>单端阻抗 Z0</h3>
-  <div class="table-tools" data-filter-table="si-impedance-table">
-    <input
-      class="table-search"
-      type="search"
-      aria-label="筛选单端网络"
-      placeholder="筛选单端网络..."
-    />
-    <label class="meta"><input type="checkbox" data-fail-only /> 仅看超差项</label>
-    <span class="meta" data-filter-count>{se_n} / {se_n} 行</span>
-  </div>
+  {se_tools}
   <div class="table-wrap" tabindex="0" role="region" aria-label="单端阻抗 Z0 表格">
     <table class="si-sortable" id="si-impedance-table">
       <thead>
@@ -1264,16 +1359,7 @@ def _render_si_section(
     </table>
   </div>
   <h3>差分对 Zdiff 与等长偏差</h3>
-  <div class="table-tools" data-filter-table="si-diffpair-table">
-    <input
-      class="table-search"
-      type="search"
-      aria-label="筛选差分对"
-      placeholder="筛选差分对..."
-    />
-    <label class="meta"><input type="checkbox" data-fail-only /> 仅看超差项</label>
-    <span class="meta" data-filter-count>{dp_n} / {dp_n} 行</span>
-  </div>
+  {dp_tools}
   <div class="table-wrap" tabindex="0" role="region" aria-label="差分对 Zdiff 与等长偏差表格">
     <table class="si-sortable" id="si-diffpair-table">
       <thead>
@@ -1414,9 +1500,24 @@ def render_interactive_html_report(
         <div class="readout-row"><span>X (mm)</span><strong id="ro-x">-</strong></div>
         <div class="readout-row"><span>Y (mm)</span><strong id="ro-y">-</strong></div>
         <div class="readout-row"><span>数值</span><strong id="ro-val">-</strong></div>
-        <div class="colorbar"></div>
-        <div class="cb-labels">
-          <span id="cb-min">0</span><span id="cb-unit">mV</span><span id="cb-max">1</span>
+        <div id="scalar-legend">
+          <div class="colorbar"></div>
+          <div class="cb-labels">
+            <span id="cb-min">0</span><span id="cb-unit">mV</span><span id="cb-max">1</span>
+          </div>
+        </div>
+        <div id="split-legend" class="split-legend" hidden>
+          <div class="split-legend-row">
+            <span class="split-legend-items">
+              <span class="split-legend-item">
+                <span class="split-swatch split-swatch-line" aria-hidden="true"></span>跨分割线段
+              </span>
+              <span class="split-legend-item">
+                <span class="split-swatch split-swatch-via" aria-hidden="true"></span>建议缝合过孔
+              </span>
+            </span>
+            <strong id="split-count">0 处</strong>
+          </div>
         </div>
         <p class="meta" id="ro-note" role="status" aria-live="polite" style="margin-top:10px;">
           将鼠标移至板卡画布上方，或使用方向键、+/- 与 0 键查看坐标与物理场数值。
