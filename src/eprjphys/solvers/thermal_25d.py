@@ -2897,6 +2897,12 @@ def _coerce_contact_region(region: Any) -> Any:
     return region
 
 
+def _contact_region_cache_key(region: Any) -> Any:
+    """Return a hashable canonical cache key for a contact region."""
+    geom = _coerce_contact_region(region)
+    return geom.wkb if isinstance(geom, BaseGeometry) else geom
+
+
 def _region_overlap_areas_mm2(
     region: Any,
     x_coords_mm: np.ndarray,
@@ -5055,12 +5061,13 @@ class CachedThermalModel:
                     target_layers = tuple(range(n_layers))
 
                 geom = _coerce_contact_region(contact.region)
+                area_mm2 = _region_overlap_areas_mm2(
+                    geom, x_arr, y_arr, dx_mm, dy_mm, a_board
+                )
+                covered_m2 = area_mm2 * 1.0e-6
                 if contact.r_tim_m2k_per_w is not None:
                     h_contact = 1.0 / float(contact.r_tim_m2k_per_w)
-                    area_mm2 = _region_overlap_areas_mm2(
-                        geom, x_arr, y_arr, dx_mm, dy_mm, a_board
-                    )
-                    g_cell_grid = h_contact * (area_mm2 * 1.0e-6)
+                    g_cell_grid = h_contact * covered_m2
                 else:
                     g_lumped = float(contact.conductance_w_per_k)  # type: ignore[arg-type]
                     w_c = _region_overlap_weights(geom, x_arr, y_arr, dx_mm, dy_mm, a_board)
@@ -5069,6 +5076,10 @@ class CachedThermalModel:
                 cr, cc = np.nonzero(g_cell_grid > 0.0)
                 if len(cr) == 0:
                     continue
+                if 0 in target_layers:
+                    top_prim_area_m2 = np.maximum(0.0, top_prim_area_m2 - covered_m2)
+                if bot_li in target_layers:
+                    bot_prim_area_m2 = np.maximum(0.0, bot_prim_area_m2 - covered_m2)
                 g_cells_total = g_cell_grid[cr, cc] / float(len(target_layers))
                 d_chassis = float(contact.sink_temp_c) - float(ambient_temp_c)
                 if d_chassis != 0.0:
@@ -5354,6 +5365,7 @@ class CachedThermalModel:
     ) -> Thermal25DResult:
         """Solve steady-state (or single Backward-Euler step) temperature field."""
         n_junc = len(self.junction_specs)
+        p_scale = float(_power_scale)
         if _port_power_w is not None:
             port_p = np.asarray(_port_power_w, dtype=np.float64).ravel()
             if port_p.shape != (len(self.port_refs),):
@@ -5367,7 +5379,6 @@ class CachedThermalModel:
             for s_idx, surf in enumerate(self.surface_specs):
                 np.add.at(power_map_flat, surf.cell_ids, float(port_p[n_junc + s_idx]) * surf.cell_weights)
         else:
-            p_scale = float(_power_scale)
             port_p = p_scale * self.port_power_w
             power_map_w = self.device_power_map_w * p_scale
         if joule_power_map_w is not None:
@@ -5398,8 +5409,13 @@ class CachedThermalModel:
         total_power_w = float(np.sum(power_map_w)) + sum(
             float(rhs[junc.node_idx]) for junc in self.junction_specs
         )
+        voxel_port_offset = n_junc + len(self.surface_specs)
         solid_3d_power_w = (
-            float(sum(d.power_w for d in self.voxel_network.devices)) * p_scale
+            float(
+                np.sum(
+                    port_p[voxel_port_offset : voxel_port_offset + len(self.voxel_network.devices)]
+                )
+            )
             if self.voxel_network is not None
             else 0.0
         )
@@ -5941,7 +5957,7 @@ class CachedThermalModel:
                         np.where((step_s >= lo_s) & (step_s <= hi_s), step_s, 0.5 * (lo_s + hi_s)),
                     )
                 else:
-                    raise RuntimeError("Solid 3D surface film balance did not converge")
+                    raise RuntimeError("3D solid surface film balance did not converge")
                 sec_s = (hc_s + hr_s) / (1.0 + r_s * (hc_s + hr_s))
                 tan_s = slope_s / (1.0 + r_s * slope_s)
                 np.add.at(sec, self.solid_ext_nodes, sec_s * area_s)
@@ -5970,69 +5986,62 @@ class CachedThermalModel:
                     eemis = vnet.ext_emissivity[omask]
                     especs = vnet.ext_spec_idx[omask]
                     u_v = rises[enodes]
-                    # Evaluate convection coefficient for this orientation
                     is_bot_face = o_code == 1
+                    eps_sig_v = (
+                        eemis * STEFAN_BOLTZMANN
+                        if mats.include_radiation
+                        else np.zeros_like(eareas)
+                    )
 
                     def _voxel_hc(
-                        surf_rise: np.ndarray,
+                        t_surf: np.ndarray,
                         *,
                         _o_code: int = o_code,
                         _o_name: str = o_name,
                         _is_bot: bool = is_bot_face,
                     ) -> np.ndarray:
                         if _o_code == 2 and temp_dep_conv:
-                            return np.asarray(
-                                conv_fn(surf_rise, conv_len_m, _o_name, ambient_temp_c=amb),
-                                dtype=np.float64,
-                            )
-                        h_eval = _eval_face_h_conv(amb + surf_rise, not _is_bot)
+                            h_eval = conv_fn(t_surf - amb, conv_len_m, _o_name, ambient_temp_c=amb)
+                        else:
+                            h_eval = _eval_face_h_conv(t_surf, not _is_bot)
                         return (
-                            np.full_like(surf_rise, float(h_eval))
+                            np.full_like(t_surf, float(h_eval))
                             if np.isscalar(h_eval)
                             else np.asarray(h_eval, dtype=np.float64)
                         )
 
-                    if mats.include_radiation:
-                        # Vectorized half-voxel series film balance with affine T_rad boundary.
-                        eps_sig_v = eemis * STEFAN_BOLTZMANN
-                        surf_v = u_v.copy()
-                        lo_v = np.minimum(np.minimum(0.0, d_rad), surf_v)
-                        hi_v = np.maximum(np.maximum(0.0, d_rad), surf_v)
-                        has_r_v = bool(np.any(ehres > 0.0))
-                        for _ in range(60):
-                            h_v = _voxel_hc(surf_v)
-                            t_s = ta + surf_v
-                            h_rad_sec = eps_sig_v * (t_s + t_rad_k) * (t_s * t_s + t_rad_k * t_rad_k)
-                            h_rad_tan = 4.0 * eps_sig_v * (t_s ** 3)
-                            h_tot_tan = h_v + h_rad_tan
-                            if not has_r_v:
-                                break
-                            err_v = surf_v + ehres * (h_v * surf_v + h_rad_sec * (surf_v - d_rad)) - u_v
-                            ok_v = np.abs(err_v) <= 2.0e-12 * (1.0 + np.abs(u_v) + abs(d_rad))
-                            if np.all(ok_v):
-                                break
-                            lo_v = np.where(err_v < 0.0, surf_v, lo_v)
-                            hi_v = np.where(err_v > 0.0, surf_v, hi_v)
-                            step_v = surf_v - err_v / (1.0 + ehres * h_tot_tan)
-                            surf_v = np.where(
-                                ok_v,
-                                surf_v,
-                                np.where((step_v >= lo_v) & (step_v <= hi_v), step_v, 0.5 * (lo_v + hi_v)),
-                            )
-                        else:
-                            raise RuntimeError("Voxel surface film balance did not converge")
-                        h_tot_sec = h_v + h_rad_sec
-                        ks_v = h_tot_sec / (1.0 + h_tot_sec * ehres)
-                        kt_v = h_tot_tan / (1.0 + h_tot_tan * ehres)
-                        q_conv_v = h_v * surf_v * eareas
-                        q_rad_v = h_rad_sec * (surf_v - d_rad) * eareas
-                        q_tot_v = q_conv_v + q_rad_v
+                    # Vectorized half-voxel surface film balance matching film().
+                    surf_v = u_v.copy()
+                    lo_v = np.minimum(np.minimum(0.0, d_rad), surf_v)
+                    hi_v = np.maximum(np.maximum(0.0, d_rad), surf_v)
+                    has_r_v = np.any(ehres > 0.0)
+                    for _ in range(60):
+                        hc_v = _voxel_hc(surf_v + amb)
+                        ts_v = ta + surf_v
+                        hr_v = eps_sig_v * (ts_v + t_rad_k) * (ts_v * ts_v + t_rad_k * t_rad_k)
+                        slope_v = hc_v + 4.0 * eps_sig_v * (ts_v ** 3)
+                        if not has_r_v:
+                            break
+                        err_v = surf_v + ehres * (hc_v * surf_v + hr_v * (surf_v - d_rad)) - u_v
+                        ok_v = np.abs(err_v) <= 2.0e-12 * (1.0 + np.abs(u_v) + abs(d_rad))
+                        if np.all(ok_v):
+                            break
+                        lo_v = np.where(err_v < 0.0, surf_v, lo_v)
+                        hi_v = np.where(err_v > 0.0, surf_v, hi_v)
+                        step_v = surf_v - err_v / (1.0 + ehres * slope_v)
+                        surf_v = np.where(
+                            ok_v,
+                            surf_v,
+                            np.where((step_v >= lo_v) & (step_v <= hi_v), step_v, 0.5 * (lo_v + hi_v)),
+                        )
                     else:
-                        h_v = _voxel_hc(u_v)
-                        ks_v = h_v / (1.0 + h_v * ehres)
-                        kt_v = ks_v
-                        q_tot_v = ks_v * eareas * u_v
-                        q_rad_v = np.zeros_like(q_tot_v)
+                        raise RuntimeError("3D voxel surface film balance did not converge")
+
+                    ks_v = (hc_v + hr_v) / (1.0 + ehres * (hc_v + hr_v))
+                    kt_v = slope_v / (1.0 + ehres * slope_v)
+                    q_conv_v = hc_v * surf_v * eareas
+                    q_rad_v = hr_v * (surf_v - d_rad) * eareas
+                    q_tot_v = q_conv_v + q_rad_v
 
                     np.add.at(sec, enodes, ks_v * eareas)
                     np.add.at(jac, enodes, kt_v * eareas)
@@ -6325,7 +6334,7 @@ class CachedThermalModel:
 
         solid_3d_results: list[MeshSolid3DThermalResult] = []
         if self.voxel_network is not None:
-            for vdev in self.voxel_network.devices:
+            for v_idx, vdev in enumerate(self.voxel_network.devices):
                 v_temps = self.ambient_temp_c + delta_t_flat[vdev.voxel_nodes]
                 v_peak = float(np.max(v_temps))
                 v_mean = float(np.mean(v_temps))
@@ -6334,7 +6343,7 @@ class CachedThermalModel:
                     if vdev.die_nodes.size > 0
                     else None
                 )
-                eff_v_p = vdev.power_w * p_scale
+                eff_v_p = float(port_p[voxel_port_offset + v_idx])
                 if vdev.contact_pcb_nodes.size > 0:
                     pcb_t = self.ambient_temp_c + delta_t_flat[vdev.contact_pcb_nodes]
                     vox_t = self.ambient_temp_c + delta_t_flat[vdev.contact_vox_nodes]
@@ -6717,11 +6726,20 @@ class CachedThermalModel:
                 cap[junc.node_idx] = c_j
         elif junction_capacitance_j_per_k is None:
             for junc in self.junction_specs:
-                cap[junc.node_idx] = (
-                    estimate_junction_capacitance_j_per_k(junc.package_family, junc.body_area_m2)
-                    if use_default_junction_capacitance
-                    else 0.0
-                )
+                if junc.package_capacitance_j_per_k is not None:
+                    c_j = float(junc.package_capacitance_j_per_k)
+                elif junc.solid_attached and junc.body_area_m2 > 0.0:
+                    pkg_h_m = min(1.5e-3, 0.35 * math.sqrt(max(junc.body_area_m2, 1.0e-6)))
+                    c_j = RHO_CP_PACKAGE_J_PER_M3K * junc.body_area_m2 * pkg_h_m
+                elif use_default_junction_capacitance:
+                    c_j = estimate_junction_capacitance_j_per_k(junc.package_family, junc.body_area_m2)
+                else:
+                    c_j = 0.0
+                if not math.isfinite(c_j) or c_j < 0.0:
+                    raise ValueError(
+                        f"Junction capacitance for {junc.refdes!r} must be non-negative finite."
+                    )
+                cap[junc.node_idx] = c_j
         else:
             c_j_default = float(junction_capacitance_j_per_k)
             if not math.isfinite(c_j_default) or c_j_default < 0.0:
@@ -6826,9 +6844,12 @@ class CachedThermalModel:
 
         delta_t = np.zeros(self.n_total, dtype=np.float64)
         delta_t[: self.n_grid] = (t0_grid - self.ambient_temp_c).ravel()
-        if self.n_solid_voxels > 0 and initial_temp_c is not None and np.ndim(initial_temp_c) == 0:
+        if self.n_solid_voxels > 0 and initial_temp_c is not None:
+            t0_solid = (
+                float(initial_temp_c) if np.ndim(initial_temp_c) == 0 else float(np.mean(t0_grid))
+            )
             delta_t[self.solid_node_start : self.solid_node_start + self.n_solid_voxels] = (
-                float(initial_temp_c) - self.ambient_temp_c
+                t0_solid - self.ambient_temp_c
             )
         if len(self.sec_all_nodes):
             delta_t[self.sec_all_nodes] = (
@@ -7107,6 +7128,18 @@ class CachedThermalModel:
             else:
                 worst_margin_map[surf.refdes] = None
                 t_reach_map[surf.refdes] = None
+        if self.voxel_network is not None:
+            for vdev in self.voxel_network.devices:
+                if vdev.tj_max_c is not None:
+                    worst_margin_map[vdev.refdes] = float(
+                        vdev.tj_max_c - peak_junc_map[vdev.refdes]
+                    )
+                    t_reach_map[vdev.refdes] = _first_crossing_time_s(
+                        times_s, dev_traj[vdev.refdes], vdev.tj_max_c
+                    )
+                else:
+                    worst_margin_map[vdev.refdes] = None
+                    t_reach_map[vdev.refdes] = None
 
         return TransientThermal25DResult(
             times_s=times_s,
@@ -8524,9 +8557,22 @@ def solve_coupled_electro_thermal_from_board(
                     tuple(c.end_mm),
                     float(c.strip_width_mm),
                     float(c.temperature_c),
+                    tuple(c.layers) if c.layers is not None else None,
                 )
                 for c in eff_mats.edge_clamps
             ),
+        )
+        chassis_contacts_key = tuple(
+            (
+                str(c.name),
+                _contact_region_cache_key(c.region),
+                float(c.sink_temp_c),
+                c.layer,
+                tuple(c.layers) if c.layers is not None else None,
+                float(c.r_tim_m2k_per_w) if c.r_tim_m2k_per_w is not None else None,
+                float(c.conductance_w_per_k) if c.conductance_w_per_k is not None else None,
+            )
+            for c in chassis_contacts
         )
         # The cache belongs to the immutable board snapshot. Only share a
         # factorization on exactly matching axes, sources and Robin contacts.
@@ -8545,6 +8591,7 @@ def solve_coupled_electro_thermal_from_board(
             bool(eff_edge_cooling),
             bool(include_tht_vias),
             tuple(board_sinks),
+            chassis_contacts_key,
             mats_key,
             tuple(all_heat_sources),
             tuple(_coerce_thermal_via(v) for v in extra_thermal_vias),
@@ -8759,6 +8806,11 @@ def solve_coupled_electro_thermal_from_board(
                 and not len(th_model.sec_all_nodes)
                 and th_model.n_grid >= 50_000
                 and not eff_mats.edge_clamps
+                and not any(float(c.sink_temp_c) != float(ambient_temp_c) for c in chassis_contacts)
+                and (
+                    eff_mats.radiation_sink_temp_c is None
+                    or float(eff_mats.radiation_sink_temp_c) == float(ambient_temp_c)
+                )
                 # The raster power bound assumes source and Joule watts share a node.
                 and all(np.array_equal(s.cell_ids, s.contact_nodes) for s in th_model.surface_specs)
                 and last_th.peak_temp_rise_c >= 0.0
