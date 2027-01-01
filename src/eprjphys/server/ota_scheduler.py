@@ -25,10 +25,10 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from eprjphys.core.primitives import utc_iso_now
 from eprjphys.server.ota_catalogs import OtaCatalogStoreError, OtaRemoteSyncClient
 
 OTA_AUTO_UPDATE_ENV: str = "EPRJPHYS_OTA_AUTO_UPDATE"
@@ -44,10 +44,6 @@ DEFAULT_SOLVE_COOLDOWN_S: float = 30.0
 DEFAULT_DEFER_BACKOFF_BASE_S: float = 60.0
 DEFAULT_DEFER_BACKOFF_MAX_S: float = 1800.0
 DEFAULT_JITTER_RATIO: float = 0.1
-
-
-def _utc_iso_now() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _parse_env_float(name: str, default: float, *, min_val: float = 0.0) -> float:
@@ -486,7 +482,7 @@ class OtaAutoUpdateScheduler:
             self._last_load_sample = sample
             self._checks_completed += 1
             self._consecutive_defers = 0
-            self._last_check_at = _utc_iso_now()
+            self._last_check_at = utc_iso_now()
             self._last_result_status = res_status
             self._last_error = err_msg
             self._next_check_monotonic = self._monotonic() + next_interval

@@ -30,229 +30,29 @@ from eprjphys.core.net_classification import (
     is_power_or_supply_net,
     is_unassigned_net_name,
 )
-from eprjphys.patching.corridor import _on_layer, _region
-from eprjphys.patching.coupled_meander import (
-    _append_local_single_trace_bump as _append_local_single_trace_bump,
-)
-from eprjphys.patching.coupled_meander import (
-    _build_coupled_45deg_offset_vertices as _build_coupled_45deg_offset_vertices,
-)
-from eprjphys.patching.coupled_meander import (
-    _build_coupled_arc_centerline as _build_coupled_arc_centerline,
-)
-from eprjphys.patching.coupled_meander import (
-    _build_coupled_leg_meander as _build_coupled_leg_meander,
-)
-from eprjphys.patching.coupled_meander import (
-    _check_coupled_pair_clear as _check_coupled_pair_clear,
-)
-from eprjphys.patching.coupled_meander import (
-    _corridor_side_clearance_order as _corridor_side_clearance_order,
-)
-from eprjphys.patching.coupled_meander import (
-    _coupled_miter45_amp_for_delta as _coupled_miter45_amp_for_delta,
-)
-from eprjphys.patching.coupled_meander import (
-    _coupled_miter45_wave_metrics as _coupled_miter45_wave_metrics,
-)
-from eprjphys.patching.coupled_meander import (
-    _coupled_wave_candidates as _coupled_wave_candidates,
-)
-from eprjphys.patching.coupled_meander import (
-    _CoupledPairCandidate as _CoupledPairCandidate,
-)
-from eprjphys.patching.coupled_meander import (
-    _emit_coupled_pair_patches as _emit_coupled_pair_patches,
-)
-from eprjphys.patching.coupled_meander import (
-    _find_coupled_segment_pairs as _find_coupled_segment_pairs,
-)
-from eprjphys.patching.coupled_meander import (
-    _inline_skew_bump_specs as _inline_skew_bump_specs,
-)
-from eprjphys.patching.coupled_meander import (
-    _make_partner_filtered_board as _make_partner_filtered_board,
-)
-from eprjphys.patching.coupled_meander import (
-    _plan_coupled_concentric_meander as _plan_coupled_concentric_meander,
-)
-from eprjphys.patching.coupled_meander import (
-    _search_coupled_on_pair as _search_coupled_on_pair,
-)
-from eprjphys.patching.coupled_meander import (
-    _solve_reduced_arc_alpha as _solve_reduced_arc_alpha,
-)
-from eprjphys.patching.coupled_meander import (
-    _try_coupled_with_gnd_via_relocation as _try_coupled_with_gnd_via_relocation,
-)
+from eprjphys.patching.corridor import on_layer, region
+from eprjphys.patching.coupled_meander import plan_coupled_concentric_meander
 from eprjphys.patching.line_edits import line_values
 from eprjphys.patching.meander_common import (
-    _EPS as _EPS,
-)
-from eprjphys.patching.meander_common import (
-    _MIN_LEAD_MM as _MIN_LEAD_MM,
-)
-from eprjphys.patching.meander_common import (
-    _REDUNDANT_GND_VIA_RADIUS_MM as _REDUNDANT_GND_VIA_RADIUS_MM,
-)
-from eprjphys.patching.meander_common import (
-    _RELOCATED_VIA_OBSTACLE_CLEAR_MM as _RELOCATED_VIA_OBSTACLE_CLEAR_MM,
-)
-from eprjphys.patching.meander_common import (
-    _RETURN_GND_PAD_MIN_MM as _RETURN_GND_PAD_MIN_MM,
-)
-from eprjphys.patching.meander_common import (
-    _RETURN_GND_PAD_RATIO as _RETURN_GND_PAD_RATIO,
-)
-from eprjphys.patching.meander_common import (
-    _STANDALONE_VIA_PAD_CLEAR_MM as _STANDALONE_VIA_PAD_CLEAR_MM,
+    EPS,
+    KeepoutZone,
+    MatchScope,
+    MeanderConfig,
+    MeanderEditSummary,
+    MeanderMode,
+    MeanderStyle,
+    layer_delay_ps_per_mm,
+    meander_corridor_scene,
+    net_length_mm,
+    normalize_bbox,
+    plan_net_delta,
+    seg_length,
+    segment_in_bbox,
+    trunk_nominal_width_mm,
+    via_spans_layer,
 )
 from eprjphys.patching.meander_common import (
     CoupledTopology as CoupledTopology,
-)
-from eprjphys.patching.meander_common import (
-    MatchScope as MatchScope,
-)
-from eprjphys.patching.meander_common import (
-    MeanderConfig as MeanderConfig,
-)
-from eprjphys.patching.meander_common import (
-    MeanderEditSummary as MeanderEditSummary,
-)
-from eprjphys.patching.meander_common import (
-    MeanderMode as MeanderMode,
-)
-from eprjphys.patching.meander_common import (
-    MeanderStyle as MeanderStyle,
-)
-from eprjphys.patching.meander_common import (
-    _allowed_bboxes_for_net as _allowed_bboxes_for_net,
-)
-from eprjphys.patching.meander_common import (
-    _arc_amplitude_for_delta as _arc_amplitude_for_delta,
-)
-from eprjphys.patching.meander_common import (
-    _arc_bump_metrics as _arc_bump_metrics,
-)
-from eprjphys.patching.meander_common import (
-    _arc_midpoint_mm as _arc_midpoint_mm,
-)
-from eprjphys.patching.meander_common import (
-    _arc_polyline as _arc_polyline,
-)
-from eprjphys.patching.meander_common import (
-    _avoid_node_min_margin as _avoid_node_min_margin,
-)
-from eprjphys.patching.meander_common import (
-    _build_arc_3pt_and_kicad_primitives as _build_arc_3pt_and_kicad_primitives,
-)
-from eprjphys.patching.meander_common import (
-    _build_meander_primitives as _build_meander_primitives,
-)
-from eprjphys.patching.meander_common import (
-    _BuiltMeander as _BuiltMeander,
-)
-from eprjphys.patching.meander_common import (
-    _bump_gap_between as _bump_gap_between,
-)
-from eprjphys.patching.meander_common import (
-    _check_meander_clear as _check_meander_clear,
-)
-from eprjphys.patching.meander_common import (
-    _chord_length as _chord_length,
-)
-from eprjphys.patching.meander_common import (
-    _clean_zero as _clean_zero,
-)
-from eprjphys.patching.meander_common import (
-    _effective_arc_corner_deg as _effective_arc_corner_deg,
-)
-from eprjphys.patching.meander_common import (
-    _effective_patch_arc_segments as _effective_patch_arc_segments,
-)
-from eprjphys.patching.meander_common import (
-    _emit_single_trace_bumps as _emit_single_trace_bumps,
-)
-from eprjphys.patching.meander_common import (
-    _exact_arc_length as _exact_arc_length,
-)
-from eprjphys.patching.meander_common import (
-    _find_gnd_via_relocation_or_delete as _find_gnd_via_relocation_or_delete,
-)
-from eprjphys.patching.meander_common import (
-    _flip_y_kicad as _flip_y_kicad,
-)
-from eprjphys.patching.meander_common import (
-    _gnd_pour_union_by_layer as _gnd_pour_union_by_layer,
-)
-from eprjphys.patching.meander_common import (
-    _is_ground_net as _is_ground_net,
-)
-from eprjphys.patching.meander_common import (
-    _is_standalone_gnd_via as _is_standalone_gnd_via,
-)
-from eprjphys.patching.meander_common import (
-    _KeepoutZone as _KeepoutZone,
-)
-from eprjphys.patching.meander_common import (
-    _layer_delay_ps_per_mm as _layer_delay_ps_per_mm,
-)
-from eprjphys.patching.meander_common import (
-    _meander_corridor_scene as _meander_corridor_scene,
-)
-from eprjphys.patching.meander_common import (
-    _meander_excursion_geometry as _meander_excursion_geometry,
-)
-from eprjphys.patching.meander_common import (
-    _meander_geometries_pair as _meander_geometries_pair,
-)
-from eprjphys.patching.meander_common import (
-    _meander_geometry as _meander_geometry,
-)
-from eprjphys.patching.meander_common import (
-    _miter45_amplitude_for_delta as _miter45_amplitude_for_delta,
-)
-from eprjphys.patching.meander_common import (
-    _miter45_bump_metrics as _miter45_bump_metrics,
-)
-from eprjphys.patching.meander_common import (
-    _net_length_mm as _net_length_mm,
-)
-from eprjphys.patching.meander_common import (
-    _normalize_bbox as _normalize_bbox,
-)
-from eprjphys.patching.meander_common import (
-    _ordered_center_fractions as _ordered_center_fractions,
-)
-from eprjphys.patching.meander_common import (
-    _plan_net_delta as _plan_net_delta,
-)
-from eprjphys.patching.meander_common import (
-    _point_to_segment_dist as _point_to_segment_dist,
-)
-from eprjphys.patching.meander_common import (
-    _preferred_side_away_from_partner as _preferred_side_away_from_partner,
-)
-from eprjphys.patching.meander_common import (
-    _search_segment_meander as _search_segment_meander,
-)
-from eprjphys.patching.meander_common import (
-    _seg_length as _seg_length,
-)
-from eprjphys.patching.meander_common import (
-    _segment_in_bbox as _segment_in_bbox,
-)
-from eprjphys.patching.meander_common import (
-    _segment_in_region as _segment_in_region,
-)
-from eprjphys.patching.meander_common import (
-    _trunk_nominal_width_mm as _trunk_nominal_width_mm,
-)
-from eprjphys.patching.meander_common import (
-    _try_segment_with_gnd_via_relocation as _try_segment_with_gnd_via_relocation,
-)
-from eprjphys.patching.meander_common import (
-    _via_spans_layer as _via_spans_layer,
 )
 from eprjphys.patching.models import AdditivePatch, PatchKind
 from eprjphys.patching.virtual_apply import apply_patches_to_geometry
@@ -597,7 +397,7 @@ def _resolve_target_nets(
     # Deterministic selection of the pair with largest length mismatch when unspecified.
     best_pair = max(
         pairs,
-        key=lambda item: abs(_net_length_mm(board, item[1]) - _net_length_mm(board, item[2])),
+        key=lambda item: abs(net_length_mm(board, item[1]) - net_length_mm(board, item[2])),
     )
     return (best_pair[1], best_pair[2]), best_pair[0], None
 
@@ -748,13 +548,13 @@ def _trace_delay_ps(board: BoardGeometry, net: str) -> float:
     for tr in board.traces:
         if tr.net != net:
             continue
-        length = _seg_length(tr)
+        length = seg_length(tr)
         if length <= 1.0e-9:
             continue
         key = (tr.layer, round(tr.width_mm, 4))
         ps_per_mm = cache.get(key)
         if ps_per_mm is None:
-            ps_per_mm, _ = _layer_delay_ps_per_mm(board, tr.layer, tr.width_mm)
+            ps_per_mm, _ = layer_delay_ps_per_mm(board, tr.layer, tr.width_mm)
             cache[key] = ps_per_mm
         total_ps += length * ps_per_mm
     return total_ps
@@ -818,7 +618,7 @@ def _measure_unbridged_net_delay_ps(
                 for t in board.traces
                 if t.net == v.net
                 and t.layer in z_mm
-                and _via_spans_layer(board, v, t.layer)
+                and via_spans_layer(board, v, t.layer)
                 and LineString((t.start_mm, t.end_mm)).distance(Point(v.x_mm, v.y_mm))
                 <= max(0.5 * v.pad_mm, 0.1)
             }
@@ -874,14 +674,14 @@ def _local_xtal_keepout_zones(
     board: BoardGeometry,
     exclude_nets: Sequence[str] = (),
     xtal_clearance_mm: float = 1.5,
-) -> list[_KeepoutZone]:
+) -> list[KeepoutZone]:
     excluded = set(exclude_nets)
     comp_by_ref = {c.refdes: c for c in board.components}
     pads_by_ref: dict[str, list[Pad]] = defaultdict(list)
     for p in board.pads:
         if p.refdes and not p.is_placeholder:
             pads_by_ref[p.refdes].append(p)
-    zones: list[_KeepoutZone] = []
+    zones: list[KeepoutZone] = []
     for ref in sorted(set(comp_by_ref) | set(pads_by_ref)):
         comp = comp_by_ref.get(ref)
         if not _is_xtal_comp_or_ref(ref, comp):
@@ -909,13 +709,13 @@ def _local_xtal_keepout_zones(
         xs = [pt[0] for pt in pts]
         ys = [pt[1] for pt in pts]
         hull = box(min(xs), min(ys), max(xs), max(ys)).buffer(xtal_clearance_mm, quad_segs=12)
-        zones.append(_KeepoutZone(hull, None, "SI_XTAL_PROXIMITY", frozenset(exempt)))
+        zones.append(KeepoutZone(hull, None, "SI_XTAL_PROXIMITY", frozenset(exempt)))
     return zones
 
 
 def _collect_si_keepout_zones(
     board: BoardGeometry, exclude_nets: Sequence[str] = ()
-) -> list[_KeepoutZone]:
+) -> list[KeepoutZone]:
     mod = _load_diff_geometry_rules()
     if mod is None or not hasattr(mod, "extract_si_keepout_zones"):
         return _local_xtal_keepout_zones(board, exclude_nets)
@@ -929,7 +729,7 @@ def _collect_si_keepout_zones(
     except Exception:
         return _local_xtal_keepout_zones(board, exclude_nets)
 
-    zones: list[_KeepoutZone] = []
+    zones: list[KeepoutZone] = []
     if not raw_zones:
         return zones
     for item in raw_zones:
@@ -987,7 +787,7 @@ def _collect_si_keepout_zones(
                 )
 
         if geom is not None and not geom.is_empty:
-            zones.append(_KeepoutZone(geom, layer, reason, frozenset(exempt)))
+            zones.append(KeepoutZone(geom, layer, reason, frozenset(exempt)))
     return zones
 
 
@@ -1110,36 +910,36 @@ def _measure_span_net_metrics(
     segs = [
         t
         for t in board.traces
-        if t.net == net and _seg_length(t) > 1.0e-6 and (bbox is None or _segment_in_bbox(t, bbox))
+        if t.net == net and seg_length(t) > 1.0e-6 and (bbox is None or segment_in_bbox(t, bbox))
     ]
     if not segs and bbox is not None:
         # Fallback: include segments intersecting the bbox if midpoint check found none.
-        min_x, min_y, max_x, max_y = _normalize_bbox(bbox)
+        min_x, min_y, max_x, max_y = normalize_bbox(bbox)
         region_box = box(min_x - 1.0e-3, min_y - 1.0e-3, max_x + 1.0e-3, max_y + 1.0e-3)
         segs = [
             t
             for t in board.traces
             if t.net == net
-            and _seg_length(t) > 1.0e-6
+            and seg_length(t) > 1.0e-6
             and LineString((t.start_mm, t.end_mm)).intersects(region_box)
         ]
 
     by_layer: dict[str, float] = {}
     for tr in segs:
-        by_layer[tr.layer] = by_layer.get(tr.layer, 0.0) + _seg_length(tr)
+        by_layer[tr.layer] = by_layer.get(tr.layer, 0.0) + seg_length(tr)
     if not by_layer:
         for tr in board.traces:
             if tr.net == net:
-                by_layer[tr.layer] = by_layer.get(tr.layer, 0.0) + _seg_length(tr)
+                by_layer[tr.layer] = by_layer.get(tr.layer, 0.0) + seg_length(tr)
     if not by_layer:
         cu = board.copper_layers()
         primary_ly = cu[0].name if cu else "TopLayer"
         nominal_w = 0.2
     else:
         primary_ly = max(by_layer.items(), key=lambda kv: (kv[1], kv[0]))[0]
-        nominal_w = _trunk_nominal_width_mm(board, net, primary_ly) or 0.2
+        nominal_w = trunk_nominal_width_mm(board, net, primary_ly) or 0.2
 
-    primary_ps_per_mm, _ = _layer_delay_ps_per_mm(board, primary_ly, nominal_w)
+    primary_ps_per_mm, _ = layer_delay_ps_per_mm(board, primary_ly, nominal_w)
     if length_override_mm is not None and math.isfinite(length_override_mm):
         length_mm = max(0.0, float(length_override_mm))
         return length_mm, length_mm * primary_ps_per_mm, primary_ly, nominal_w, primary_ps_per_mm
@@ -1148,12 +948,12 @@ def _measure_span_net_metrics(
     total_len = 0.0
     total_ps = 0.0
     for tr in segs:
-        seg_l = _seg_length(tr)
+        seg_l = seg_length(tr)
         total_len += seg_l
         key = (tr.layer, round(tr.width_mm, 4))
         ps_pm = cache.get(key)
         if ps_pm is None:
-            ps_pm, _ = _layer_delay_ps_per_mm(board, tr.layer, tr.width_mm)
+            ps_pm, _ = layer_delay_ps_per_mm(board, tr.layer, tr.width_mm)
             cache[key] = ps_pm
         total_ps += seg_l * ps_pm
     return total_len, total_ps, primary_ly, nominal_w, primary_ps_per_mm
@@ -1164,7 +964,7 @@ def _plan_bus_group_path_cumulative(
     nets: tuple[str, ...],
     pair_name: str | None,
     config: MeanderConfig,
-    si_keepouts: Sequence[_KeepoutZone],
+    si_keepouts: Sequence[KeepoutZone],
     all_esd_pairs: Sequence[_EsdPinPairInfo],
     target_esd_meta: tuple[dict[str, Any], ...],
 ) -> MeanderPlan:
@@ -1178,15 +978,15 @@ def _plan_bus_group_path_cumulative(
         by_layer: dict[str, float] = {}
         for tr in board.traces:
             if tr.net == net:
-                by_layer[tr.layer] = by_layer.get(tr.layer, 0.0) + _seg_length(tr)
+                by_layer[tr.layer] = by_layer.get(tr.layer, 0.0) + seg_length(tr)
         if by_layer:
             ly = max(by_layer.items(), key=lambda kv: (kv[1], kv[0]))[0]
-            nw = _trunk_nominal_width_mm(board, net, ly) or 0.2
+            nw = trunk_nominal_width_mm(board, net, ly) or 0.2
         else:
             cu = board.copper_layers()
             ly = cu[0].name if cu else "TopLayer"
             nw = 0.2
-        ps_per_mm, _ = _layer_delay_ps_per_mm(board, ly, nw)
+        ps_per_mm, _ = layer_delay_ps_per_mm(board, ly, nw)
         net_metrics[net] = (d_ps, ly, nw, ps_per_mm)
 
     delays = [net_metrics[n][0] for n in nets]
@@ -1196,7 +996,7 @@ def _plan_bus_group_path_cumulative(
 
     shortest_net = min(nets, key=lambda n: net_metrics[n][0])
     _, rep_ly, rep_nw, rep_ps_per_mm = net_metrics[shortest_net]
-    before_delta_mm = before_skew_ps / rep_ps_per_mm if rep_ps_per_mm > _EPS else 0.0
+    before_delta_mm = before_skew_ps / rep_ps_per_mm if rep_ps_per_mm > EPS else 0.0
 
     eff_target_skew_ps = config.target_skew_ps
     if eff_target_skew_ps is None and config.target_delta_mm is None:
@@ -1209,7 +1009,7 @@ def _plan_bus_group_path_cumulative(
             "tolerance_mm": round(
                 max(
                     (eff_target_skew_ps / rep_ps_per_mm)
-                    if eff_target_skew_ps is not None and rep_ps_per_mm > _EPS
+                    if eff_target_skew_ps is not None and rep_ps_per_mm > EPS
                     else 0.0,
                     config.acceptable_tolerance_mm,
                 ),
@@ -1259,14 +1059,14 @@ def _plan_bus_group_path_cumulative(
         deficit_ps = max(0.0, max_delay_ps - d_ps)
         if config.target_delta_mm is not None:
             needed_mm = float(config.target_delta_mm) + (
-                deficit_ps / ps_pm if ps_pm > _EPS else 0.0
+                deficit_ps / ps_pm if ps_pm > EPS else 0.0
             )
         else:
-            needed_mm = deficit_ps / ps_pm if ps_pm > _EPS else 0.0
+            needed_mm = deficit_ps / ps_pm if ps_pm > EPS else 0.0
         if needed_mm <= config.length_tolerance_mm:
             continue
         total_target_delta += needed_mm
-        p_net, e_net, a_net, _, _, w_net, blk_net = _plan_net_delta(
+        p_net, e_net, a_net, _, _, w_net, blk_net = plan_net_delta(
             working_board,
             net,
             needed_mm,
@@ -1295,7 +1095,7 @@ def _plan_bus_group_path_cumulative(
     ordered_patches = tuple((*via_first, *meander_rest))
 
     after_skew_ps = max(after_delays.values()) - min(after_delays.values())
-    after_delta_mm = after_skew_ps / rep_ps_per_mm if rep_ps_per_mm > _EPS else 0.0
+    after_delta_mm = after_skew_ps / rep_ps_per_mm if rep_ps_per_mm > EPS else 0.0
 
     if not ordered_patches:
         status = "blocked" if blocked_reasons else "already_matched"
@@ -1364,7 +1164,7 @@ def _plan_per_span_meanders(
     nets: tuple[str, ...],
     pair_name: str | None,
     config: MeanderConfig,
-    si_keepouts: Sequence[_KeepoutZone],
+    si_keepouts: Sequence[KeepoutZone],
     target_esd_meta: tuple[dict[str, Any], ...],
 ) -> MeanderPlan | None:
     """Independently equalize tunable trunk spans and sibling branch groups inside their bboxes."""
@@ -1508,7 +1308,7 @@ def _plan_per_span_meanders(
                 )
                 return
             total_target_delta_mm += target_d
-            p_n, e_n, a_n, _, _, w_n, blk_n = _plan_net_delta(
+            p_n, e_n, a_n, _, _, w_n, blk_n = plan_net_delta(
                 working_board,
                 net,
                 target_d,
@@ -1562,7 +1362,7 @@ def _plan_per_span_meanders(
         unit_before_skew_ps = max_delay_ps - min_delay_ps
         min_entry = min(measured, key=lambda m: m[4])
         unit_ps_pm = min_entry[7] or rep_ps_per_mm or 6.5
-        unit_before_delta_mm = unit_before_skew_ps / unit_ps_pm if unit_ps_pm > _EPS else 0.0
+        unit_before_delta_mm = unit_before_skew_ps / unit_ps_pm if unit_ps_pm > EPS else 0.0
 
         max_before_skew_ps = max(max_before_skew_ps, unit_before_skew_ps)
         max_before_delta_mm = max(max_before_delta_mm, unit_before_delta_mm)
@@ -1574,7 +1374,7 @@ def _plan_per_span_meanders(
                 "tolerance_mm": round(
                     max(
                         (eff_skew_ps / unit_ps_pm)
-                        if eff_skew_ps is not None and unit_ps_pm > _EPS
+                        if eff_skew_ps is not None and unit_ps_pm > EPS
                         else 0.0,
                         config.acceptable_tolerance_mm,
                     ),
@@ -1646,7 +1446,7 @@ def _plan_per_span_meanders(
                     _,
                     w_c,
                     blk_c,
-                ) = _plan_coupled_concentric_meander(
+                ) = plan_coupled_concentric_meander(
                     working_board,
                     pos_n,
                     neg_n,
@@ -1690,7 +1490,7 @@ def _plan_per_span_meanders(
                     after_neg_ps = d_neg_ps + ach_neg * ps_neg
                     unit_after_skew_ps = abs(after_pos_ps - after_neg_ps)
                     unit_after_delta_mm = (
-                        unit_after_skew_ps / unit_ps_pm if unit_ps_pm > _EPS else 0.0
+                        unit_after_skew_ps / unit_ps_pm if unit_ps_pm > EPS else 0.0
                     )
                     max_after_skew_ps = max(max_after_skew_ps, unit_after_skew_ps)
                     max_after_delta_mm = max(max_after_delta_mm, unit_after_delta_mm)
@@ -1721,7 +1521,7 @@ def _plan_per_span_meanders(
             sid = str(ld.get("span_id") or unit_label)
             role = str(ld.get("role") or "trunk")
             deficit_ps = max(0.0, max_delay_ps - delay_ps)
-            needed_mm = deficit_ps / ps_pm if ps_pm > _EPS else 0.0
+            needed_mm = deficit_ps / ps_pm if ps_pm > EPS else 0.0
             if config.target_delta_mm is not None and config.mode == "coupled_meander":
                 needed_mm += float(config.target_delta_mm)
             if needed_mm <= config.length_tolerance_mm:
@@ -1730,7 +1530,7 @@ def _plan_per_span_meanders(
             total_target_delta_mm += needed_mm
             ld_nets = [str(n) for n in (ld.get("nets") or ())]
             partner = next((n for n in ld_nets if n != net), None) if len(ld_nets) == 2 else None
-            p_n, e_n, a_n, _, _, w_n, blk_n = _plan_net_delta(
+            p_n, e_n, a_n, _, _, w_n, blk_n = plan_net_delta(
                 working_board,
                 net,
                 needed_mm,
@@ -1761,7 +1561,7 @@ def _plan_per_span_meanders(
 
         after_delays = list(after_by_idx.values())
         unit_after_skew_ps = max(after_delays) - min(after_delays)
-        unit_after_delta_mm = unit_after_skew_ps / unit_ps_pm if unit_ps_pm > _EPS else 0.0
+        unit_after_delta_mm = unit_after_skew_ps / unit_ps_pm if unit_ps_pm > EPS else 0.0
         max_after_skew_ps = max(max_after_skew_ps, unit_after_skew_ps)
         max_after_delta_mm = max(max_after_delta_mm, unit_after_delta_mm)
 
@@ -1787,7 +1587,7 @@ def _plan_per_span_meanders(
         sid = str(ld.get("span_id") or "trunk")
         bb_raw = ld.get("bbox_mm")
         bb = (
-            _normalize_bbox(bb_raw)
+            normalize_bbox(bb_raw)
             if isinstance(bb_raw, (list, tuple)) and len(bb_raw) == 4
             else None
         )
@@ -1802,7 +1602,7 @@ def _plan_per_span_meanders(
         for ld in group_ledgers:
             bb_raw = ld.get("bbox_mm")
             bb = (
-                _normalize_bbox(bb_raw)
+                normalize_bbox(bb_raw)
                 if isinstance(bb_raw, (list, tuple)) and len(bb_raw) == 4
                 else None
             )
@@ -2081,15 +1881,15 @@ def plan_meander(board: BoardGeometry, config: MeanderConfig) -> MeanderPlan:
         by_layer: dict[str, float] = {}
         for tr in board.traces:
             if tr.net == net:
-                by_layer[tr.layer] = by_layer.get(tr.layer, 0.0) + _seg_length(tr)
+                by_layer[tr.layer] = by_layer.get(tr.layer, 0.0) + seg_length(tr)
         if not by_layer:
             cu = board.copper_layers()
             ly = cu[0].name if cu else "TopLayer"
             nw = 0.2
         else:
             ly = max(by_layer.items(), key=lambda kv: (kv[1], kv[0]))[0]
-            nw = _trunk_nominal_width_mm(board, net, ly) or 0.2
-        ps_per_mm, _ = _layer_delay_ps_per_mm(board, ly, nw)
+            nw = trunk_nominal_width_mm(board, net, ly) or 0.2
+        ps_per_mm, _ = layer_delay_ps_per_mm(board, ly, nw)
         return ly, nw, ps_per_mm
 
     if config.mode == "single_net":
@@ -2139,7 +1939,7 @@ def plan_meander(board: BoardGeometry, config: MeanderConfig) -> MeanderPlan:
                 esd_pin_pairs=target_esd_meta,
             )
 
-        patches, edits, achieved, used_w, used_ly, warns, blocked = _plan_net_delta(
+        patches, edits, achieved, used_w, used_ly, warns, blocked = plan_net_delta(
             board, net, target_delta, None, config, si_keepouts, f"meander-{net}"
         )
         if blocked:
@@ -2206,8 +2006,8 @@ def plan_meander(board: BoardGeometry, config: MeanderConfig) -> MeanderPlan:
     ly, nw, ps_per_mm = _primary_layer_and_speed(shorter_net)
     before_delta_mm = (
         before_skew_ps / ps_per_mm
-        if ps_per_mm > _EPS
-        else abs(_net_length_mm(board, longer_net) - _net_length_mm(board, shorter_net))
+        if ps_per_mm > EPS
+        else abs(net_length_mm(board, longer_net) - net_length_mm(board, shorter_net))
     )
 
     eff_target_skew_ps = config.target_skew_ps
@@ -2224,7 +2024,7 @@ def plan_meander(board: BoardGeometry, config: MeanderConfig) -> MeanderPlan:
             "tolerance_mm": round(
                 max(
                     (eff_target_skew_ps / ps_per_mm)
-                    if eff_target_skew_ps is not None and ps_per_mm > _EPS
+                    if eff_target_skew_ps is not None and ps_per_mm > EPS
                     else 0.0,
                     config.acceptable_tolerance_mm,
                 ),
@@ -2282,7 +2082,7 @@ def plan_meander(board: BoardGeometry, config: MeanderConfig) -> MeanderPlan:
                 esd_pin_pairs=target_esd_meta,
             )
 
-        patches, edits, achieved, used_w, used_ly, warns, blocked = _plan_net_delta(
+        patches, edits, achieved, used_w, used_ly, warns, blocked = plan_net_delta(
             board,
             shorter_net,
             needed_delta,
@@ -2437,7 +2237,7 @@ def plan_meander(board: BoardGeometry, config: MeanderConfig) -> MeanderPlan:
         ly_c,
         warns_c,
         blk_c,
-    ) = _plan_coupled_concentric_meander(
+    ) = plan_coupled_concentric_meander(
         board,
         pos_net,
         neg_net,
@@ -2521,7 +2321,7 @@ def plan_meander(board: BoardGeometry, config: MeanderConfig) -> MeanderPlan:
     delta_shorter = base_delta + before_delta_mm
     delta_longer = base_delta
 
-    p1, e1, a1, w1, ly1, warns1, blk1 = _plan_net_delta(
+    p1, e1, a1, w1, ly1, warns1, blk1 = plan_net_delta(
         board,
         shorter_net,
         delta_shorter,
@@ -2555,7 +2355,7 @@ def plan_meander(board: BoardGeometry, config: MeanderConfig) -> MeanderPlan:
         )
 
     board_after_1, _ = apply_patches_to_geometry(board, p1)
-    p2, e2, a2, w2, ly2, warns2, blk2 = _plan_net_delta(
+    p2, e2, a2, w2, ly2, warns2, blk2 = plan_net_delta(
         board_after_1,
         longer_net,
         delta_longer,
@@ -2693,7 +2493,7 @@ def _find_esd_bridging_trace_indices(
     net_segs = [
         (idx, tr)
         for idx, tr in enumerate(board.traces)
-        if tr.net == ep.net and _seg_length(tr) > 1.0e-6
+        if tr.net == ep.net and seg_length(tr) > 1.0e-6
     ]
     if not net_segs:
         return []
@@ -2753,7 +2553,7 @@ def _find_esd_bridging_trace_indices(
                 continue
             n0 = (tr.layer, *_qpt(tr.start_mm))
             n1 = (tr.layer, *_qpt(tr.end_mm))
-            seg_l = _seg_length(tr)
+            seg_l = seg_length(tr)
             _add_edge(n0, n1, seg_l, idx)
             active_nodes.extend((n0, n1))
 
@@ -2974,8 +2774,8 @@ def plan_esd_and_crystal_fixes(board: BoardGeometry) -> list[AdditivePatch]:
 
         # Check idempotency: emit only if internal vias, intruding pours, or missing keepouts exist.
         has_intruding_poly = any(
-            any(_on_layer(ly, poly.layer) or _on_layer(poly.layer, ly) for ly in wanted_layers)
-            and _region(poly.exterior_mm, poly.holes_mm).intersection(ko_box).area > 1.0e-7
+            any(on_layer(ly, poly.layer) or on_layer(poly.layer, ly) for ly in wanted_layers)
+            and region(poly.exterior_mm, poly.holes_mm).intersection(ko_box).area > 1.0e-7
             for poly in board.polygons
         )
         core_check = body_box.buffer(-1.0e-3)
@@ -2984,7 +2784,7 @@ def plan_esd_and_crystal_fixes(board: BoardGeometry) -> list[AdditivePatch]:
         missing_ko = False
         for ly in wanted_layers:
             covered = any(
-                _on_layer(ly, ko.layer) and _region(ko.exterior_mm).covers(core_check)
+                on_layer(ly, ko.layer) and region(ko.exterior_mm).covers(core_check)
                 for ko in board.keepouts
             )
             if not covered:
@@ -3104,7 +2904,7 @@ def plan_pad_teardrop_pour(
 
     min_dim = min(float(target_pad.width_mm), float(target_pad.height_mm))
     max_dim = max(float(target_pad.width_mm), float(target_pad.height_mm))
-    scene = _meander_corridor_scene(board)
+    scene = meander_corridor_scene(board)
     min_w = scene.limits.minimum
     # Keep fan trace width strictly within pad dimension so round caps never overhang the SMD pad.
     line_w = max(min(min_w, 0.9 * min_dim), min(0.8 * min_dim, 0.35))
