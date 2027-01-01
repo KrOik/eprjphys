@@ -662,6 +662,9 @@ def apply_device_thermal_overrides(
             "theta_ja_c_per_w",
             "theta_jb_c_per_w",
             "theta_jc_c_per_w",
+            "theta_jc_bottom_c_per_w",
+            "psi_jt_c_per_w",
+            "psi_jb_c_per_w",
             "heatsink_rth_c_per_w",
             "tj_max_c",
         ):
@@ -700,6 +703,24 @@ def apply_device_thermal_overrides(
             if tms:
                 updates["thermal_basis"] = tms
                 updates.setdefault("thermal_source", "user")
+        if "interconnect_mode" in raw_spec and raw_spec["interconnect_mode"] is not None:
+            ic_mode = raw_spec["interconnect_mode"]
+            if ic_mode not in ("auto", "legacy_2r"):
+                raise ValueError(
+                    f"device_thermal_overrides.{ref}.interconnect_mode must be 'auto' or 'legacy_2r'."
+                )
+            updates["interconnect_mode"] = ic_mode
+        if "interconnect" in raw_spec and raw_spec["interconnect"] is not None:
+            raw_ic = raw_spec["interconnect"]
+            if not isinstance(raw_ic, Mapping):
+                raise ValueError(f"device_thermal_overrides.{ref}.interconnect must be a mapping.")
+            from eprjphys.orchestration.thermal_schemas import InterconnectConfigInput
+
+            ic_clean = InterconnectConfigInput.model_validate(dict(raw_ic)).model_dump(
+                mode="json", exclude_none=True
+            )
+            if ic_clean:
+                updates["interconnect"] = ic_clean
         if "pad_heat_only" in raw_spec and raw_spec["pad_heat_only"] is not None:
             if not isinstance(raw_spec["pad_heat_only"], bool):
                 raise ValueError(f"device_thermal_overrides.{ref}.pad_heat_only must be a boolean.")
@@ -708,6 +729,11 @@ def apply_device_thermal_overrides(
                     theta_ja_c_per_w=None,
                     theta_jb_c_per_w=None,
                     theta_jc_c_per_w=None,
+                    theta_jc_bottom_c_per_w=None,
+                    psi_jt_c_per_w=None,
+                    psi_jb_c_per_w=None,
+                    interconnect_mode=None,
+                    interconnect=None,
                     heatsink_rth_c_per_w=None,
                     tj_max_c=None,
                     package_family=None,
