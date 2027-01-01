@@ -30,7 +30,7 @@ def _post_json(base: str, path: str, payload: dict[str, Any]) -> tuple[int, dict
 def test_wave195_study_routes_roundtrip() -> None:
     srv = BridgeServer(("127.0.0.1", 0))
     base = f"http://127.0.0.1:{srv.server_address[1]}"
-    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     th.start()
     try:
         code, r1 = _post_json(base, "/api/v1/study/adaptive-gci-2d", {"neck_width_mm": 0.6})

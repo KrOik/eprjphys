@@ -631,9 +631,14 @@ def test_recovery_and_interleaving():
         assert np.all(wave[np.arange(1, 21) % 3 != 0] == 0)
 
 
+@pytest.fixture(scope="module")
+def demo_board():
+    return load_board_cached(Path("src/eprjphys/demo/eprjphys_demo.epro2"))
+
+
 @pytest.mark.integration
-def test_receiver_reciprocity():
-    b = load_board_cached(Path("src/eprjphys/demo/eprjphys_demo.epro2"))
+def test_receiver_reciprocity(demo_board):
+    b = demo_board
     data = solve_crosstalk(b, {"harmonics": 20, "receivers": {"USB_DP": {"family": "open_drain"}}})
     victims = data["sources"][0]["victims"]
     assert victims

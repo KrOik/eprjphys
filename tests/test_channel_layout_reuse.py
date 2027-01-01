@@ -53,8 +53,25 @@ def test_incremental_receiver_is_identical_to_fresh_full_solution(pair):
         old = current
 
 
-def test_cache_keys_and_detached_results(monkeypatch):
-    b = coupon()
+@pytest.fixture(scope="module")
+def coupon_board():
+    return coupon()
+
+
+@pytest.fixture(scope="module")
+def spokes_board():
+    return _spokes()
+
+
+@pytest.fixture(scope="module")
+def demo_bytes() -> bytes:
+    from eprjphys.demo import demo_board_bytes
+
+    return demo_board_bytes()
+
+
+def test_cache_keys_and_detached_results(monkeypatch, coupon_board):
+    b = coupon_board
     c = studies.ChannelCache()
     scans = []
     solves = []
@@ -109,8 +126,8 @@ def test_cache_keys_and_detached_results(monkeypatch):
         assert len(scans) == 6
 
 
-def test_layout_measurements_replay_only_pure_limits(monkeypatch):
-    board = _spokes()
+def test_layout_measurements_replay_only_pure_limits(monkeypatch, spokes_board):
+    board = spokes_board
     cache = review.LayoutCache()
     contexts = []
     original = review.LayoutContext
@@ -138,8 +155,8 @@ def test_layout_measurements_replay_only_pure_limits(monkeypatch):
     assert updated == run(LAY_PAD_SPOKES=0.1)
 
 
-def test_mounting_and_layout_share_only_raw_geometry():
-    board = _spokes()
+def test_mounting_and_layout_share_only_raw_geometry(spokes_board):
+    board = spokes_board
     cache = mounts.MountingCache()
     with cache.scope(board):
         index = mounts.MountingIndex(board, {"F.Cu": 0, "B.Cu": 1})
@@ -152,8 +169,8 @@ def test_mounting_and_layout_share_only_raw_geometry():
     assert CopperInputs.current(board) is None
 
 
-def test_overlapping_mounting_batches_extend_same_index():
-    board = coupon()
+def test_overlapping_mounting_batches_extend_same_index(coupon_board):
+    board = coupon_board
     z = {"S": 0, "G": 0.2, "P": 1}
     p, g = board.pads[:2]
     pairs = [(replace(p, refdes=f"C{i}"), replace(g, refdes=f"C{i}")) for i in range(30)]
@@ -185,12 +202,12 @@ def test_dynamic_batches_preserve_order_and_all_receiver_fields():
     )
 
 
-def test_cancelled_mounting_drops_unfinished_work():
+def test_cancelled_mounting_drops_unfinished_work(coupon_board):
     from threading import Event
 
     from eprjphys.solvers.worker_runner import SolverWorkerError, current_cancel
 
-    b = coupon()
+    b = coupon_board
     z = {"S": 0, "G": 0.2, "P": 1}
     p, g = b.pads[:2]
     pairs = [(replace(p, refdes=f"C{i}"), replace(g, refdes=f"C{i}")) for i in range(26)]
@@ -213,9 +230,7 @@ def test_cancelled_mounting_drops_unfinished_work():
         current_cancel.reset(token)
 
 
-def test_server_cache_used_on_receiver_edit_and_cleared(server, monkeypatch):
-    from eprjphys.demo import demo_board_bytes
-
+def test_server_cache_used_on_receiver_edit_and_cleared(server, monkeypatch, demo_bytes):
     calls = []
     original = studies._lanes
 
@@ -224,7 +239,7 @@ def test_server_cache_used_on_receiver_edit_and_cleared(server, monkeypatch):
         return original(*a, **kw)
 
     monkeypatch.setattr(studies, "_lanes", count)
-    t = _request(server, "inspect?filename=demo.epro2", demo_board_bytes())["board_token"]
+    t = _request(server, "inspect?filename=demo.epro2", demo_bytes)["board_token"]
     req = dict(board_token=t, force_refresh=True)
 
     def run(jitter):
