@@ -37,7 +37,6 @@ from .analysis import (
     _build_provenance,
     _dc_plan,
     _extract_phase3_request_options,
-    _finalize_analysis_summary,
     _screening_context,
 )
 from .cache import (
@@ -49,21 +48,13 @@ from .cache import (
     _ReturnPathCache,
 )
 from .common import (
+    CACHE_ITEM_CAP,
     BoardTokenNotFoundError,
-    _board_bbox_list,
-    _mm_to_mil,
-    _q0,
-    _stamp_performance_metadata,
-    _zoom_box_mil,
 )
 from .findings import (
-    _append_manual_layout_findings,
     _audit_geometry_key,
     _bridge_constraints,
-    _build_device_junctions_summary,
-    _build_device_tj_findings,
     _build_rule_thresholds,
-    _build_temp_finding,
     _extract_layout_limit_overrides,
     _filter_low_speed_crossings,
     _format_patches_payload,
@@ -71,12 +62,27 @@ from .findings import (
     _run_or_get_cached_layout_audit,
 )
 from .heatmaps import (
-    _analysis_primary_layer,
     _build_heatmaps_payload_from_dicts,
     _scan_board_impedance_cached,
     _serialize_impedance_summary,
 )
 from .inspect import _resolve_cached_rail_inputs
+from .postprocess import (
+    NormalizedCoupledResult,
+    NormalizedIrResult,
+    NormalizedReturnPath,
+    NormalizedSolverOutput,
+    NormalizedViaCheck,
+    _assemble_findings_payload,
+    _build_analysis_summary_and_payload,
+    _build_hotspots_payload,
+    _build_rp_cache_key,
+    _build_vias_payload,
+    _extract_impedance_overrides,
+    _resolve_rp_merge_radius_mm,
+    _serialize_heat_sources,
+    _serialize_thermal_materials,
+)
 
 
 def _reconstruct_via_currents(raw_vias: list[dict[str, Any]]) -> list[ViaCurrentResult]:
@@ -225,7 +231,7 @@ def _analyze_cached_board_via_worker(
         "total_current_a": current_a,
         "dx_mm": dx_mm,
         "dy_mm": dx_mm,
-        "top_n_hotspots": top_n,
+        "top_n_hotspots": max(top_n, CACHE_ITEM_CAP),
         "auto_coarsen": True,
         "ignore_disconnected_sinks": not bool(req.get("strict_connectivity", False)),
     }
@@ -256,17 +262,24 @@ def _analyze_cached_board_via_worker(
 
     force_refresh_worker = bool(req.get("force_refresh", False))
     perf_active = bool(perf_budget is not None and perf_budget.enabled)
+    rule_overrides_map = (
+        req.get("rule_overrides") if isinstance(req.get("rule_overrides"), dict) else None
+    )
+    thresholds = _build_rule_thresholds(rule_overrides_map)
+    rp_merge_radius_mm = _resolve_rp_merge_radius_mm(thresholds)
     audit_key = _audit_geometry_key(geometry_hash, entry.intent)
-    rp_cache_key = f"{audit_key}:perf" if perf_active else audit_key
+    rp_cache_key = _build_rp_cache_key(
+        audit_key, perf_active=perf_active, rp_merge_radius_mm=rp_merge_radius_mm
+    )
+    imp_overrides = (
+        _extract_impedance_overrides(rule_overrides_map) if not skip_return_path else {}
+    )
 
     def _run_primary_solve() -> tuple[
         dict[str, Any] | None,
         dict[str, Any],
         dict[str, Any] | None,
-        list[dict[str, Any]],
-        int,
-        int,
-        float | None,
+        NormalizedViaCheck,
     ]:
         if coupled:
             c_dict = solver_runner.run(
@@ -278,16 +291,8 @@ def _analyze_cached_board_via_worker(
             )
             c_ir = c_dict["final_ir_result"]
             c_th = c_dict["thermal_result"]
-            v_rep = c_dict["via_check"]
-            v_top = list(v_rep.get("top_overloaded", ()))
-            v_cnt = int(v_rep.get("overloaded_count", 0))
-            w_cnt = int(v_rep.get("warning_count", 0))
-            p_temp = (
-                round(float(c_th["peak_temp_c"]), 3)
-                if c_th.get("peak_temp_c") is not None
-                else None
-            )
-            return c_dict, c_ir, c_th, v_top, v_cnt, w_cnt, p_temp
+            via_check = NormalizedViaCheck.from_worker(c_dict["via_check"])
+            return c_dict, c_ir, c_th, via_check
         d_ir = solver_runner.run(
             "dc_ir_25d",
             "solve_from_board",
@@ -296,7 +301,7 @@ def _analyze_cached_board_via_worker(
             include_fields=True,
         )
         v_objs = _reconstruct_via_currents(list(d_ir.get("via_currents", ())))
-        rule_ov = req.get("rule_overrides") if isinstance(req.get("rule_overrides"), dict) else {}
+        rule_ov = rule_overrides_map or {}
         via_kw: dict[str, float] = {}
         if rule_ov.get("via_target_temp_rise_c") is not None:
             via_kw["target_temp_rise_c"] = float(rule_ov["via_target_temp_rise_c"])
@@ -307,15 +312,7 @@ def _analyze_cached_board_via_worker(
         v_rep_obj = check_via_currents(
             v_objs, ambient_temp_c=ambient_temp_c, top_n=top_n, **via_kw
         )
-        return (
-            None,
-            d_ir,
-            None,
-            [asdict(v) for v in v_rep_obj.top_overloaded],
-            int(v_rep_obj.overloaded_count),
-            int(v_rep_obj.warning_count),
-            None,
-        )
+        return None, d_ir, None, NormalizedViaCheck.from_inproc(v_rep_obj)
 
     def _run_safe_envelope() -> dict[str, Any]:
         if precomputed_safe_current is not None:
@@ -341,7 +338,7 @@ def _analyze_cached_board_via_worker(
         raw_rp = solver_runner.run(
             "return_path",
             "scan_board",
-            {"board": board_dict},
+            {"board": board_dict, "merge_radius_mm": rp_merge_radius_mm},
             timeout_ms=worker_timeout_ms,
         )
         crossings = _reconstruct_return_path_crossings(list(raw_rp.get("crossings", ())))
@@ -391,31 +388,7 @@ def _analyze_cached_board_via_worker(
             device_powers=options.get("device_powers_w"),
         )
         if heat_sources:
-            solver_payload["heat_sources"] = [
-                {
-                    "name": hs.name,
-                    "layer": hs.layer,
-                    "region": list(hs.region),
-                    "power_w": float(hs.power_w),
-                    "theta_ja_c_per_w": hs.theta_ja_c_per_w,
-                    "theta_jb_c_per_w": hs.theta_jb_c_per_w,
-                    "theta_jc_c_per_w": hs.theta_jc_c_per_w,
-                    "heatsink_rth_c_per_w": hs.heatsink_rth_c_per_w,
-                    "tj_max_c": hs.tj_max_c,
-                    "body_area_mm2": hs.body_area_mm2,
-                    "epad_region": list(hs.epad_region) if hs.epad_region is not None else None,
-                    "contact_wkb_hex": hs.contact_wkb_hex,
-                    "jesd51_footprint_coupling": hs.jesd51_footprint_coupling,
-                    "theta_jc_bottom_c_per_w": hs.theta_jc_bottom_c_per_w,
-                    "psi_jt_c_per_w": hs.psi_jt_c_per_w,
-                    "psi_jb_c_per_w": hs.psi_jb_c_per_w,
-                    "pad_groups": asdict(hs.pad_groups) if hs.pad_groups is not None else None,
-                    "interconnect": (
-                        asdict(hs.interconnect) if hs.interconnect is not None else None
-                    ),
-                }
-                for hs in heat_sources
-            ]
+            solver_payload["heat_sources"] = _serialize_heat_sources(heat_sources)
         has_th_env = (
             getattr(eff_intent, "thermal_env", None) is not None
             or options.get("thermal_env") is not None
@@ -427,29 +400,7 @@ def _analyze_cached_board_via_worker(
             # Pass board=None so stackup coatings are applied once inside the worker's
             # solve_coupled_electro_thermal_from_board (avoiding double-counted mask Rth).
             mats = build_shared_thermal_materials(None, eff_env, ambient_temp_c=ambient_temp_c)
-            solver_payload["materials"] = {
-                "k_cu_w_per_mk": mats.k_cu_w_per_mk,
-                "k_fr4_xy_w_per_mk": mats.k_fr4_xy_w_per_mk,
-                "k_fr4_z_w_per_mk": mats.k_fr4_z_w_per_mk,
-                "h_conv_top_w_per_m2k": mats.h_conv_top_w_per_m2k,
-                "h_conv_bottom_w_per_m2k": mats.h_conv_bottom_w_per_m2k,
-                "emissivity": mats.emissivity,
-                "include_radiation": mats.include_radiation,
-                "use_temp_dependent_convection": mats.use_temp_dependent_convection,
-                "convection_char_length_m": mats.convection_char_length_m,
-                "convection_orientation": mats.convection_orientation,
-                "airflow_m_per_s": mats.airflow_m_per_s,
-                "airflow_side": mats.airflow_side,
-                "forced_h_conv_top_override_w_per_m2k": (
-                    mats.forced_h_conv_top_override_w_per_m2k
-                ),
-                "forced_h_conv_bottom_override_w_per_m2k": (
-                    mats.forced_h_conv_bottom_override_w_per_m2k
-                ),
-                "coating_top_m2k_per_w": mats.coating_top_m2k_per_w,
-                "coating_bottom_m2k_per_w": mats.coating_bottom_m2k_per_w,
-                "small_board_convection": mats.small_board_convection,
-            }
+            solver_payload["materials"] = _serialize_thermal_materials(mats)
             solver_payload["edge_cooling"] = bool(eff_env.edge_cooling)
             solver_payload["connector_cooling"] = bool(eff_env.connector_cooling)
             if eff_env.connector_conductance_w_per_k:
@@ -500,15 +451,7 @@ def _analyze_cached_board_via_worker(
                 else None
             )
             try:
-                (
-                    coupled_dict,
-                    ir_dict,
-                    thermal_dict,
-                    via_top_overloaded,
-                    overloaded_vias_count,
-                    warning_vias_count,
-                    peak_temp_c,
-                ) = fut_primary.result()
+                coupled_dict, ir_dict, thermal_dict, via_check = fut_primary.result()
                 safe_current = (
                     fut_env.result() if fut_env is not None else precomputed_safe_current
                 )
@@ -520,129 +463,89 @@ def _analyze_cached_board_via_worker(
                         f.cancel()
                 raise
     else:
-        (
-            coupled_dict,
-            ir_dict,
-            thermal_dict,
-            via_top_overloaded,
-            overloaded_vias_count,
-            warning_vias_count,
-            peak_temp_c,
-        ) = _run_primary_solve()
+        coupled_dict, ir_dict, thermal_dict, via_check = _run_primary_solve()
         safe_current = _run_safe_envelope()
         if not skip_return_path:
             _, rp_screened_escapes, rp_crossings_objs = _run_rp_worker()
 
+    ir_norm = NormalizedIrResult.from_worker(
+        ir_dict, default_dx_mm=dx_mm, default_voltage_v=voltage_v
+    )
+    coupled_norm = NormalizedCoupledResult.from_worker(coupled_dict, thermal_dict)
+    target_net_traces = tuple(t for t in board.traces if t.net == target_net)
+
     ir_hs = [
         IrDropHotspot(
             net=target_net,
-            layer=str(h["layer"]),
-            x_mm=float(h["x_mm"]),
-            y_mm=float(h["y_mm"]),
-            current_density_a_per_mm2=float(h["current_density_a_per_mm2"]),
-            ir_drop_mv=float(h["ir_drop_mv"]),
+            layer=h.layer,
+            x_mm=h.x_mm,
+            y_mm=h.y_mm,
+            current_density_a_per_mm2=h.current_density_a_per_mm2,
+            ir_drop_mv=h.ir_drop_mv,
         )
-        for h in ir_dict.get("hotspots", ())
+        for h in ir_norm.hotspots
     ]
     th_hs = (
         [
             PatchThermalHotspot(
-                layer=str(h["layer"]),
-                x_mm=float(h["x_mm"]),
-                y_mm=float(h["y_mm"]),
-                temp_c=float(h["temperature_c"]),
-                temp_rise_c=float(h["temp_rise_c"]),
+                layer=str(h.layer or ""),
+                x_mm=h.x_mm,
+                y_mm=h.y_mm,
+                temp_c=h.temperature_c,
+                temp_rise_c=h.temp_rise_c,
                 net=target_net,
             )
-            for h in thermal_dict.get("hotspots", ())
-            if float(h.get("temp_rise_c", 0.0)) >= 5.0
+            for h in coupled_norm.thermal_result.hotspots
+            if h.temp_rise_c >= 5.0
         ]
-        if thermal_dict is not None
+        if coupled_norm is not None
         else []
     )
-    via_pad_lookup = {
-        (round(float(v["x_mm"]), 3), round(float(v["y_mm"]), 3)): float(v["pad_mm"])
-        for v in ir_dict.get("via_currents", ())
-    }
+    via_pad_lookup = {(round(v.x_mm, 3), round(v.y_mm, 3)): v.pad_mm for v in ir_norm.via_currents}
     ov_specs = [
         OverloadedViaSpec(
-            net=str(v.get("net") or target_net),
-            x_mm=float(v["x_mm"]),
-            y_mm=float(v["y_mm"]),
-            start_layer=str(v["start_layer"]),
-            end_layer=str(v["end_layer"]),
-            current_a=float(v["abs_current_a"]),
-            utilization_ratio=float(v["utilization"]),
-            drill_mm=float(v["drill_mm"]),
+            net=v.net or target_net,
+            x_mm=v.x_mm,
+            y_mm=v.y_mm,
+            start_layer=v.start_layer,
+            end_layer=v.end_layer,
+            current_a=v.abs_current_a,
+            utilization_ratio=v.utilization,
+            drill_mm=v.drill_mm,
             pad_mm=max(
-                via_pad_lookup.get(
-                    (round(float(v["x_mm"]), 3), round(float(v["y_mm"]), 3)),
-                    float(v["drill_mm"]) * 2.0,
-                ),
-                float(v["drill_mm"]) + 0.25,
+                via_pad_lookup.get((round(v.x_mm, 3), round(v.y_mm, 3)), v.drill_mm * 2.0),
+                v.drill_mm + 0.25,
             ),
         )
-        for v in via_top_overloaded
-        if v.get("status") in {"WARNING", "OVERLOAD"}
+        for v in via_check.assessments
+        if v.status in {"WARNING", "OVERLOAD"}
     ]
-    rule_ov_for_patches = (
-        req.get("rule_overrides") if isinstance(req.get("rule_overrides"), dict) else None
-    )
-    rp_crossings_objs = _filter_low_speed_crossings(rp_crossings_objs, rule_ov_for_patches)
+    rp_crossings_objs = _filter_low_speed_crossings(rp_crossings_objs, rule_overrides_map)
     patch_res = generate_additive_patches(
         board,
         ir_hotspots=ir_hs,
         thermal_hotspots=th_hs,
         overloaded_vias=ov_specs,
         return_path_crossings=rp_crossings_objs,
-        constraints=_bridge_constraints(entry, rule_ov_for_patches),
+        constraints=_bridge_constraints(entry, rule_overrides_map),
     )
 
-    hotspots_payload = [
-        {
-            "rank": int(h["rank"]),
-            "layer": str(h["layer"]),
-            "x_mm": round(float(h["x_mm"]), 3),
-            "y_mm": round(float(h["y_mm"]), 3),
-            "x_mil": _mm_to_mil(float(h["x_mm"])),
-            "y_mil": _mm_to_mil(float(h["y_mm"])),
-            "zoom_box_mil": _zoom_box_mil(float(h["x_mm"]), float(h["y_mm"])),
-            "current_density_a_mm2": round(float(h["current_density_a_per_mm2"]), 3),
-            "drop_mv": round(float(h["ir_drop_mv"]), 3),
-            "reason": (
-                f"Peak |J|={float(h['current_density_a_per_mm2']):.1f} A/mm^2, "
-                f"IR drop={float(h['ir_drop_mv']):.2f} mV on {h['layer']}"
-            ),
-        }
-        for h in list(ir_dict.get("hotspots", ()))[:top_n]
-    ]
-
-    vias_payload = []
-    for v in via_top_overloaded[:top_n]:
-        vx, vy = float(v["x_mm"]), float(v["y_mm"])
-        drill_mm = float(v["drill_mm"])
-        pad_mm = via_pad_lookup.get((round(vx, 3), round(vy, 3)), drill_mm * 2.0)
-        vias_payload.append(
-            {
-                "via_id": str(v["via_id"]),
-                "net": str(v.get("net") or target_net),
-                "x_mm": round(vx, 3),
-                "y_mm": round(vy, 3),
-                "x_mil": _mm_to_mil(vx),
-                "y_mil": _mm_to_mil(vy),
-                "zoom_box_mil": _zoom_box_mil(vx, vy),
-                "current_a": round(float(v["abs_current_a"]), 4),
-                "max_current_a": round(float(v["rated_current_a"]), 4),
-                "utilization": round(float(v["utilization"]), 3),
-                "drill_mm": round(drill_mm, 3),
-                "pad_mm": round(pad_mm, 3),
-            }
-        )
-
-    rule_overrides_map = (
-        req.get("rule_overrides") if isinstance(req.get("rule_overrides"), dict) else None
+    item_cap = max(top_n, CACHE_ITEM_CAP)
+    full_hotspots = _build_hotspots_payload(
+        ir_norm,
+        target_net=target_net,
+        voltage_v=voltage_v,
+        target_net_traces=target_net_traces,
+        thresholds=thresholds,
+        item_cap=item_cap,
     )
-    thresholds = _build_rule_thresholds(rule_overrides_map)
+    full_vias = _build_vias_payload(
+        ir_norm,
+        via_check,
+        target_net=target_net,
+        thresholds=thresholds,
+        item_cap=item_cap,
+    )
     rp_rows = _return_violations(
         rp_crossings_objs, patch_res, thresholds=thresholds, rule_overrides=rule_overrides_map
     )
@@ -659,13 +562,10 @@ def _analyze_cached_board_via_worker(
             audit_key,
             impedance_cache=impedance_cache,
             force_refresh=force_refresh_worker,
+            **imp_overrides,
         )
         impedance_payload = _serialize_impedance_summary(imp_rep, top_n=top_n)
 
-    max_ir_drop_v = float(ir_dict.get("max_ir_drop_v") or 0.0)
-    ref_v = float(ir_dict.get("reference_voltage_v") or voltage_v)
-    max_drop_mv = max_ir_drop_v * 1.0e3
-    min_voltage_v = ref_v - max_ir_drop_v
     if skip_board_audits:
         layout = _deferred_layout_audit_stub()
     else:
@@ -684,170 +584,97 @@ def _analyze_cached_board_via_worker(
             sliced = copy.deepcopy(list(items[:top_n]))
             layout[key] = sliced
             layout[omitted] = int(full_layout.get(omitted, 0)) + (len(items) - len(sliced))
-    findings: list[dict] = []
-    device_junctions_payload: list[dict[str, Any]] | None = None
-    max_junction_temp_c: float | None = None
-    over_temp_devices: int | None = None
-    thermal_runaway_risk = (
-        bool(coupled_dict.get("thermal_runaway_risk", False))
-        if coupled and coupled_dict is not None
-        else False
+
+    findings = _assemble_findings_payload(
+        target_net=target_net,
+        voltage_v=voltage_v,
+        ambient_temp_c=ambient_temp_c,
+        ir=ir_norm,
+        coupled=coupled_norm,
+        hotspots_payload=full_hotspots,
+        vias_payload=full_vias,
+        rp_payload=rp_rows[:item_cap],
+        patches_payload=patches_payload,
+        layout=layout,
+        target_net_traces=target_net_traces,
+        board=board,
+        thresholds=thresholds,
     )
-    coupled_converged = (
-        bool(coupled_dict.get("converged", False))
-        if coupled and coupled_dict is not None
-        else None
-    )
-    if thermal_dict is not None:
-        th_layers = list(thermal_dict.get("layer_names") or ())
-        default_th_layer = str(th_layers[0]) if th_layers else ""
-        th_hotspots = list(thermal_dict.get("hotspots") or ())
-        top_th = th_hotspots[0] if th_hotspots else None
-        temp_finding = _build_temp_finding(
-            target_net=target_net,
-            peak_temp_c=thermal_dict.get("peak_temp_c"),
-            ambient_temp_c=ambient_temp_c,
-            thermal_runaway_risk=thermal_runaway_risk,
-            hotspot_x_mm=float(top_th.get("x_mm", 0.0)) if top_th is not None else 0.0,
-            hotspot_y_mm=float(top_th.get("y_mm", 0.0)) if top_th is not None else 0.0,
-            hotspot_layer=top_th.get("layer") if top_th is not None else None,
-            default_layer=default_th_layer,
-            thresholds=thresholds,
-        )
-        if temp_finding is not None:
-            findings.append(temp_finding)
-        raw_dev_results = list(thermal_dict.get("device_results") or ())
-        (
-            device_junctions_payload,
-            max_junction_temp_c,
-            over_temp_devices,
-        ) = _build_device_junctions_summary(raw_dev_results)
-        findings.extend(
-            _build_device_tj_findings(
-                target_net=target_net,
-                device_results=raw_dev_results,
-                default_layer=default_th_layer,
-                board=board,
-            )
-        )
-    if layout["finding_count"]:
-        _append_manual_layout_findings(findings, layout)
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
     heatmaps = _build_heatmaps_payload_from_dicts(
         ir_dict, thermal_dict, coupled_requested=coupled
     )
-    actual_dx_mm = _q0(float(ir_dict.get("dx_mm") or dx_mm), 4)
-    auto_coarsened = actual_dx_mm > (dx_mm * 1.01)
     split_crossings_total = len(rp_rows)
     precheck_result = plan.result(
-        coupled_dict.get("cold_dc") if coupled else ir_dict.get("dc_reference"),
+        coupled_dict.get("cold_dc") if coupled and coupled_dict is not None else ir_dict.get("dc_reference"),
         coupled=coupled,
     )
-    finalized = _finalize_analysis_summary(
-        target_net=target_net,
-        voltage_v=voltage_v,
-        max_drop_mv=max_drop_mv,
-        peak_j_a_per_mm2=float(ir_dict.get("peak_current_density_a_per_mm2") or 0.0),
-        peak_temp_c=peak_temp_c,
-        ambient_temp_c=ambient_temp_c,
-        overloaded_vias_count=overloaded_vias_count,
-        warning_vias_count=warning_vias_count,
-        split_crossings_count=split_crossings_total,
-        proposed_patches_count=len(patches_payload),
-        island_count=int(ir_dict.get("island_count") or 0),
-        thermal_runaway_risk=thermal_runaway_risk,
-        auto_coarsened=auto_coarsened,
-        actual_dx_mm=actual_dx_mm,
-        thresholds=thresholds,
-        layout=layout,
-        safe_current=safe_current,
-        health_basis=plan.current_purpose,
+    solver_output = NormalizedSolverOutput(
+        ir=ir_norm,
+        via_check=via_check,
+        coupled=coupled_norm,
+        return_path=NormalizedReturnPath(
+            crossings=tuple(rp_crossings_objs),
+            total_crossings=split_crossings_total,
+            screened_via_escapes=rp_screened_escapes if not skip_return_path else 0,
+        ),
         precheck=precheck_result,
-        coupled=coupled,
-        over_temp_devices=over_temp_devices,
-        include_layout_summary_text=False,
-        assess_fn=build_overall_assessment,
     )
-    worker_summary: dict[str, Any] = {
-        "net": target_net,
-        "primary_layer": _analysis_primary_layer(entry, target_net, heatmaps),
-        "safe_current_envelope": safe_current,
-        "health_basis": plan.current_purpose,
-        "health_level": finalized["health_level"],
-        "overall_summary": finalized["overall_summary"],
-        "precheck": precheck_result,
-        "voltage_v": round(voltage_v, 4),
-        "current_a": round(current_a, 4),
-        "max_drop_mv": round(max_drop_mv, 3),
-        "voltage_drop_pct": finalized["voltage_drop_pct"],
-        "min_voltage_v": round(min_voltage_v, 5),
-        "peak_j_a_per_mm2": round(
-            float(ir_dict.get("peak_current_density_a_per_mm2") or 0.0), 3
-        ),
-        "peak_temp_c": peak_temp_c,
-        "max_junction_temp_c": max_junction_temp_c,
-        "over_temp_devices": over_temp_devices,
-        "device_junctions": device_junctions_payload,
-        "thermal_runaway_risk": thermal_runaway_risk,
-        "coupled_converged": coupled_converged,
-        "solver_backend": str(ir_dict.get("solver_used") or "worker"),
-        "overloaded_vias_count": overloaded_vias_count,
-        "warning_vias_count": warning_vias_count,
-        "split_crossings_count": split_crossings_total,
-        "screened_via_escapes": rp_screened_escapes if not skip_return_path else 0,
-        "proposed_patches_count": len(patches_payload),
-        "skipped_sinks": list(ir_dict.get("skipped_sinks", ())),
-        "elapsed_ms": elapsed_ms,
-        "worker_isolated": True,
-        "layout_findings_count": layout["finding_count"],
-        "source_refs": srcs,
-        "sink_refs": snks,
-    }
-    if skip_board_audits:
-        worker_summary["board_audits_deferred"] = True
-
-    payload = {
-        "ok": True,
-        "layout_audit": layout,
-        "findings": findings,
-        "device_junctions": device_junctions_payload,
-        "parse_warnings": list(board.parse_warnings),
-        "summary": worker_summary,
-        "impedance": impedance_payload,
-        "bbox_mm": _board_bbox_list(board),
-        "layers": [layer.name for layer in board.copper_layers()],
-        "hotspots": hotspots_payload,
-        "overloaded_vias": vias_payload,
-        "return_path_violations": rp_payload,
-        "patches": patches_payload,
-        "downgraded": downgraded_payload,
-        "heatmaps": heatmaps,
-        "provenance": _build_provenance(
-            scope="net",
-            net=target_net,
-            revision=_analysis_revision(req),
-            conditions=_analysis_conditions(
-                current_a=current_a,
-                voltage_v=voltage_v,
-                ambient_c=ambient_temp_c,
-                dx_mm=dx_mm,
-                coupled=coupled,
-                skip_return_path=skip_return_path,
-                srcs=srcs,
-                snks=snks,
-                extra={
-                    "precheck": plan.inputs(),
-                    "safe_current_envelope": screening,
-                    "sink_currents": options["sink_currents"],
-                    "sink_weights": options["sink_weights"],
-                    "skip_board_audits": True if skip_board_audits else None,
-                },
+    payload = _build_analysis_summary_and_payload(
+        entry=entry,
+        board=board,
+        solver_output=solver_output,
+        target_net=target_net,
+        srcs=srcs,
+        snks=snks,
+        voltage_v=voltage_v,
+        current_a=current_a,
+        dx_mm=dx_mm,
+        ambient_temp_c=ambient_temp_c,
+        skip_board_audits=skip_board_audits,
+        worker_isolated=True,
+        hotspots_payload=full_hotspots[:top_n],
+        vias_payload=full_vias[:top_n],
+        rp_payload=rp_payload,
+        split_crossings_total=split_crossings_total,
+        patches_payload=patches_payload,
+        downgraded_payload=downgraded_payload,
+        findings_payload=findings,
+        layout=layout,
+        heatmaps_payload=heatmaps,
+        impedance_payload=impedance_payload,
+        safe_current=safe_current,
+        thresholds=thresholds,
+        perf_budget=perf_budget,
+        assess_fn=build_overall_assessment,
+        extra_summary={"elapsed_ms": elapsed_ms},
+        extra_payload={
+            "provenance": _build_provenance(
+                scope="net",
+                net=target_net,
+                revision=_analysis_revision(req),
+                conditions=_analysis_conditions(
+                    current_a=current_a,
+                    voltage_v=voltage_v,
+                    ambient_c=ambient_temp_c,
+                    dx_mm=dx_mm,
+                    coupled=coupled,
+                    skip_return_path=skip_return_path,
+                    srcs=srcs,
+                    snks=snks,
+                    extra={
+                        "precheck": plan.inputs(),
+                        "safe_current_envelope": screening,
+                        "sink_currents": options["sink_currents"],
+                        "sink_weights": options["sink_weights"],
+                        "skip_board_audits": True if skip_board_audits else None,
+                    },
+                ),
+                geometry_hash=entry.geometry_hash or compute_geometry_hash(board),
+                computed_at=None,
+                source="solved",
             ),
-            geometry_hash=entry.geometry_hash or compute_geometry_hash(board),
-            computed_at=None,
-            source="solved",
-        ),
-    }
-    _stamp_performance_metadata(payload, perf_budget)
+        },
+    )
     return maybe_seal_structured_dict(payload, surface="ext_ui")

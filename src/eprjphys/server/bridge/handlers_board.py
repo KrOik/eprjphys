@@ -755,7 +755,7 @@ class BoardController(DomainController):
         geometry = entry.geometry_hash
         audit_key = _audit_geometry_key(geometry, entry.intent)
         rp_key = f"{audit_key}:perf" if budget else audit_key
-        if self.server.return_path_cache.get(rp_key) is not None:
+        if self.server.return_path_cache.has(rp_key):
             hits.add("return_path")
         rules = data.get("rule_overrides") or {}
         if isinstance(rules, Mapping):
@@ -767,19 +767,16 @@ class BoardController(DomainController):
                 )
                 if rules.get(k) is not None
             }
-            if self.server.impedance_cache.get(_impedance_cache_key(audit_key, **imp_options)):
+            if self.server.impedance_cache.has(_impedance_cache_key(audit_key, **imp_options)):
                 hits.add("impedance")
         board = entry.board
         if entry.intent.stackup_preset:
             board = apply_stackup_preset(board, entry.intent.stackup_preset)
         limits = _extract_layout_limit_overrides(data) or {}
-        if (
-            self.server.layout_audit_cache.get(
-                geometry,
-                _layout_input_hash(board, entry.intent),
-                canonical_json_fingerprint(limits),
-            )
-            is not None
+        if self.server.layout_audit_cache.has(
+            geometry,
+            _layout_input_hash(board, entry.intent),
+            canonical_json_fingerprint(limits),
         ):
             hits.add("layout_audit")
         return hits

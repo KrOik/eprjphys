@@ -71,6 +71,7 @@ from eprjphys.solvers.thermal_25d import (
     extract_board_end_heat_sinks,
     extract_board_thermal_vias,
     extract_device_heat_sources_from_board,
+    merge_interconnect_config,
     plate_rayleigh,
 )
 from eprjphys.solvers.thermal_25d import (
@@ -1480,11 +1481,34 @@ def _devices(board, raw):
             "theta_ja_c_per_w",
             "theta_jb_c_per_w",
             "theta_jc_c_per_w",
+            "theta_jc_bottom_c_per_w",
+            "psi_jt_c_per_w",
+            "psi_jb_c_per_w",
             "heatsink_rth_c_per_w",
             "tj_max_c",
         ):
             if item.get(key) is not None:
                 options[key] = _number(item[key], key, 0.001, 10000)
+        raw_ic_mode = item.get("interconnect_mode")
+        if raw_ic_mode is not None:
+            if raw_ic_mode not in ("auto", "legacy_2r"):
+                raise ValueError(f"{ref} interconnect_mode 仅支持 auto 或 legacy_2r")
+            options["interconnect_mode"] = raw_ic_mode
+        raw_ic = item.get("interconnect")
+        if raw_ic is not None:
+            if not isinstance(raw_ic, Mapping):
+                raise ValueError(f"{ref} interconnect 必须为对象")
+            from pydantic import ValidationError as _PydanticValidationError
+
+            from eprjphys.orchestration.thermal_schemas import InterconnectConfigInput
+
+            try:
+                ic_model = InterconnectConfigInput.model_validate(dict(raw_ic))
+            except _PydanticValidationError as exc:
+                raise ValueError(f"{ref} interconnect 参数无效: {exc}") from exc
+            ic_clean = ic_model.model_dump(mode="json", exclude_none=True)
+            if ic_clean:
+                options["interconnect"] = ic_clean
         has_amps = item.get("operating_current_a") is not None
         has_output = item.get("output_current_a") is not None
         if has_amps and has_output:
@@ -1662,6 +1686,16 @@ def _assess_device(row, info, raw, notes):
             junction_temp_c=None,
             margin_c=None,
             over_temp=False,
+            network_topology="surface",
+            case_top_temp_c=None,
+            heat_to_epad_w=None,
+            heat_to_leads_w=None,
+            heat_to_balls_inner_w=None,
+            heat_to_balls_outer_w=None,
+            psi_jt_implied_c_per_w=None,
+            psi_jb_implied_c_per_w=None,
+            psi_jt_spec_c_per_w=None,
+            psi_jb_spec_c_per_w=None,
         )
         # A prescribed pad heat flux does not determine a load current, but
         # the explicitly supplied operating current still has a rating.
@@ -1677,6 +1711,19 @@ def _assess_device(row, info, raw, notes):
         row["tj_max_c"] = None
         row["tj_operating_max_c"] = None
         row["tj_abs_max_c"] = None
+        row["network_topology"] = "surface"
+        for mn_key in (
+            "case_top_temp_c",
+            "heat_to_epad_w",
+            "heat_to_leads_w",
+            "heat_to_balls_inner_w",
+            "heat_to_balls_outer_w",
+            "psi_jt_implied_c_per_w",
+            "psi_jb_implied_c_per_w",
+            "psi_jt_spec_c_per_w",
+            "psi_jb_spec_c_per_w",
+        ):
+            row[mn_key] = None
     # Five-dimensional independent status on trial device row
     base_status = dict(info.get("status") or {})
     if power_source == "user_manual":
@@ -2159,6 +2206,8 @@ def _trial_heat_sources(board, devices, raw, metadata):
                 item.get(k) is not None
                 for k in (
                     "theta_jb_c_per_w", "theta_jc_c_per_w", "theta_ja_c_per_w",
+                    "theta_jc_bottom_c_per_w", "psi_jt_c_per_w", "psi_jb_c_per_w",
+                    "interconnect", "interconnect_mode",
                     "tj_max_c", "heatsink_rth_c_per_w",
                 )
             ):
@@ -2212,6 +2261,32 @@ def _trial_heat_sources(board, devices, raw, metadata):
             raise ValueError(f"{ref} 热源与 PCB 区域无重叠，请检查器件位置和外形尺寸")
         areas[ref] = float(contact.area)
         jb, jc = legs.get(ref, (None, None))
+        dev = by_ref[ref]
+        is_2r = kind == "package_2r"
+        ic_mode = dev.interconnect_mode or raw[ref].get("interconnect_mode")
+        if is_2r:
+            if (
+                ic_mode == "legacy_2r"
+                or source.pad_groups is None
+                or source.pad_groups.package_kind == "generic"
+            ):
+                jesd51_coupling = True
+            else:
+                jesd51_coupling = bool(source.jesd51_footprint_coupling)
+            merged_ic = merge_interconnect_config(source.interconnect, dev.interconnect)
+            rjc_bot = (
+                dev.theta_jc_bottom_c_per_w
+                if dev.theta_jc_bottom_c_per_w is not None
+                else source.theta_jc_bottom_c_per_w
+            )
+            psi_jt = dev.psi_jt_c_per_w if dev.psi_jt_c_per_w is not None else source.psi_jt_c_per_w
+            psi_jb = dev.psi_jb_c_per_w if dev.psi_jb_c_per_w is not None else source.psi_jb_c_per_w
+            pad_groups = source.pad_groups
+        else:
+            jesd51_coupling = False
+            merged_ic = None
+            rjc_bot = psi_jt = psi_jb = None
+            pad_groups = None
         sources[i] = replace(
             source,
             contact_wkb_hex=contact.wkb_hex,
@@ -2219,11 +2294,16 @@ def _trial_heat_sources(board, devices, raw, metadata):
             theta_jb_c_per_w=jb,
             theta_jc_c_per_w=jc,
             theta_ja_c_per_w=None,
-            tj_max_c=None if kind == "pad_flux" else by_ref[ref].tj_max_c,
-            heatsink_rth_c_per_w=by_ref[ref].heatsink_rth_c_per_w,
-            jesd51_footprint_coupling=kind == "package_2r",
-            epad_region=source.epad_region if kind == "package_2r" else None,
-            package_family=by_ref[ref].package_family or metadata.get(ref, {}).get("family"),
+            theta_jc_bottom_c_per_w=rjc_bot,
+            psi_jt_c_per_w=psi_jt,
+            psi_jb_c_per_w=psi_jb,
+            tj_max_c=None if kind == "pad_flux" else dev.tj_max_c,
+            heatsink_rth_c_per_w=dev.heatsink_rth_c_per_w,
+            jesd51_footprint_coupling=jesd51_coupling,
+            epad_region=source.epad_region if is_2r else None,
+            pad_groups=pad_groups,
+            interconnect=merged_ic,
+            package_family=dev.package_family or metadata.get(ref, {}).get("family"),
         )
     return sources, kinds, areas
 
@@ -2375,6 +2455,10 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
             init_temp_c: np.ndarray | float | None = ambient
             init_junc_temp_c: Mapping[str, float] | float | None = None
             joule_map_w: np.ndarray | None = None
+            joule_ref_temp_c: np.ndarray | float | None = None
+            ground_joule_power_w = 0.0
+            return_net: str | None = None
+            return_notes: tuple[str, ...] = ()
             iterations = 0
             feedback_ok = True
             joule_power_w = 0.0
@@ -2387,8 +2471,16 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                     ir, preheat_res, iterations, feedback_ok = solve_feedback(
                         board, dc, grid, model, ambient
                     )
-                    joule_map_w = ir.joule_power_map_w
-                    joule_power_w = float(ir.joule_power_map_w.sum()) + preheat_res.ground_joule_power_w
+                    joule_map_w = (
+                        preheat_res.joule_power_map_w
+                        if preheat_res.joule_power_map_w is not None
+                        else ir.joule_power_map_w
+                    )
+                    joule_ref_temp_c = preheat_res.temperature_c
+                    ground_joule_power_w = float(preheat_res.ground_joule_power_w)
+                    return_net = preheat_res.return_net
+                    return_notes = tuple(preheat_res.return_notes)
+                    joule_power_w = float(np.sum(joule_map_w))
                     drop_mv = 1000 * ir.max_ir_drop_v
                 else:
                     init_delta = initial_board_rise(model, sum(power.values()))
@@ -2411,8 +2503,8 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                     from eprjphys.solvers.dc_ir_25d import CachedDCIRModel
 
                     dc_copy = dict(dc)
-                    dc_copy.pop("include_loop_gnd", None)
-                    dc_copy.pop("gnd_net", None)
+                    include_ground = bool(dc_copy.pop("include_loop_gnd", False))
+                    ground_net = dc_copy.pop("gnd_net", None)
                     rail = CachedDCIRModel.from_board(
                         board,
                         **dc_copy,
@@ -2423,11 +2515,30 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                         ignore_disconnected_sinks=True,
                     )
                     t_init_val = float(init_temp_c) if isinstance(init_temp_c, (int, float)) else ambient
-                    ir = rail.solve_with_temperature(
-                        temp_c=np.full(rail.copper_mask.shape, t_init_val, dtype=float)
-                    )
-                    joule_map_w = ir.joule_power_map_w
-                    joule_power_w = float(ir.joule_power_map_w.sum())
+                    t_init_grid = np.full(rail.copper_mask.shape, t_init_val, dtype=float)
+                    ir = rail.solve_with_temperature(temp_c=t_init_grid)
+                    joule_map_w = np.asarray(ir.joule_power_map_w, dtype=np.float64)
+                    if include_ground:
+                        from eprjphys.solvers.loop_ir import build_return_model
+
+                        path, ground = build_return_model(
+                            board,
+                            power=ir,
+                            **dc_copy,
+                            gnd_net=ground_net,
+                            max_grid_cells=grid.max_grid_cells,
+                        )
+                        ground_ir = ground.solve_with_temperature(temp_c=t_init_grid)
+                        joule_map_w = joule_map_w + np.asarray(
+                            ground_ir.joule_power_map_w, dtype=np.float64
+                        )
+                        ground_joule_power_w = float(ground_ir.joule_power_w)
+                        return_net = path.net
+                        return_notes = tuple(path.notes)
+                    if not np.isfinite(joule_map_w).all():
+                        raise ValueError("焦耳热功率场无效，请核对边界和电流")
+                    joule_ref_temp_c = t_init_val
+                    joule_power_w = float(np.sum(joule_map_w))
                     drop_mv = 1000 * ir.max_ir_drop_v
 
             default_wf = (
@@ -2465,6 +2576,7 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                 joule_power_map_w=joule_map_w,
                 device_waveforms=device_waveforms or None,
                 joule_power_scale=joule_scale,
+                joule_ref_temp_c=joule_ref_temp_c,
                 initial_temp_c=init_temp_c,
                 initial_junction_temp_c=init_junc_temp_c,
                 junction_capacitance_j_per_k=junc_caps if junc_caps else None,
@@ -2475,6 +2587,18 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                 max_snapshots=tr_opts.max_snapshots,
             )
             result = tr_res.final_result
+            result.ground_joule_power_w = ground_joule_power_w
+            result.return_net = return_net
+            result.return_notes = return_notes
+            all_converged = bool(np.all(tr_res.boundary_converged))
+            step_tols = np.maximum(
+                1.0e-7, 1.0e-4 * np.asarray(tr_res.total_power_w, dtype=np.float64)
+            )
+            step_errs = np.asarray(tr_res.heat_balance_error_w, dtype=np.float64)
+            all_balanced = bool(
+                np.all(np.isfinite(step_errs)) and np.all(np.abs(step_errs) <= step_tols)
+            )
+            max_bal_err = float(np.max(np.abs(step_errs))) if step_errs.size else 0.0
             self_rth_map = {}
             matrix = None
         else:
@@ -2537,12 +2661,16 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
             notes.append(f"底面自然对流 Ra≈{ra_down:.2g}，低于关联式验证范围，换热量为外推估算")
     if connectors and conductances is None:
         notes.append("端子至环境热导为估计值")
-    if not result.boundary_converged or not feedback_ok:
+    boundary_converged = all_converged if tr_res is not None else bool(result.boundary_converged)
+    if not boundary_converged or not feedback_ok:
         notes.append("热边界或电热反馈未收敛")
-    heat_balance_ok = (
-        math.isfinite(result.heat_balance_error_w)
-        and abs(result.heat_balance_error_w) <= max(1e-7, 1e-4 * result.total_power_w)
-    )
+    if tr_res is not None:
+        heat_balance_ok = all_balanced
+    else:
+        heat_balance_ok = (
+            math.isfinite(result.heat_balance_error_w)
+            and abs(result.heat_balance_error_w) <= max(1e-7, 1e-4 * result.total_power_w)
+        )
     if not heat_balance_ok:
         notes.append("热平衡误差过大")
     if not np.isfinite(result.temperature_c).all():
@@ -2561,6 +2689,9 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
             is_passive=is_passive,
             theta_jb=source.theta_jb_c_per_w,
             theta_jc=source.theta_jc_c_per_w,
+            theta_jc_bottom=source.theta_jc_bottom_c_per_w,
+            psi_jt=source.psi_jt_c_per_w,
+            psi_jb=source.psi_jb_c_per_w,
             region=list(source.region),
             heat_source_kind=source_kinds[device.refdes],
             source_area_mm2=source_areas[device.refdes],
@@ -2621,7 +2752,7 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         row["junction_rise_c"] = (
             row["junction_temp_c"] - ambient if row["junction_temp_c"] is not None else None
         )
-        if not (result.boundary_converged and feedback_ok and heat_balance_ok):
+        if not (boundary_converged and feedback_ok and heat_balance_ok):
             row["status"]["verification_status"] = "unverified"
         rows.append(row)
     if len(rows) != len(devices):
@@ -2764,11 +2895,6 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         bottom_rayleigh=ra_down,
     )
     if tr_res is not None:
-        all_converged = bool(np.all(tr_res.boundary_converged))
-        step_tols = np.maximum(1.0e-7, 1.0e-4 * np.asarray(tr_res.total_power_w, dtype=np.float64))
-        step_errs = np.asarray(tr_res.heat_balance_error_w, dtype=np.float64)
-        all_balanced = bool(np.all(np.isfinite(step_errs)) and np.all(step_errs <= step_tols))
-        max_bal_err = float(np.max(step_errs)) if step_errs.size else 0.0
         peak_over_time = float(np.max(tr_res.peak_temp_c))
         snap_payloads = []
         snap_min = float("inf")
