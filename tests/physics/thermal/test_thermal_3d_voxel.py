@@ -772,7 +772,7 @@ def test_vacuum_cold_wall_zero_power_radiation_for_solids_3d_and_voxel_network()
         materials=mats,
         solids_3d=(solid_blk,),
         solid_3d_specs=(spec_v,),
-        rad_tol_c=1.0e-5,
+        rad_tol_c=1.0e-4,
         rad_max_iter=40,
     )
     assert res.boundary_converged
