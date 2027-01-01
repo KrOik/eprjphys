@@ -438,14 +438,7 @@
   function downloadTextBlob(content, filename, mimeType) {
     if (typeof prepareWatermarkedDownload === 'function') content = prepareWatermarkedDownload(content, filename, mimeType);
     const blob = new Blob([String(content || '')], { type: mimeType || 'text/plain;charset=utf-8' });
-    const blobUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = blobUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
+    downloadBlob(blob, filename, { revokeDelayMs: 2500 });
   }
 
   function vcsFormatShortTime(isoStr) {
@@ -1198,13 +1191,7 @@
     if (hasEda() && typeof eda.sys_FileSystem?.saveFile === 'function') {
       await eda.sys_FileSystem.saveFile(file, name);
     } else {
-      const link = document.createElement('a');
-      link.href = URL.createObjectURL(file);
-      link.download = name;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+      downloadBlob(file, name, { revokeDelayMs: 30000 });
     }
   }
 

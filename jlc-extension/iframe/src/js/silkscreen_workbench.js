@@ -1,11 +1,5 @@
   // ===== Independent Full-Width Compliance & Silkscreen Studio Workbench =====
   const SilkscreenWorkbench = (() => {
-    /** @param {Event} event @param {string} selector */
-    function closestControl(event, selector) {
-      const match = event.target instanceof Element ? event.target.closest(selector) : null;
-      return match instanceof HTMLElement ? match : null;
-    }
-
     const LAYER_LABELS = {
       3: '顶层丝印 (L3)',
       4: '底层丝印 (L4)',
@@ -2102,14 +2096,7 @@
     }
 
     function downloadBinaryBlob(blob, dataUrl, filename) {
-      const url = blob ? URL.createObjectURL(blob) : dataUrl;
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      if (blob) setTimeout(() => URL.revokeObjectURL(url), 1000);
+      downloadBlob(blob, filename, { dataUrl, revokeDelayMs: 1000 });
     }
 
     function currentExportBaseName() {

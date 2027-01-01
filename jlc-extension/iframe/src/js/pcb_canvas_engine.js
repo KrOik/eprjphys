@@ -2,18 +2,8 @@
   // Architecture adapted from MIT-licensed 2D PCB canvas renderers (see THIRD_PARTY_NOTICES.md).
   const PcbCanvasEngine = (() => {
     function _loadSibling(file, globalKey) {
+      if (typeof loadSibling === 'function') return loadSibling(file, globalKey);
       if (typeof globalThis !== 'undefined' && globalThis[globalKey]) return globalThis[globalKey];
-      if (typeof require === 'function') {
-        const candidates = ['./' + file, './jlc-extension/iframe/src/js/' + file, './iframe/src/js/' + file];
-        for (let i = 0; i < candidates.length; i += 1) {
-          try {
-            const load = require;
-            const loaded = load(candidates[i]);
-            if (typeof globalThis !== 'undefined' && globalThis[globalKey]) return globalThis[globalKey];
-            if (loaded && Object.keys(loaded).length > 0) return loaded;
-          } catch (_) { /* try next */ }
-        }
-      }
       return null;
     }
     /** @type {typeof PcbCanvasPalette} */

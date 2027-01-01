@@ -33,6 +33,17 @@ export const MIGRATED_STATE_MUTATION_FILES = new Set([
   'physics_patching.js',
   'physics_analysis.js',
   'ws_review.js',
+  'ws_review_spatial.js',
+  'ws_review_data.js',
+  'ws_review_bom.js',
+  'ws_review_canvas_draw.js',
+  'ws_review_canvas_frame.js',
+  'ws_review_selection.js',
+  'ws_review_schematic.js',
+  'ws_review_drawers.js',
+  'ws_review_inspector.js',
+  'ws_review_events.js',
+  'ws_review_canvas_input.js',
   'ws_signoff.js',
   'physics_intent.js',
   'physics_readiness.js',
@@ -79,8 +90,7 @@ export const INTERNAL_TYPEOF_GUARD_BUDGET = {
   'about_modal.js': 3,
   'about_panel_drawing.js': 11,
   'about_scale_preview.js': 11,
-  'about_scale_preview_scene.js': 1,
-  'about_workbench.js': 14,
+  'about_workbench.js': 12,
   'boot.js': 61,
   'bridge_client.js': 68,
   'bridge_schematic_cache.js': 4,
@@ -91,7 +101,8 @@ export const INTERNAL_TYPEOF_GUARD_BUDGET = {
   'config_hot_reload.js': 10,
   'core_state.js': 2,
   'core_theme.js': 1,
-  'engine_controller.js': 83,
+  'core_utils.js': 1,
+  'engine_controller.js': 80,
   'external_links.js': 4,
   'filter_esd_calc.js': 1,
   'filter_workbench.js': 18,
@@ -103,17 +114,24 @@ export const INTERNAL_TYPEOF_GUARD_BUDGET = {
   'integrity.js': 6,
   'integrity_panel.js': 5,
   'intent_presets.js': 2,
-  'manifest_rules_editor.js': 8,
-  'manifest_rules_intent.js': 15,
-  'manifest_rules_views.js': 7,
+  'manifest_rules_editor.js': 7,
+  'manifest_rules_intent.js': 14,
+  'manifest_rules_views.js': 6,
   'menu_button.js': 1,
   'ota_catalog_client.js': 11,
-  'pcb_canvas_engine.js': 10,
+  'pcb_canvas_engine.js': 11,
+  'pcb_canvas_field_worker.js': 1,
   'pcb_canvas_render.js': 1,
+  'pcb_canvas_render_board.js': 1,
+  'pcb_canvas_render_components.js': 1,
+  'pcb_canvas_render_copper.js': 1,
+  'pcb_canvas_render_field.js': 1,
+  'pcb_canvas_render_overlays.js': 1,
+  'pcb_canvas_spatial.js': 2,
   'pcb_viewport.js': 2,
   'performance_guard.js': 4,
   'physics_analysis.js': 27,
-  'physics_board.js': 54,
+  'physics_board.js': 52,
   'physics_comparison.js': 3,
   'physics_eda.js': 11,
   'physics_export.js': 12,
@@ -122,13 +140,13 @@ export const INTERNAL_TYPEOF_GUARD_BUDGET = {
   'physics_impedance.js': 33,
   'physics_inspector.js': 41,
   'physics_intent.js': 24,
-  'physics_patching.js': 25,
+  'physics_patching.js': 24,
   'physics_pinout.js': 1,
   'physics_readiness.js': 77,
   'physics_standard.js': 25,
   'physics_tabs.js': 55,
   'physics_thermal.js': 25,
-  'physics_widen.js': 22,
+  'physics_widen.js': 21,
   'progressive_runner.js': 7,
   'router.js': 5,
   'rules_config.js': 42,
@@ -136,7 +154,7 @@ export const INTERNAL_TYPEOF_GUARD_BUDGET = {
   'shortcuts.js': 1,
   'silkscreen_workbench.js': 20,
   'store.js': 3,
-  'table_controller.js': 3,
+  'table_controller.js': 2,
   'task_runtime.js': 3,
   'telemetry_watermark.js': 33,
   'thermal_canvas.js': 12,
@@ -147,12 +165,18 @@ export const INTERNAL_TYPEOF_GUARD_BUDGET = {
   'topology_workbench.js': 16,
   'vault_security.js': 2,
   'vcs_client.js': 24,
-  'waiver_popover.js': 7,
+  'waiver_popover.js': 6,
   'workbench_bridge.js': 6,
   'workspace_standard.js': 3,
   'ws_analytics.js': 11,
   'ws_physics.js': 77,
-  'ws_review.js': 34,
+  'ws_review.js': 12,
+  'ws_review_canvas_input.js': 7,
+  'ws_review_drawers.js': 4,
+  'ws_review_events.js': 8,
+  'ws_review_inspector.js': 1,
+  'ws_review_schematic.js': 1,
+  'ws_review_spatial.js': 1,
   'ws_signoff.js': 64,
   'ws_signoff_3d.js': 15,
   'ws_signoff_dfm.js': 11,
@@ -177,7 +201,8 @@ const FALLBACK_STORE_FACTORY_NAMES = new Set(['createFallbackStore', '_createFal
  */
 export function extractGuaranteedInternalSymbols(templateSource) {
   const symbols = new Set();
-  for (const match of String(templateSource || '').matchAll(/const\s*\{([\s\S]*?)\}\s*=\s*create\w+Module\s*\(/g)) {
+  const text = String(templateSource || '');
+  for (const match of text.matchAll(/const\s*\{([\s\S]*?)\}\s*=\s*create\w+Module\s*\(/g)) {
     for (const raw of match[1].split(',')) {
       const cleaned = raw.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '').trim();
       if (!cleaned) continue;
@@ -185,6 +210,39 @@ export function extractGuaranteedInternalSymbols(templateSource) {
       const ident = (parts.length > 1 ? parts[1] : parts[0]).trim();
       if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(ident) && !PLATFORM_GLOBAL_SET.has(ident)) {
         symbols.add(ident);
+      }
+    }
+  }
+  const closeIds = [...text.matchAll(/^@@module-close ([a-z0-9_-]+)$/gm)].map(m => m[1]);
+  if (closeIds.length > 0) {
+    const manifestCandidates = [];
+    if (typeof import.meta.url === 'string' && import.meta.url.startsWith('file:')) {
+      manifestCandidates.push(
+        path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../iframe/src/module_manifest.json'),
+      );
+    }
+    manifestCandidates.push(
+      path.resolve('iframe/src/module_manifest.json'),
+      path.resolve('jlc-extension/iframe/src/module_manifest.json'),
+    );
+    let manifest = null;
+    for (const candidate of manifestCandidates) {
+      try {
+        manifest = JSON.parse(readFileSync(candidate, 'utf8'));
+        break;
+      } catch (_e) { /* try next candidate */ }
+    }
+    if (!manifest) {
+      throw Error('Unable to locate module_manifest.json for @@module-close expansion');
+    }
+    const byId = new Map((manifest.modules || []).map(mod => [mod.id, mod]));
+    for (const id of closeIds) {
+      const mod = byId.get(id);
+      if (!mod) continue;
+      for (const ident of mod.exports || []) {
+        if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(ident) && !PLATFORM_GLOBAL_SET.has(ident)) {
+          symbols.add(ident);
+        }
       }
     }
   }
@@ -386,6 +444,131 @@ function runCli() {
         }
         process.exitCode = 1;
       }
+    }
+  }
+  // 3) Validate module_manifest.json against index.tpl.html and reject unused cross-module exports.
+  const srcDir = fileURLToPath(new URL('../iframe/src', import.meta.url));
+  const manifestPath = path.join(srcDir, 'module_manifest.json');
+  const tplPath = path.join(srcDir, 'index.tpl.html');
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  const tplText = readFileSync(tplPath, 'utf8');
+
+  const tplOrder = [...tplText.matchAll(/^@@include js\/(\w+)\.js$/gm)].map(m => m[1]);
+  const manifestOrder = Array.isArray(manifest.scriptOrder) ? manifest.scriptOrder : [];
+  if (tplOrder.join(',') !== manifestOrder.join(',')) {
+    console.error('module_manifest.json scriptOrder is out of sync with index.tpl.html');
+    process.exitCode = 1;
+  }
+
+  const CONTRACT_PUBLIC_EXPORTS = new Set([
+    'BridgeClient', 'VcsClient', 'PhysicsBoard', 'PhysicsAnalysis',
+    'PhysicsPatching', 'WsReview', 'WsSignoff',
+    'GndField', 'AboutScalePreview',
+    'createFallbackStore', 'createModuleDepsResolver',
+  ]);
+
+  /** @type {Map<string, string>} */
+  const jsSources = new Map();
+  for (const file of jsFiles) {
+    jsSources.set(file, readFileSync(path.join(jsDir, file), 'utf8'));
+  }
+
+  for (const mod of manifest.modules || []) {
+    const ownFiles = new Set((mod.files || []).map((/** @type {string} */ f) => f + '.js'));
+    for (const sym of mod.exports || []) {
+      if (sym === '$' || CONTRACT_PUBLIC_EXPORTS.has(sym)) continue;
+      const escaped = sym.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const symRe = new RegExp(`\\b${escaped}\\b`);
+      let usedExternally = tplText.includes('IS_STORE_BUILD = ' + sym);
+      if (!usedExternally) {
+        for (const [file, src] of jsSources.entries()) {
+          if (!ownFiles.has(file) && symRe.test(src)) {
+            usedExternally = true;
+            break;
+          }
+        }
+      }
+      if (!usedExternally) {
+        console.error(
+          'unused manifest export in module_manifest.json: %s.%s (prune dead cross-module export)',
+          mod.id,
+          sym,
+        );
+        process.exitCode = 1;
+      }
+    }
+  }
+
+  // 4) File-size ratchet: block new files over 800 lines and prevent refactored files from growing back.
+  const MAX_NEW_FILE_LINES = 800;
+  /** @type {Record<string, number>} */
+  const LEGACY_FILE_LINE_BUDGET = {
+    'about_panel_drawing.js': 1108,
+    'about_panel_drawing_cutouts.js': 1622,
+    'about_panel_drawing_export.js': 1334,
+    'about_scale_preview.js': 1451,
+    'about_scale_preview_scene.js': 977,
+    'about_scale_preview_view.js': 1108,
+    'boot.js': 859,
+    'bridge_client.js': 3017,
+    'bridge_protocol.js': 1154,
+    'canvas_scale_popover.js': 834,
+    'components.js': 2139,
+    'engine_controller.js': 2665,
+    'filter_esd_calc.js': 2620,
+    'filter_workbench.js': 2182,
+    'gnd_charts.js': 1090,
+    'gnd_workbench.js': 3106,
+    'gnd_workbench_ports.js': 888,
+    'inspectable_items.js': 1293,
+    'integrity_panel.js': 2372,
+    'manifest_rules_editor.js': 1293,
+    'manifest_rules_intent.js': 1371,
+    'manifest_rules_views.js': 1086,
+    'ota_catalog_client.js': 1465,
+    'pcb_canvas_engine.js': 3097,
+    'physics_analysis.js': 1101,
+    'physics_board.js': 2343,
+    'physics_heatmap.js': 1925,
+    'physics_heatmap_overlays.js': 803,
+    'physics_impedance.js': 1817,
+    'physics_inspector.js': 1063,
+    'physics_intent.js': 1942,
+    'physics_patching.js': 2479,
+    'physics_readiness.js': 970,
+    'physics_standard.js': 900,
+    'physics_tabs.js': 2512,
+    'physics_thermal.js': 3833,
+    'physics_widen.js': 949,
+    'rules_config.js': 2288,
+    'shell_chrome.js': 2551,
+    'silkscreen_catalog.js': 2091,
+    'silkscreen_workbench.js': 3188,
+    'telemetry_watermark.js': 1950,
+    'thermal_canvas.js': 1271,
+    'thermal_section.js': 892,
+    'thermal_viewer_3d.js': 969,
+    'topology_workbench.js': 1232,
+    'vcs_client.js': 2554,
+    'ws_analytics.js': 1416,
+    'ws_physics.js': 1201,
+    'ws_signoff.js': 3632,
+    'ws_signoff_3d.js': 882,
+    'ws_signoff_dfm.js': 1049,
+    'ws_versions.js': 1718,
+  };
+
+  for (const [file, src] of jsSources.entries()) {
+    const lineCount = src.split('\n').length;
+    const maxLines = LEGACY_FILE_LINE_BUDGET[file] ?? MAX_NEW_FILE_LINES;
+    if (lineCount > maxLines) {
+      console.error(
+        'file-size ratchet exceeded in %s: %d lines (limit %d); split into smaller focused modules',
+        file,
+        lineCount,
+        maxLines,
+      );
+      process.exitCode = 1;
     }
   }
 }

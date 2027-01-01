@@ -1180,7 +1180,6 @@ interface PanelTags {
   "thMetricsFold": "button";
   "thMode": "select";
   "thNSteps": "input";
-  "thNet": "span";
   "thObjPath": "input";
   "thPhysics": "div";
   "thPitch": "select";
@@ -1338,7 +1337,6 @@ interface PanelTags {
   "wsRevLayersNone": "button";
   "wsRevMoveTol": "input";
   "wsRevPinCancel": "button";
-  "wsRevPinInput": "textarea";
   "wsRevPinMode": "button";
   "wsRevPinSave": "button";
   "wsRevRuler": "button";

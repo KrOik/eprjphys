@@ -288,6 +288,7 @@ describe('Refactored module facades with resolveDeps()', () => {
 describe('index.tpl.html facade exports', () => {
   test('exports all 7 refactored facades and shared foundation factories from module factories', () => {
     const tpl = readIndexTemplate();
+    const exported = extractGuaranteedInternalSymbols(tpl);
     for (const name of [
       'createFallbackStore',
       'createModuleDepsResolver',
@@ -299,7 +300,7 @@ describe('index.tpl.html facade exports', () => {
       'WsReview',
       'WsSignoff',
     ]) {
-      expect(tpl).toContain(name);
+      expect(exported.has(name), `expected ${name} in exported symbols`).toBe(true);
     }
   });
 });

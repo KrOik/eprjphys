@@ -435,6 +435,7 @@ const groups = {
     host: ['task_module.js'],
     exports: [
       'LayerUtils', 'UnitUtils', 'EscapeUtils', 'BlinkUtils',
+      'downloadBlob', 'deepClone', 'getStateSafe', 'closestControl', 'loadSibling',
       'MIL_PER_MM', 'escapeHtml', 'formatLayerDisplay',
       'PcbCanvasPalette', 'PhysicsHeatmapOverlays',
       'AboutGeometryUtils', 'AboutPanelDrawingCutouts', 'AboutScalePreviewScene',
@@ -577,46 +578,22 @@ export default defineConfig({
           '\nexport default edaEsbuildExportName;';
       } else {
         const group = groups[id.substring(1)];
-        const needsProtocol = ['core_state', 'bridge_client', 'vcs_client', 'physics_board', 'workbench_bridge']
-          .some(name => group.files.includes(name));
-        const needsSha256 = ['vault_security', 'engine_version']
-          .some(name => group.files.includes(name));
-        const needsCoreUtils = [
-          'core_state', 'ws_review', 'pcb_canvas_palette', 'physics_heatmap_overlays',
-          'about_scale_preview_scene', 'about_panel_drawing_cutouts', 'inspectable_items',
-          'ws_signoff', 'pcb_canvas_engine', 'pcb_canvas_render', 'about_panel_drawing_export',
-          'silkscreen_renderer', 'silkscreen_workbench', 'about_geometry_utils', 'about_export_3d',
-          'intent_presets', 'manifest_rules_intent', 'manifest_rules_views', 'silkscreen_catalog',
-          'ws_analytics', 'gnd_workbench_curves',
-        ].some(name => group.files.includes(name));
-        const needsShortcuts = [
-          'components', 'shell_chrome', 'rules_config', 'pcb_canvas_engine', 'ws_review',
-        ].some(name => group.files.includes(name));
-        const needsSeriesStyles = [
-          'gnd_charts', 'thermal_section', 'physics_thermal',
-        ].some(name => group.files.includes(name));
-        const needsStore = [
-          'core_state', 'bridge_client', 'vcs_client', 'physics_board', 'physics_patching',
-          'physics_analysis', 'ws_review', 'ws_signoff', 'physics_intent', 'physics_readiness',
-          'engine_controller', 'physics_widen', 'boot', 'physics_tabs', 'shell_chrome',
-          'ws_versions', 'physics_standard', 'ws_physics', 'physics_inspector', 'physics_impedance',
-          'physics_heatmap', 'physics_thermal', 'performance_guard', 'physics_eda',
-          'workbench_bridge', 'pcb_viewport', 'physics_warnings', 'rules_config', 'core_theme',
-          'integrity_panel', 'silkscreen_workbench', 'vault_security', 'config_hot_reload',
-          'inspectable_items',
-        ].some(name => group.files.includes(name));
-        const autoStore = needsStore && !group.files.includes('store');
-        const wanted = [...group.files];
-        if (autoStore) wanted.unshift('store');
-        if (needsSeriesStyles && !wanted.includes('series_styles')) wanted.unshift('series_styles');
-        if (needsShortcuts && !wanted.includes('shortcuts')) wanted.unshift('shortcuts');
-        if (needsCoreUtils && !wanted.includes('core_utils')) wanted.unshift('core_utils');
-        if (needsProtocol && !wanted.includes('bridge_protocol')) wanted.unshift('bridge_protocol');
-        if (needsSha256 && !wanted.includes('sha256_fallback')) wanted.unshift('sha256_fallback');
-        const files = source('iframe/src/index.tpl.html').split(/\r?\n/)
-          .map(line => /^@@include js\/(\w+)\.js$/.exec(line)?.[1])
-          .filter(name => wanted.includes(name));
-        if (files.length !== wanted.length) throw Error('Missing panel scripts for ' + id);
+        const manifest = JSON.parse(source('iframe/src/module_manifest.json'));
+        const depMap = manifest.deps || {};
+        const wanted = new Set();
+        const visitDep = name => {
+          if (wanted.has(name)) return;
+          wanted.add(name);
+          for (const dep of depMap[name] || []) visitDep(dep);
+        };
+        for (const name of group.files) visitDep(name);
+        const order = manifest.scriptOrder || [];
+        const files = order.filter(name => wanted.has(name));
+        if (files.length !== wanted.size) {
+          const missing = [...wanted].filter(name => !files.includes(name));
+          throw Error('Missing panel scripts for ' + id + ': ' + missing.join(', '));
+        }
+        const autoStore = files.includes('store') && !group.files.includes('store');
         if ((group.host || []).includes('task_module.js')) watchDir('src/task/');
         const privateByFile = group.privateByFile || null;
         const scripts = [

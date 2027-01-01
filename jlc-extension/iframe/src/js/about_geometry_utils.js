@@ -397,17 +397,7 @@
       if (!filename || data == null) return false;
       try {
         const blob = new Blob([data], { type: mime || 'application/octet-stream' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(function () {
-          URL.revokeObjectURL(url);
-        }, 1200);
-        return true;
+        return downloadBlob(blob, filename, { revokeDelayMs: 1200 });
       } catch (_e) {
         return false;
       }

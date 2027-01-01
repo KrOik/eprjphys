@@ -31,7 +31,7 @@
     let activeOverlay = null;
 
     function esc(v) {
-      return typeof escapeHtml === 'function' ? escapeHtml(v) : String(v == null ? '' : v);
+      return EscapeUtils.escapeHtml(v);
     }
 
     function todayIsoDate() {

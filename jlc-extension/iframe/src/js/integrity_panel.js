@@ -2125,9 +2125,7 @@
         download.onclick=()=>{
           if (!last||token!==state.boardToken) return;
           const blob=new Blob([EpWatermark.weaveStructuredJson(JSON.stringify(last))],{type:'application/json'});
-          const a=document.createElement('a');
-          a.href=URL.createObjectURL(blob);a.download=active+'.json';a.click();
-          setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+          downloadBlob(blob, active+'.json', { revokeDelayMs: 1000 });
           EpTelemetry.track('artifact.export',{ws:'physics',format:'json'});
         };
         let checkingSerial=null;

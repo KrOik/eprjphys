@@ -1379,14 +1379,7 @@
         await eda.sys_FileSystem.saveFile(outBlob, info.filename);
       } else {
         const blob = new Blob([buf], { type: 'application/octet-stream' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = info.filename;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        downloadBlob(blob, info.filename, { revokeDelayMs: 5000 });
       }
       text(hintTarget, '已保存 ' + info.filename + '（完整性校验通过）。' + successSuffix);
     }

@@ -42,7 +42,15 @@ function setupRailScanEnv() {
     setInterval: () => 1,
     clearInterval() {},
     Bus: { emit() {}, on() {} },
-    AppStore: { refresh() {}, getRuleSpec() { return null; }, select() {} },
+    AppStore: {
+      refresh() {},
+      getRuleSpec() { return null; },
+      select() {},
+      patchAnalysis(patch) {
+        if (patch && typeof patch === 'object') Object.assign(env.state, patch);
+        return env.state;
+      },
+    },
     Router: { current: () => 'physics', register() {}, refreshActive() {}, updateBadges() {}, updateToolbar() {} },
     PerformanceGuard: {
       confirmBeforeSolve: async () => ({ allowed: true, performanceMode: false }),
@@ -71,12 +79,6 @@ function setupRailScanEnv() {
     },
     edsNum: (n) => (n != null && Number.isFinite(Number(n)) ? Number(n) : null),
     EDS: { EmptyState: () => '', MetricAtom: () => '', VerdictBadge: String, InspectorSection: () => '' },
-    AppStore: {
-      patchAnalysis(patch) {
-        if (patch && typeof patch === 'object') Object.assign(env.state, patch);
-        return env.state;
-      },
-    },
   });
 
   for (const name of ['bridge_protocol', 'core_utils', 'core_state', 'physics_inspector', 'physics_widen']) {

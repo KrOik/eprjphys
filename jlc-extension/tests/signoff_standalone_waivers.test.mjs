@@ -391,15 +391,20 @@ describe('Waiver lifecycle actions, edit mode, banner chips, and Rules filters',
       'window',
       'document',
       'state',
+      'getStateSafe',
+      'deepClone',
       'bridgeRequest',
       'EpConfigBus',
       'EscapeUtils',
       src + '\nreturn ManifestRulesEditor;',
     );
+    const editorState = { connected: true, vcs: { repoRoot: '/repo', owner: 'human:alice' } };
     const editor = fn(
       window,
       document,
-      { connected: true, vcs: { repoRoot: '/repo', owner: 'human:alice' } },
+      editorState,
+      (fallback = null) => editorState ?? fallback,
+      (v) => (v == null ? v : JSON.parse(JSON.stringify(v))),
       vi.fn(async (path, _method, body) => {
         if (String(path).includes('/manifest/save')) {
           savedBodies.push(body);
@@ -461,6 +466,7 @@ describe('Waiver lifecycle actions, edit mode, banner chips, and Rules filters',
       'state',
       'ManifestRulesEditor',
       'EpConfigBus',
+      'EscapeUtils',
       'escapeHtml',
       'showBanner',
       src + '\nreturn WaiverPopover;',
@@ -471,6 +477,7 @@ describe('Waiver lifecycle actions, edit mode, banner chips, and Rules filters',
       { vcs: { owner: 'human:engineer' } },
       { updateWaiverAndSave, addWaiverAndSave, getManifest: () => ({ waivers: [] }) },
       { emitChange },
+      { escapeHtml: (s) => String(s ?? '') },
       (s) => String(s ?? ''),
       showBanner,
     );
@@ -543,11 +550,21 @@ describe('Waiver lifecycle actions, edit mode, banner chips, and Rules filters',
       'state',
       'ManifestRulesEditor',
       'EpConfigBus',
+      'EscapeUtils',
       'escapeHtml',
       'showBanner',
       popSrc + '\nreturn WaiverPopover;',
     );
-    const WaiverPopover = popFn(window, document, { vcs: {} }, ManifestRulesEditor, { emitChange }, (s) => String(s ?? ''), showBanner);
+    const WaiverPopover = popFn(
+      window,
+      document,
+      { vcs: {} },
+      ManifestRulesEditor,
+      { emitChange },
+      { escapeHtml: (s) => String(s ?? '') },
+      (s) => String(s ?? ''),
+      showBanner,
+    );
 
     const state = {
       boardToken: 'tok1',
@@ -735,8 +752,15 @@ describe('Waiver lifecycle actions, edit mode, banner chips, and Rules filters',
 
   test('ManifestRulesViews.renderWaiversView renders status badges, filters, search, and +30d renew', () => {
     const src = readSrc('js/manifest_rules_views.js');
-    const fn = new Function('window', 'document', 'EscapeUtils', 'state', src + '\nreturn ManifestRulesViews;');
-    const views = fn(window, document, { escapeHtml: (s) => String(s ?? '') }, { vcs: { owner: 'human:engineer' } });
+    const fn = new Function('window', 'document', 'EscapeUtils', 'state', 'getStateSafe', src + '\nreturn ManifestRulesViews;');
+    const viewState = { vcs: { owner: 'human:engineer' } };
+    const views = fn(
+      window,
+      document,
+      { escapeHtml: (s) => String(s ?? '') },
+      viewState,
+      (fallback = null) => viewState ?? fallback,
+    );
 
     const todayMs = Date.parse(new Date().toISOString().slice(0, 10) + 'T00:00:00Z');
     const isoOffset = (d) => new Date(todayMs + d * 86400000).toISOString().slice(0, 10);

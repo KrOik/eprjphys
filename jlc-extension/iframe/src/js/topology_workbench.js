@@ -1,10 +1,4 @@
   const TopologyWorkbench = (() => {
-    /** @param {Event} event @param {string} selector */
-    function closestControl(event, selector) {
-      const match = event.target instanceof Element ? event.target.closest(selector) : null;
-      return match instanceof HTMLElement ? match : null;
-    }
-
     let graph, opened = false, data, source, currentToken, generation = 0, extracting = false, exporting = false;
     /** @type {(nodeId?: string, opts?: { returnFocus?: HTMLElement | null }) => void} */
     let openStyleEditor = () => {};

@@ -361,3 +361,98 @@
       subscribeReducedMotion,
     };
   })();
+
+  /**
+   * Trigger a browser file download for a Blob (or fallback dataUrl) and always
+   * release the created object URL via `URL.revokeObjectURL`.
+   * @param {Blob | null | undefined} blob
+   * @param {string} filename
+   * @param {{ revokeDelayMs?: number, dataUrl?: string }} [opts]
+   * @returns {boolean}
+   */
+  function downloadBlob(blob, filename, opts) {
+    const o = opts || {};
+    const hasBlob = Boolean(blob);
+    const url = hasBlob ? URL.createObjectURL(/** @type {Blob} */ (blob)) : (o.dataUrl || '');
+    if (!url) return false;
+    const revokeDelayMs = Number.isFinite(o.revokeDelayMs) ? Number(o.revokeDelayMs) : 1500;
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    if (a.style) a.style.display = 'none';
+    const body = document.body;
+    try {
+      if (body && typeof body.appendChild === 'function') body.appendChild(a);
+      a.click();
+    } finally {
+      if (typeof a.remove === 'function') {
+        a.remove();
+      } else if (body && typeof body.removeChild === 'function' && a.parentNode === body) {
+        body.removeChild(a);
+      }
+      if (hasBlob && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        if (typeof setTimeout === 'function') {
+          setTimeout(() => URL.revokeObjectURL(url), revokeDelayMs);
+        } else {
+          URL.revokeObjectURL(url);
+        }
+      }
+    }
+    return true;
+  }
+
+  /**
+   * JSON-safe deep clone utility with graceful fallback.
+   * @template T
+   * @param {T} val
+   * @returns {T}
+   */
+  function deepClone(val) {
+    try {
+      return JSON.parse(JSON.stringify(val));
+    } catch (_e) {
+      return val;
+    }
+  }
+
+  /**
+   * Safely read the panel `state` object if initialized, otherwise return `fallback` (default `null`).
+   * @param {any} [fallback]
+   * @returns {any}
+   */
+  function getStateSafe(fallback) {
+    return typeof state !== 'undefined' && state ? state : (arguments.length > 0 ? fallback : null);
+  }
+
+  /**
+   * Find the closest matching HTMLElement ancestor for a DOM event target.
+   * @param {Event} event
+   * @param {string} selector
+   * @returns {HTMLElement | null}
+   */
+  function closestControl(event, selector) {
+    const match = event && event.target instanceof Element ? event.target.closest(selector) : null;
+    return match instanceof HTMLElement ? match : null;
+  }
+
+  /**
+   * Resolve a sibling classic script in Node/CommonJS test environments when not already in scope.
+   * @param {string} file
+   * @param {string} globalKey
+   * @returns {any}
+   */
+  function loadSibling(file, globalKey) {
+    if (typeof globalThis !== 'undefined' && globalThis[globalKey]) return globalThis[globalKey];
+    if (typeof require === 'function') {
+      const candidates = ['./' + file, './jlc-extension/iframe/src/js/' + file, './iframe/src/js/' + file];
+      for (let i = 0; i < candidates.length; i += 1) {
+        try {
+          const load = require;
+          const loaded = load(candidates[i]);
+          if (typeof globalThis !== 'undefined' && globalThis[globalKey]) return globalThis[globalKey];
+          if (loaded && Object.keys(loaded).length > 0) return loaded;
+        } catch (_e) { /* try next */ }
+      }
+    }
+    return null;
+  }
