@@ -17,7 +17,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
+import pytest
+
 from eprjphys.server.http_bridge import BridgeServer
+
+pytestmark = pytest.mark.integration
 
 
 @contextmanager
@@ -54,6 +58,7 @@ def _post_json(url: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         return err.code, json.loads(err.read().decode("utf-8"))
 
 
+@pytest.mark.integration
 def test_wave90_endpoints_and_validation() -> None:
     server = BridgeServer(("127.0.0.1", 0))
     with _serve(server) as base_url:

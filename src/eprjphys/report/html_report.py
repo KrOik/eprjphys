@@ -130,6 +130,15 @@ _VIA_STATUS_LABELS: dict[str, str] = {
     "overload": "过载",
 }
 
+_TOPOLOGY_LABELS: dict[str, str] = {
+    "microstrip": "微带线",
+    "coated_microstrip": "涂覆微带线",
+    "stripline": "带状线",
+    "asymmetric_stripline": "非对称带状线",
+    "cpwg": "共面波导 (CPWG)",
+    "embedded_cpwg": "嵌入式共面波导",
+}
+
 
 def _label_from_map(value: str, mapping: Mapping[str, str], fallback: str) -> str:
     raw = (value or "").strip()
@@ -160,7 +169,22 @@ def _hotspot_category_label(category: str) -> str:
     return _label_from_map(category, _HOTSPOT_CATEGORY_LABELS, "其他热点")
 
 
-def _device_model_label(model_kind: str) -> str:
+_NETWORK_TOPOLOGY_LABELS: dict[str, str] = {
+    "epad_leads": "多节点 EPAD+引脚 (epad_leads)",
+    "bga": "多节点 BGA 焊球 (bga)",
+    "leaded": "多节点引脚封装 (leaded)",
+    "legacy_2r": "双热阻 (legacy_2r)",
+    "surface": "表面模型 (surface)",
+}
+
+
+def _device_model_label(model_kind: str, network_topology: str | None = None) -> str:
+    if (
+        network_topology
+        and network_topology in _NETWORK_TOPOLOGY_LABELS
+        and (network_topology in {"epad_leads", "bga", "leaded"} or model_kind == "2r")
+    ):
+        return _NETWORK_TOPOLOGY_LABELS[network_topology]
     return _label_from_map(model_kind, _DEVICE_MODEL_KIND_LABELS, "其他热模型")
 
 
@@ -170,6 +194,11 @@ def _via_status_label(status: str) -> str:
 
 def _return_path_kind_label(kind: str) -> str:
     return _label_from_map(kind, RETURN_PATH_KIND_LABELS, "回流路径不连续")
+
+
+def _topology_label(topology: str) -> str:
+    raw = (topology or "").strip()
+    return _label_from_map(raw, _TOPOLOGY_LABELS, raw or "未知拓扑")
 
 
 @dataclass(slots=True)
@@ -296,7 +325,7 @@ class DiffPairTableRow:
 
 @dataclass(frozen=True, slots=True)
 class DeviceJunctionTableRow:
-    """Per-device 2-Resistor (2R) junction thermal assessment row."""
+    """Per-device 2-Resistor (2R) / multi-node junction thermal assessment row."""
 
     refdes: str
     layer: str
@@ -310,6 +339,17 @@ class DeviceJunctionTableRow:
     heat_to_top_w: float = 0.0
     heat_to_board_ratio: float = 1.0
     model_kind: str = "2r"  # "2r" | "surface"
+    network_topology: str = "legacy_2r"
+    case_top_temp_c: float | None = None
+    heat_to_epad_w: float | None = None
+    heat_to_leads_w: float | None = None
+    heat_to_balls_inner_w: float | None = None
+    heat_to_balls_outer_w: float | None = None
+    psi_jt_implied_c_per_w: float | None = None
+    psi_jb_implied_c_per_w: float | None = None
+    psi_jt_spec_c_per_w: float | None = None
+    psi_jb_spec_c_per_w: float | None = None
+    energy_balance_rel_err: float | None = None
 
 
 @dataclass(slots=True)
@@ -817,7 +857,7 @@ def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
     </div>
   </div>
   <h3>补丁执行台账</h3>
-  <div class="table-wrap">
+  <div class="table-wrap" tabindex="0" role="region" aria-label="补丁执行台账表格">
     <table>
       <thead>
         <tr>
@@ -867,7 +907,7 @@ def _render_hotspot_table(hotspots: Sequence[HotspotEntry]) -> str:
     return f"""<section class="panel" id="hotspots-panel">
   <h2><span class="tier-tag">明细</span> 电热与回流路径热点排行</h2>
   {tools}
-  <div class="table-wrap">
+  <div class="table-wrap" tabindex="0" role="region" aria-label="电热与回流路径热点排行表格">
     <table id="hotspots-table">
       <thead>
         <tr>
@@ -918,12 +958,50 @@ def _render_device_junction_table(rows_in: Sequence[DeviceJunctionTableRow]) -> 
             if r.junction_temp_c is not None and r.margin_c is not None else "N/A"
         )
         junction_str = f"{r.junction_temp_c:.1f} &deg;C" if r.junction_temp_c is not None else "N/A"
+        case_top_str = (
+            f"{r.case_top_temp_c:.1f} &deg;C" if r.case_top_temp_c is not None else "N/A"
+        )
         board_pct = max(0.0, min(100.0, float(r.heat_to_board_ratio) * 100.0))
         top_pct = max(0.0, 100.0 - board_pct)
         split_str = (
             f"{board_pct:.0f}% / {top_pct:.0f}% "
             f"({r.heat_to_board_w:.2f}W / {r.heat_to_top_w:.2f}W)"
         )
+        path_parts: list[str] = []
+        if r.network_topology == "epad_leads" and (
+            r.heat_to_epad_w is not None or r.heat_to_leads_w is not None
+        ):
+            if r.heat_to_epad_w is not None:
+                path_parts.append(f"EPAD {r.heat_to_epad_w:.2f}W")
+            if r.heat_to_leads_w is not None:
+                path_parts.append(f"引脚 {r.heat_to_leads_w:.2f}W")
+        elif r.network_topology == "bga" and (
+            r.heat_to_balls_inner_w is not None or r.heat_to_balls_outer_w is not None
+        ):
+            if r.heat_to_balls_inner_w is not None:
+                path_parts.append(f"内球 {r.heat_to_balls_inner_w:.2f}W")
+            if r.heat_to_balls_outer_w is not None:
+                path_parts.append(f"外球 {r.heat_to_balls_outer_w:.2f}W")
+        elif r.network_topology == "leaded" and r.heat_to_leads_w is not None:
+            path_parts.append(f"引脚 {r.heat_to_leads_w:.2f}W")
+        if path_parts:
+            split_str += f"<br/><small>{html.escape(' / '.join(path_parts))}</small>"
+        psi_parts: list[str] = []
+        if r.psi_jt_implied_c_per_w is not None:
+            spec_jt = (
+                f" (手册 {r.psi_jt_spec_c_per_w:.2f})"
+                if r.psi_jt_spec_c_per_w is not None
+                else ""
+            )
+            psi_parts.append(f"&Psi;<sub>JT</sub> {r.psi_jt_implied_c_per_w:.2f}{spec_jt}")
+        if r.psi_jb_implied_c_per_w is not None:
+            spec_jb = (
+                f" (手册 {r.psi_jb_spec_c_per_w:.2f})"
+                if r.psi_jb_spec_c_per_w is not None
+                else ""
+            )
+            psi_parts.append(f"&Psi;<sub>JB</sub> {r.psi_jb_implied_c_per_w:.2f}{spec_jb}")
+        psi_str = " / ".join(psi_parts) + " K/W" if psi_parts else "N/A"
         rows.append(
             f'<tr class="{row_cls}">'
             f"<td><code>{html.escape(r.refdes)}</code></td>"
@@ -931,10 +1009,12 @@ def _render_device_junction_table(rows_in: Sequence[DeviceJunctionTableRow]) -> 
             f"<td>{r.power_w:.3f} W</td>"
             f"<td>{r.board_temp_c:.1f} &deg;C</td>"
             f"<td><strong>{junction_str}</strong></td>"
+            f"<td>{case_top_str}</td>"
             f"<td>{tj_max_str}</td>"
             f"<td>{margin_str}</td>"
             f"<td>{split_str}</td>"
-            f"<td>{html.escape(_device_model_label(r.model_kind))}</td>"
+            f"<td>{psi_str}</td>"
+            f"<td>{html.escape(_device_model_label(r.model_kind, r.network_topology))}</td>"
             f"<td>{badge}</td>"
             "</tr>"
         )
@@ -960,13 +1040,14 @@ def _render_device_junction_table(rows_in: Sequence[DeviceJunctionTableRow]) -> 
     <label class="meta"><input type="checkbox" data-fail-only /> 仅看超温 / 低裕量</label>
     <span class="meta" data-filter-count>{len(sorted_rows)} / {len(sorted_rows)} 行</span>
   </div>
-  <div class="table-wrap">
+  <div class="table-wrap" tabindex="0" role="region" aria-label="器件结温分析表格">
     <table id="device-junction-table">
       <thead>
         <tr>
           <th>位号</th><th>铜层</th><th>功耗</th><th>板面温度</th>
-          <th>估算结温 T<sub>j</sub></th><th>T<sub>j,max</sub></th><th>裕量</th>
-          <th>板底 / 顶面散热占比</th><th>模型</th><th>状态</th>
+          <th>估算结温 T<sub>j</sub></th><th>顶壳温度 T<sub>c,top</sub></th><th>T<sub>j,max</sub></th><th>裕量</th>
+          <th>板底 / 顶面及分路热流</th><th>等效 &Psi;<sub>JT</sub> / &Psi;<sub>JB</sub></th>
+          <th>网络拓扑 / 模型</th><th>状态</th>
         </tr>
       </thead>
       <tbody>{"".join(rows)}</tbody>
@@ -1022,7 +1103,7 @@ def _render_via_table(vias: Sequence[ViaTableRow]) -> str:
     return f"""<section class="panel" id="via-table-panel">
   <h2><span class="tier-tag">明细</span> 过载过孔评估</h2>
   {tools}
-  <div class="table-wrap">
+  <div class="table-wrap" tabindex="0" role="region" aria-label="过载过孔评估表格">
     <table id="via-assessment-table">
       <thead>
         <tr>
@@ -1146,7 +1227,7 @@ def _render_si_section(
             f'<tr class="{"row-pass" if r.passed else "row-fail"}">'
             f"<td><code>{html.escape(r.net)}</code></td>"
             f"<td>{html.escape(r.layer)}</td>"
-            f"<td>{html.escape(r.topology)}</td>"
+            f"<td>{html.escape(_topology_label(r.topology))}</td>"
             f'<td data-sort-value="{_sort_attr(r.width_mm)}">{_fmt_finite(r.width_mm, 3)}</td>'
             f'<td data-sort-value="{_sort_attr(r.z0_ohm)}">'
             f"<strong>{_fmt_finite(r.z0_ohm, 1)}</strong> / "
@@ -1234,6 +1315,29 @@ def _render_si_section(
         )
     )
 
+    se_tools = (
+        '<div class="table-tools" data-filter-table="si-impedance-table">'
+        '<input class="table-search" type="search" '
+        'aria-label="筛选单端网络" '
+        'placeholder="筛选单端网络..." />'
+        '<label class="meta"><input type="checkbox" data-fail-only /> 仅看超差项</label>'
+        f'<span class="meta" data-filter-count>{se_n} / {se_n} 行</span>'
+        "</div>"
+        if se_n
+        else ""
+    )
+    dp_tools = (
+        '<div class="table-tools" data-filter-table="si-diffpair-table">'
+        '<input class="table-search" type="search" '
+        'aria-label="筛选差分对" '
+        'placeholder="筛选差分对..." />'
+        '<label class="meta"><input type="checkbox" data-fail-only /> 仅看超差项</label>'
+        f'<span class="meta" data-filter-count>{dp_n} / {dp_n} 行</span>'
+        "</div>"
+        if dp_n
+        else ""
+    )
+
     return f"""<section class="panel" id="si-impedance-panel">
   <h2>
     <span class="tier-tag">明细</span>
@@ -1245,17 +1349,8 @@ def _render_si_section(
     <span class="badge {dp_tally_cls}">差分对：{dp_n - dp_fail}/{dp_n} 通过</span>
   </p>
   <h3>单端阻抗 Z0</h3>
-  <div class="table-tools" data-filter-table="si-impedance-table">
-    <input
-      class="table-search"
-      type="search"
-      aria-label="筛选单端网络"
-      placeholder="筛选单端网络..."
-    />
-    <label class="meta"><input type="checkbox" data-fail-only /> 仅看超差项</label>
-    <span class="meta" data-filter-count>{se_n} / {se_n} 行</span>
-  </div>
-  <div class="table-wrap">
+  {se_tools}
+  <div class="table-wrap" tabindex="0" role="region" aria-label="单端阻抗 Z0 表格">
     <table class="si-sortable" id="si-impedance-table">
       <thead>
         <tr>{se_headers}</tr>
@@ -1264,17 +1359,8 @@ def _render_si_section(
     </table>
   </div>
   <h3>差分对 Zdiff 与等长偏差</h3>
-  <div class="table-tools" data-filter-table="si-diffpair-table">
-    <input
-      class="table-search"
-      type="search"
-      aria-label="筛选差分对"
-      placeholder="筛选差分对..."
-    />
-    <label class="meta"><input type="checkbox" data-fail-only /> 仅看超差项</label>
-    <span class="meta" data-filter-count>{dp_n} / {dp_n} 行</span>
-  </div>
-  <div class="table-wrap">
+  {dp_tools}
+  <div class="table-wrap" tabindex="0" role="region" aria-label="差分对 Zdiff 与等长偏差表格">
     <table class="si-sortable" id="si-diffpair-table">
       <thead>
         <tr>{dp_headers}</tr>
@@ -1414,9 +1500,24 @@ def render_interactive_html_report(
         <div class="readout-row"><span>X (mm)</span><strong id="ro-x">-</strong></div>
         <div class="readout-row"><span>Y (mm)</span><strong id="ro-y">-</strong></div>
         <div class="readout-row"><span>数值</span><strong id="ro-val">-</strong></div>
-        <div class="colorbar"></div>
-        <div class="cb-labels">
-          <span id="cb-min">0</span><span id="cb-unit">mV</span><span id="cb-max">1</span>
+        <div id="scalar-legend">
+          <div class="colorbar"></div>
+          <div class="cb-labels">
+            <span id="cb-min">0</span><span id="cb-unit">mV</span><span id="cb-max">1</span>
+          </div>
+        </div>
+        <div id="split-legend" class="split-legend" hidden>
+          <div class="split-legend-row">
+            <span class="split-legend-items">
+              <span class="split-legend-item">
+                <span class="split-swatch split-swatch-line" aria-hidden="true"></span>跨分割线段
+              </span>
+              <span class="split-legend-item">
+                <span class="split-swatch split-swatch-via" aria-hidden="true"></span>建议缝合过孔
+              </span>
+            </span>
+            <strong id="split-count">0 处</strong>
+          </div>
         </div>
         <p class="meta" id="ro-note" role="status" aria-live="polite" style="margin-top:10px;">
           将鼠标移至板卡画布上方，或使用方向键、+/- 与 0 键查看坐标与物理场数值。
@@ -1540,52 +1641,56 @@ def encode_stitch_maps(audit, fields, *, store=None):
 def render_stitch_report(report, *, preview=None):
     """Offline reference-plane and pour inspector. User text is bound via textContent."""
     from eprjphys.report.design_tokens import EDS_TOKENS_CSS
+    from eprjphys.report.html_shell import render_html_shell
     from eprjphys.report.stitch_canvas import STITCH_CANVAS_JS
 
     data = _json_for_script_tag({**report, "preview": preview})
-    doc = (
-        """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>回流距离与铺铜覆盖 · EprjPhys</title><style>"""
-        + EDS_TOKENS_CSS
+    styles = (
+        EDS_TOKENS_CSS
         + """
+*,*::before,*::after{box-sizing:border-box}
 body{background:var(--bg-dialog);color:var(--text-primary);font:var(--fs-section) var(--font-ui);
 max-width:1180px;margin:auto;padding:var(--sp-6);font-variant-numeric:tabular-nums}
-h1{font-size:var(--fs-display)} header,footer{display:flex;gap:var(--sp-4);align-items:center;
+header{margin-bottom:var(--sp-4)}
+h1{margin:0 0 var(--sp-2);font-size:var(--fs-display)}
+#summary{margin:0;color:var(--text-secondary)}
+.toolbar,.legend{display:flex;gap:var(--sp-4);align-items:center;
 flex-wrap:wrap;padding:var(--sp-3);background:var(--bg-recessed)}
-select{font:inherit;padding:var(--sp-1);background:var(--bg-control);color:inherit}
+select{font:inherit;padding:var(--sp-1);background:var(--bg-control);color:inherit;max-width:100%}
 canvas{width:100%;display:block;background:var(--pcb-bg);max-height:65vh;object-fit:contain}
-b{background:var(--heat-gradient);width:160px;height:12px}
+.heat-scale{display:inline-block;background:var(--heat-gradient);width:160px;height:12px;vertical-align:middle}
 output{margin-left:auto}table{width:100%;border-collapse:collapse}
 td,th{text-align:left;padding:var(--sp-2);border-bottom:1px solid var(--border-seam)}
-</style></head><body>
-<h1>回流距离与铺铜覆盖</h1><p id="summary"></p>
-<section id="preview" hidden>
+"""
+    )
+    header_html = '<h1>回流距离与铺铜覆盖</h1><p id="summary"></p>'
+    main_html = """<section id="preview" hidden>
 <h2>虚拟方案预览</h2><p id="forecast"></p>
-<header id="switches">原板热力图上叠加</header>
+<div id="switches" class="toolbar">原板热力图上叠加</div>
 </section>
-<header><label>网络与铜层　<select id="plane"></select></label>
+<div class="toolbar"><label>网络与铜层　<select id="plane"></select></label>
 <span id="target"></span>
 <label><input type="checkbox" id="fit">放大所选铜皮</label>
-<output id="probe"></output></header>
-<canvas id="field"></canvas><footer>近 <b></b> 远　紫色斜纹为无回流路径　
+<output id="probe" aria-live="polite"></output></div>
+<canvas id="field" role="img" tabindex="0" aria-label="回流距离与铺铜覆盖热力图"></canvas>
+<div class="legend">近 <span class="heat-scale" aria-hidden="true"></span> 远　紫色斜纹为无回流路径　
 灰色斜纹为不可缝合　粉色圆环为未服务换层孔
-</footer>
+</div>
 <p id="warnings"></p>
 <section id="details" hidden>
 <h2>剪枝前物理试算</h2>
-<table><thead><tr><th>对象</th><th>指标</th><th>原值</th><th>预计值</th><th>减少量</th>
-</tr></thead><tbody id="benefit"></tbody></table></section>
+<div class="table-wrap"><table><thead><tr><th>对象</th><th>指标</th><th>原值</th><th>预计值</th><th>减少量</th>
+</tr></thead><tbody id="benefit"></tbody></table></div></section>
 <section id="obstacles" hidden>
-<h2>阻塞点</h2><table><thead><tr><th>网络</th><th>位置 mm</th>
-<th>步骤</th><th>原因</th></tr></thead><tbody id="spots"></tbody></table></section>
+<h2>阻塞点</h2><div class="table-wrap"><table><thead><tr><th>网络</th><th>位置 mm</th>
+<th>步骤</th><th>原因</th></tr></thead><tbody id="spots"></tbody></table></div></section>
 <h2>各层覆盖率</h2>
-<table><thead><tr><th>网络</th><th>铜层</th><th>可缝合区覆盖率</th>
-<th>待补孔 mm²</th><th>不可缝合 mm²</th></tr></thead><tbody id="layers"></tbody></table>
-<h2>未服务换层端</h2><table><thead><tr><th>网络</th><th>位置 mm</th>
-<th>信号层</th><th>参考地</th><th>距离 mm</th></tr></thead><tbody id="ends"></tbody></table>
-<script>"""
-        + STITCH_CANVAS_JS
+<div class="table-wrap"><table><thead><tr><th>网络</th><th>铜层</th><th>可缝合区覆盖率</th>
+<th>待补孔 mm²</th><th>不可缝合 mm²</th></tr></thead><tbody id="layers"></tbody></table></div>
+<h2>未服务换层端</h2><div class="table-wrap"><table><thead><tr><th>网络</th><th>位置 mm</th>
+<th>信号层</th><th>参考地</th><th>距离 mm</th></tr></thead><tbody id="ends"></tbody></table></div>"""
+    script = (
+        STITCH_CANVAS_JS
         + "const report="
         + data
         + """;
@@ -1648,16 +1753,58 @@ for(const t of report.targets) for(const e of t.ends) if(!e.served) row('ends',
   e.distance_mm==null?'不可达':e.distance_mm.toFixed(2)]);
 for (const [i,m] of report.maps.entries()) select.add(new Option(
   (m.kind==='return_distance_mm'?'回流测地距离':'铺铜缝合覆盖')+' · '+m.net+' / '+m.layer,i));
-let view;
+let view, cursor=null;
+function setProbe(text){
+  const out=el('probe');
+  if(out.textContent!==text) out.textContent=text;
+}
+function formatProbe(m,x,y){
+  const [ox,oy]=m.origin_mm;
+  const xmm=ox+(x+0.5)*m.dx_mm, ymm=oy+(y+0.5)*m.dx_mm;
+  const u=StitchCanvas.decode(m).pixels.getUint16(2*(m.nx*y+x),true);
+  const status=u===65535?'无铜':u===65534?'不可达':u===65533?'不可缝合':
+    (u/100).toFixed(2)+' mm · '+(u/100>m.target_mm?'超距':'达标');
+  return '('+xmm.toFixed(2)+', '+ymm.toFixed(2)+') mm · '+status;
+}
+function drawCrosshair(){
+  if(!cursor||!view)return;
+  const ctx=canvas.getContext('2d');
+  if(!ctx)return;
+  const px=(cursor.x+0.5-view.x0)*view.scale;
+  const py=canvas.height-(cursor.y+0.5-view.y0)*view.scale;
+  const arm=Math.max(12,Math.min(28,Math.min(canvas.width,canvas.height)*0.04));
+  const r=Math.max(4,arm*0.35);
+  ctx.save();
+  for(const [color,width] of [['#000000',4],['#ffffff',2]]){
+    ctx.strokeStyle=color;ctx.lineWidth=width;
+    ctx.beginPath();
+    ctx.moveTo(px-arm,py);ctx.lineTo(px+arm,py);
+    ctx.moveTo(px,py-arm);ctx.lineTo(px,py+arm);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(px,py,r,0,2*Math.PI);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
 function draw(){
   const m=report.maps[select.selectedIndex];
-  if(!m){el('target').textContent='没有可显示的参考面或多层铺铜';canvas.hidden=true;return;}
+  if(!m){
+    el('target').textContent='没有可显示的参考面或多层铺铜';
+    canvas.hidden=true;
+    canvas.setAttribute('aria-label','没有可显示的参考面或多层铺铜');
+    return;
+  }
+  canvas.hidden=false;
+  const kindLabel=m.kind==='return_distance_mm'?'回流测地距离':'铺铜缝合覆盖';
+  canvas.setAttribute('aria-label',
+    kindLabel+'热力图 · '+m.net+' / '+m.layer+'，方向键移动探针，Shift+方向键步进10格，Home居中');
   const b=el('fit').checked && StitchCanvas.decode(m).bounds;
   const pad=Math.ceil(0.8/m.dx_mm);
   const [x0,y0,x1,y1]=b?[b[0]-pad,b[1]-pad,b[2]+pad,b[3]+pad]:[0,0,m.nx,m.ny];
   const w=Math.max(1,x1-x0),h=Math.max(1,y1-y0);
   const scale=Math.min(1800/w,1200/h);
-  view={x0,y0,w,h};
+  view={x0,y0,w,h,scale};
   canvas.width=Math.max(1,Math.round(w*scale));canvas.height=Math.max(1,Math.round(h*scale));
   el('target').textContent='阈值 '+m.target_mm.toFixed(2)+' mm';
   const [ox,oy]=m.origin_mm;
@@ -1665,6 +1812,7 @@ function draw(){
     blocked:plan.blocked.filter(b=>visible.has(b.step))};
   StitchCanvas.draw(canvas,report,m,(x,y)=>[((x-ox)/m.dx_mm-x0)*scale,
     canvas.height-((y-oy)/m.dx_mm-y0)*scale],overlay);
+  if(cursor&&cursor.x>=0&&cursor.y>=0&&cursor.x<m.nx&&cursor.y<m.ny) drawCrosshair();
 }
 canvas.onmousemove=ev=>{
   const m=report.maps[select.selectedIndex];
@@ -1673,12 +1821,39 @@ canvas.onmousemove=ev=>{
   const r=canvas.getBoundingClientRect(),s=Math.min(r.width/w,r.height/h);
   const x=Math.floor((ev.clientX-r.left-r.width/2)/s+w/2+x0);
   const y=Math.floor((r.top+r.height/2-ev.clientY)/s+h/2+y0);
-  if(x<0||y<0||x>=m.nx||y>=m.ny){el('probe').textContent='';return;}
-  const u=StitchCanvas.decode(m).pixels.getUint16(2*(m.nx*y+x),true);
-  el('probe').textContent=u===65535?'无铜':u===65534?'不可达':u===65533?'不可缝合':
-    (u/100).toFixed(2)+' mm · '+(u/100>m.target_mm?'超距':'达标');
+  if(x<0||y<0||x>=m.nx||y>=m.ny){setProbe('');return;}
+  setProbe(formatProbe(m,x,y));
 };
-select.onchange=el('fit').onchange=draw;draw();
-</script></body></html>"""
+canvas.onkeydown=ev=>{
+  const m=report.maps[select.selectedIndex];
+  if(!m||!view)return;
+  const key=ev.key;
+  if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home'].includes(key))return;
+  ev.preventDefault();
+  const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
+  const cx=clamp(Math.floor(view.x0+view.w/2),0,m.nx-1);
+  const cy=clamp(Math.floor(view.y0+view.h/2),0,m.ny-1);
+  if(key==='Home'){
+    cursor={x:cx,y:cy};
+  }else{
+    const base=cursor||{x:cx,y:cy};
+    const delta=ev.shiftKey?10:1;
+    const dx=key==='ArrowRight'?delta:key==='ArrowLeft'?-delta:0;
+    const dy=key==='ArrowUp'?delta:key==='ArrowDown'?-delta:0;
+    cursor={x:clamp(base.x+dx,0,m.nx-1),y:clamp(base.y+dy,0,m.ny-1)};
+  }
+  draw();
+  setProbe(formatProbe(m,cursor.x,cursor.y));
+};
+select.onchange=()=>{cursor=null;setProbe('');draw();};
+el('fit').onchange=draw;draw();
+"""
+    )
+    doc = render_html_shell(
+        title="回流距离与铺铜覆盖 · EprjPhys",
+        styles=styles,
+        header_html=header_html,
+        main_html=main_html,
+        script=script,
     )
     return maybe_embed_html_watermark(doc, surface="html_report", build_stamp=__version__)

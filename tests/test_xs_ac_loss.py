@@ -27,21 +27,88 @@ from eprjphys.solvers.xs_ac_loss import (
 )
 from eprjphys.solvers.xs_field_2d import CrossSection2D
 
+_DOWELL_FREQS_HZ = (1.0e5, 5.0e5, 1.0e6, 5.0e6, 1.0e7)
+_PROXIMITY_CASES = (
+    (
+        "1oz_side_by_side",
+        "1oz_w0p50_g0p15",
+        (
+            ConductorRect2D(-0.25, 0.25, 0.0, 0.035, current_a=1.0),
+            ConductorRect2D(0.40, 0.90, 0.0, 0.035, current_a=-1.0),
+        ),
+        (1.0e6, 1.0e7),
+    ),
+    (
+        "2oz_side_by_side",
+        "2oz_w1p00_g0p10",
+        (
+            ConductorRect2D(-0.50, 0.50, 0.0, 0.070, current_a=1.0),
+            ConductorRect2D(0.60, 1.60, 0.0, 0.070, current_a=-1.0),
+        ),
+        (1.0e6, 1.0e7),
+    ),
+    (
+        "1oz_broadside_stacked",
+        None,
+        (
+            ConductorRect2D(-0.25, 0.25, 0.0, 0.035, current_a=1.0),
+            ConductorRect2D(-0.25, 0.25, 0.10, 0.135, current_a=-1.0),
+        ),
+        (1.0e7,),
+    ),
+    (
+        "2oz_broadside_stacked",
+        None,
+        (
+            ConductorRect2D(-0.50, 0.50, 0.0, 0.070, current_a=1.0),
+            ConductorRect2D(-0.50, 0.50, 0.15, 0.220, current_a=-1.0),
+        ),
+        (1.0e7,),
+    ),
+)
 
-@pytest.mark.analytical
+
+@pytest.fixture(scope="module")
+def dowell_ac_loss_results() -> dict[tuple[float, int], Any]:
+    """Solve all (t_mm, layers) Dowell 1D foil stacks across 100 kHz..10 MHz once per module."""
+    pytest.importorskip("skfem")
+    results: dict[tuple[float, int], Any] = {}
+    for t_mm in (0.035, 0.070):
+        for layers in (1, 2, 4):
+            pitch = t_mm + 0.02
+            conds = tuple(
+                ConductorRect2D(0.0, 1.0, k * pitch, k * pitch + t_mm, current_a=1.0)
+                for k in range(layers)
+            )
+            stack = CrossSectionACStack(conductors=conds, temp_c=25.0, boundary_mode="dowell_1d")
+            results[(t_mm, layers)] = solve_cross_section_ac_loss(stack, _DOWELL_FREQS_HZ)
+    return results
+
+
+@pytest.fixture(scope="module")
+def proximity_2d_ac_loss_results() -> dict[str, tuple[Any, Any]]:
+    """Solve base and refined 2D proximity stacks once per module for reuse across tests."""
+    pytest.importorskip("skfem")
+    results: dict[str, tuple[Any, Any]] = {}
+    for label, _cal_key, conductors, freqs in _PROXIMITY_CASES:
+        stack = CrossSectionACStack(conductors=conductors, temp_c=25.0)
+        base = solve_cross_section_ac_loss(stack, freqs, refinement_scale=1.0)
+        refined = solve_cross_section_ac_loss(stack, freqs, refinement_scale=1.5)
+        results[label] = (base, refined)
+    return results
+
+
+@pytest.mark.numerical
 @pytest.mark.parametrize("t_mm", [0.035, 0.070])
 @pytest.mark.parametrize("layers", [1, 2, 4])
-def test_dowell_multilayer_matches_analytical_within_2pct(t_mm: float, layers: int) -> None:
+def test_dowell_multilayer_matches_analytical_within_2pct(
+    t_mm: float,
+    layers: int,
+    dowell_ac_loss_results: dict[tuple[float, int], Any],
+) -> None:
     """2D MQS FEM matches closed-form Dowell F_R (m = 1, 2, 4) within 2.0% from 100 kHz to 10 MHz."""
     pytest.importorskip("skfem")
-    pitch = t_mm + 0.02
-    conds = tuple(
-        ConductorRect2D(0.0, 1.0, k * pitch, k * pitch + t_mm, current_a=1.0)
-        for k in range(layers)
-    )
-    stack = CrossSectionACStack(conductors=conds, temp_c=25.0, boundary_mode="dowell_1d")
-    freqs = [1.0e5, 5.0e5, 1.0e6, 5.0e6, 1.0e7]
-    res = solve_cross_section_ac_loss(stack, freqs)
+    res = dowell_ac_loss_results[(t_mm, layers)]
 
     for fr in res.frequencies:
         delta = skin_depth_m(fr.frequency_hz, 25.0)
@@ -56,7 +123,7 @@ def test_dowell_multilayer_matches_analytical_within_2pct(t_mm: float, layers: i
         assert fr.is_passive
 
 
-@pytest.mark.analytical
+@pytest.mark.numerical
 def test_dc_limit_recovers_rho_over_area_without_singularity() -> None:
     """DC limit (f = 0 and t / delta < 1e-3) smoothly recovers R_dc = rho(T) / Area within 0.1%."""
     pytest.importorskip("skfem")
@@ -117,45 +184,19 @@ def test_conservation_reciprocity_passivity_single_diff_and_stacked() -> None:
 @pytest.mark.numerical
 @pytest.mark.parametrize(
     ("label", "conductors"),
-    [
-        (
-            "1oz_side_by_side",
-            (
-                ConductorRect2D(-0.25, 0.25, 0.0, 0.035, current_a=1.0),
-                ConductorRect2D(0.40, 0.90, 0.0, 0.035, current_a=-1.0),
-            ),
-        ),
-        (
-            "2oz_side_by_side",
-            (
-                ConductorRect2D(-0.50, 0.50, 0.0, 0.070, current_a=1.0),
-                ConductorRect2D(0.60, 1.60, 0.0, 0.070, current_a=-1.0),
-            ),
-        ),
-        (
-            "1oz_broadside_stacked",
-            (
-                ConductorRect2D(-0.25, 0.25, 0.0, 0.035, current_a=1.0),
-                ConductorRect2D(-0.25, 0.25, 0.10, 0.135, current_a=-1.0),
-            ),
-        ),
-        (
-            "2oz_broadside_stacked",
-            (
-                ConductorRect2D(-0.50, 0.50, 0.0, 0.070, current_a=1.0),
-                ConductorRect2D(-0.50, 0.50, 0.15, 0.220, current_a=-1.0),
-            ),
-        ),
-    ],
+    [(label, conductors) for label, _cal_key, conductors, _freqs in _PROXIMITY_CASES],
 )
 def test_mesh_refinement_convergence_at_10mhz(
-    label: str, conductors: tuple[ConductorRect2D, ...]
+    label: str,
+    conductors: tuple[ConductorRect2D, ...],
+    proximity_2d_ac_loss_results: dict[str, tuple[Any, Any]],
 ) -> None:
     """F_R(10 MHz) changes by < 2.0% between default and refined grids."""
     pytest.importorskip("skfem")
-    stack = CrossSectionACStack(conductors=conductors, temp_c=25.0)
-    base = solve_cross_section_ac_loss(stack, [1.0e7], refinement_scale=1.0).frequencies[0]
-    refined = solve_cross_section_ac_loss(stack, [1.0e7], refinement_scale=1.5).frequencies[0]
+    assert len(conductors) == 2
+    base_res, refined_res = proximity_2d_ac_loss_results[label]
+    base = next(fr for fr in base_res.frequencies if fr.frequency_hz == 1.0e7)
+    refined = next(fr for fr in refined_res.frequencies if fr.frequency_hz == 1.0e7)
 
     rel_diff_pct = abs(base.total_f_r - refined.total_f_r) / refined.total_f_r * 100.0
     assert rel_diff_pct < 2.0, (
@@ -189,9 +230,8 @@ def test_trapezoidal_undercut_and_roughness_and_fields() -> None:
     assert max(fmap.jz_mag_a_per_m2) > 0.0
 
     # Surface roughness ordering: standard_ed > hvlp > smooth at 10 MHz, zero effect at DC.
-    r_smooth = solve_cross_section_ac_loss(
-        xs_rect, [0.0, 1.0e7], roughness="smooth", roughness_model="huray"
-    )
+    # Reuse r_rect as the smooth Huray baseline on the identical xs_rect geometry and frequency sweep.
+    r_smooth = r_rect
     r_hvlp = solve_cross_section_ac_loss(
         xs_rect, [0.0, 1.0e7], roughness="hvlp", roughness_model="huray"
     )
@@ -233,13 +273,21 @@ def test_p1_elements_and_determinism() -> None:
 
 
 @pytest.mark.numerical
-def test_benchmark_reference_ac_loss_calibrations_pass() -> None:
+def test_benchmark_reference_ac_loss_calibrations_pass(
+    dowell_ac_loss_results: dict[tuple[float, int], Any],
+    proximity_2d_ac_loss_results: dict[str, tuple[Any, Any]],
+) -> None:
     """Deterministic Dowell and 2D side-by-side proximity calibrations in benchmark_reference pass."""
     pytest.importorskip("skfem")
-    dowell_res = run_dowell_ac_loss_calibration()
+    dowell_res = run_dowell_ac_loss_calibration(precomputed_results=dowell_ac_loss_results)
     assert dowell_res.passed, f"Dowell calibration failed: {dowell_res.to_dict()}"
 
-    prox_res = run_proximity_2d_ac_loss_calibration()
+    prox_precomputed = {
+        cal_key: proximity_2d_ac_loss_results[label]
+        for label, cal_key, _conductors, _freqs in _PROXIMITY_CASES
+        if cal_key is not None
+    }
+    prox_res = run_proximity_2d_ac_loss_calibration(precomputed_results=prox_precomputed)
     assert prox_res.passed, f"Proximity calibration failed: {prox_res.to_dict()}"
 
 

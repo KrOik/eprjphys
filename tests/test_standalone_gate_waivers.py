@@ -598,6 +598,7 @@ def _patch_collision_runtime(
     monkeypatch.setattr(gs, "load_board", lambda *_a, **_kw: board)
 
 
+@pytest.mark.integration
 def test_collision_gate_cross_entrypoint_parity_strict_waivers_conditional_and_expired(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

@@ -19,10 +19,10 @@ from eprjphys.solvers.impedance import (
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 
 from .anchor_geometry import (
-    _compute_diff_impedance,
-    _grid_dimension,
-    _is_repourable_gnd_polygon,
-    _solve_diff_width,
+    compute_diff_impedance,
+    grid_dimension,
+    is_repourable_gnd_polygon,
+    solve_diff_width,
 )
 from .corridor import Scene
 from .virtual_apply import apply_patches_to_geometry
@@ -68,7 +68,7 @@ def _sections(
         lo, hi = min_gap, max(min_gap, 1.5)
         for _ in range(24):
             mid = (lo + hi) / 2
-            z = _compute_diff_impedance(geom, c.width_mm, mid, c.coplanar_gap_mm)
+            z = compute_diff_impedance(geom, c.width_mm, mid, c.coplanar_gap_mm)
             if z is None:
                 break
             if z < target:
@@ -80,23 +80,23 @@ def _sections(
     for gap in sorted(set(gaps)):
         if gap < min_gap:
             continue
-        gap = _grid_dimension(gap, min_gap)
+        gap = grid_dimension(gap, min_gap)
         if c.width_mm is not None:
             widths = [c.width_mm]
         else:
             # Sample both the center and the narrow edge of the allowed impedance band.
             widths = [min_w, report.width_mm]
             for delta in (0.0, 0.5, 0.96, -0.5):
-                w = _solve_diff_width(
+                w = solve_diff_width(
                     geom, target * (1 + tolerance * delta), gap, c.coplanar_gap_mm
                 )
                 if w is not None:
                     widths.append(w)
         for raw in widths:
-            w = _grid_dimension(raw, min_w)
+            w = grid_dimension(raw, min_w)
             if raw < min_w or w < min_w:
                 continue
-            z = _compute_diff_impedance(geom, w, gap, c.coplanar_gap_mm)
+            z = compute_diff_impedance(geom, w, gap, c.coplanar_gap_mm)
             if z is None or abs(z - target) > target * tolerance:
                 continue
             pool[w, gap] = abs(z - target) / target
@@ -172,7 +172,7 @@ def _validate_copper(
         ]
     min_w, gap = _limits(board)
     # Ground pours are rebuilt by the panel. Retain fixed GND traces, pads and vias.
-    patched.polygons = [p for p in patched.polygons if not _is_repourable_gnd_polygon(board, p.net)]
+    patched.polygons = [p for p in patched.polygons if not is_repourable_gnd_polygon(board, p.net)]
     scene = Scene(
         patched,
         params={
@@ -361,7 +361,7 @@ def _check(
         target = s.target_impedance_ohm
         for layer in layers:
             assert layer is not None
-            z = _compute_diff_impedance(
+            z = compute_diff_impedance(
                 _resolve_layer_transmission_geometry(board, layer),
                 s.width_mm,
                 s.gap_mm,
@@ -471,7 +471,7 @@ def _next_candidates(
                 geom = _resolve_layer_transmission_geometry(board, rep.layer)
 
                 def cost(pair, geom=geom, spec=spec, rep=rep):
-                    z = _compute_diff_impedance(geom, *pair, spec.constraints.coplanar_gap_mm)
+                    z = compute_diff_impedance(geom, *pair, spec.constraints.coplanar_gap_mm)
                     return abs((z or 0) - (rep.target_impedance_ohm or 0))
 
                 fits = sorted(

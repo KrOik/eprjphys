@@ -1788,6 +1788,152 @@ def test_vcs_visual_diff_raw_html_transport_modes(
     assert bad_err["ok"] is False
 
 
+def test_vcs_revision_checkout_dirty_guard_and_auto_savepoint(
+    seeded_kicad_repo: tuple[Path, Path, str, str],
+    shared_bridge_url: str,
+    tmp_path: Path,
+) -> None:
+    repo_root, board_file, c1_id, c2_id = seeded_kicad_repo
+    repo = HardwareRepo(repo_root)
+    base_url = shared_bridge_url
+    v1_bytes = repo.get_blob(repo.get_commit(c1_id)["raw_blob"])
+    v2_bytes = repo.get_blob(repo.get_commit(c2_id)["raw_blob"])
+    assert board_file.read_bytes() == v2_bytes
+
+    # 1. Clean working tree checkout (same branch) works without overwrite_confirmed.
+    st_clean, _, res_clean = _post_json(
+        base_url,
+        "/api/v1/vcs/revision",
+        {
+            "repo_root": str(repo_root),
+            "action": "checkout",
+            "ref": c1_id,
+            "branch": "main",
+            "board_path": "board.kicad_pcb",
+            "expected_head": c2_id,
+            "confirmed": True,
+        },
+    )
+    assert st_clean == 200
+    assert res_clean["ok"] is True
+    assert board_file.read_bytes() == v1_bytes
+
+    # Restore disk back to HEAD (c2) cleanly so working tree is clean at HEAD.
+    repo.checkout(c2_id, board_file, force=True)
+    assert repo.status(board_file)["state"] == "clean"
+
+    # 2. Same-branch dirty checkout without overwrite_confirmed is blocked and preserves disk.
+    dirty_text = KICAD_HEAD_BOARD.replace("(width 0.25)", "(width 0.65)")
+    board_file.write_text(dirty_text, encoding="utf-8")
+    dirty_bytes = board_file.read_bytes()
+    dirty_sha = repo.status(board_file)["source_sha256"]
+
+    st_block, _, err_block = _post_json(
+        base_url,
+        "/api/v1/vcs/revision",
+        {
+            "repo_root": str(repo_root),
+            "action": "checkout",
+            "ref": c1_id,
+            "branch": "main",
+            "board_path": "board.kicad_pcb",
+            "expected_head": c2_id,
+            "confirmed": True,
+        },
+    )
+    assert st_block == 400
+    assert err_block["ok"] is False
+    assert err_block["error"]["code"] == "vcs_dirty_working_tree"
+    assert board_file.read_bytes() == dirty_bytes
+
+    # 3. Cross-branch dirty checkout without overwrite_confirmed is also blocked.
+    st_br, _, _ = _post_json(
+        base_url,
+        "/api/v1/vcs/branches",
+        {"repo_root": str(repo_root), "action": "create", "name": "feat/base", "start_ref": c1_id},
+    )
+    assert st_br == 200
+    st_sw, _, _ = _post_json(
+        base_url,
+        "/api/v1/vcs/branches",
+        {"repo_root": str(repo_root), "action": "switch", "name": "feat/base"},
+    )
+    assert st_sw == 200
+    st_cross_block, _, err_cross = _post_json(
+        base_url,
+        "/api/v1/vcs/revision",
+        {
+            "repo_root": str(repo_root),
+            "action": "checkout",
+            "ref": c1_id,
+            "branch": "feat/base",
+            "board_path": "board.kicad_pcb",
+            "expected_head": c1_id,
+            "confirmed": True,
+        },
+    )
+    assert st_cross_block == 400
+    assert err_cross["ok"] is False
+    assert err_cross["error"]["code"] == "vcs_dirty_working_tree"
+    assert board_file.read_bytes() == dirty_bytes
+
+    # Switch back to main for expected_source mismatch & confirmed overwrite tests.
+    st_sw_main, _, _ = _post_json(
+        base_url,
+        "/api/v1/vcs/branches",
+        {"repo_root": str(repo_root), "action": "switch", "name": "main"},
+    )
+    assert st_sw_main == 200
+
+    # 4. overwrite_confirmed=True with mismatched expected_source is rejected.
+    st_stale, _, err_stale = _post_json(
+        base_url,
+        "/api/v1/vcs/revision",
+        {
+            "repo_root": str(repo_root),
+            "action": "checkout",
+            "ref": c1_id,
+            "branch": "main",
+            "board_path": "board.kicad_pcb",
+            "expected_head": c2_id,
+            "expected_source": "0" * 64,
+            "confirmed": True,
+            "overwrite_confirmed": True,
+        },
+    )
+    assert st_stale == 400
+    assert err_stale["ok"] is False
+    assert board_file.read_bytes() == dirty_bytes
+
+    # 5. overwrite_confirmed=True with matching expected_source creates auto-savepoint backup.
+    st_ok, _, res_ok = _post_json(
+        base_url,
+        "/api/v1/vcs/revision",
+        {
+            "repo_root": str(repo_root),
+            "action": "checkout",
+            "ref": c1_id,
+            "branch": "main",
+            "board_path": "board.kicad_pcb",
+            "expected_head": c2_id,
+            "expected_source": dirty_sha,
+            "confirmed": True,
+            "overwrite_confirmed": True,
+        },
+    )
+    assert st_ok == 200
+    assert res_ok["ok"] is True
+    backup_id = res_ok.get("backup_id")
+    assert isinstance(backup_id, str) and len(backup_id) >= 8
+    assert board_file.read_bytes() == v1_bytes
+
+    # Recovering from backup_id restores the exact overwritten uncommitted bytes.
+    recovered_path = tmp_path / "recovered_dirty.kicad_pcb"
+    rec = repo.checkout(backup_id, recovered_path)
+    assert rec["verified"] is True
+    assert recovered_path.read_bytes() == dirty_bytes
+
+
 def test_vcs_resolve_path_containment_across_gate_and_vcs_endpoints(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2269,10 +2415,3 @@ def test_vcs_and_ci_anchor_repo_root_to_allowed_roots(
         )
         assert st_opt_bad == 400
         assert not outside_target.exists()
-
-
-
-
-
-
-

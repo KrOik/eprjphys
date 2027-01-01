@@ -513,3 +513,21 @@ console.log('ok');
     )
     assert proc2.returncode == 0 and proc2.stdout.strip() == "ok", proc2.stderr
 
+
+def test_host_assembly_injects_board_load_worker_and_checks_markers(
+    tmp_path: Path, builder
+) -> None:
+    assert builder.check_host() == [], "run `python jlc-extension/build_iframe.py`"
+    dist_text = (EXT_DIR / "dist" / "index.js").read_text(encoding="utf-8")
+    assert "/* @@bridge-protocol */" not in dist_text
+    assert "/* @@board-load-worker */" not in dist_text
+    assert "const BoardLoadWorker = (() => {" in dist_text
+    assert "FALLBACK_SOURCE_CHUNK_CHARS" in dist_text
+
+    # Verify missing /* @@board-load-worker */ marker raises IframeBuildError.
+    bad_host = tmp_path / "index.js"
+    bad_host.write_text("/* @@bridge-protocol */\n", encoding="utf-8")
+    with pytest.raises(builder.IframeBuildError, match="board-load-worker"):
+        builder.assemble_host(host_src_path=bad_host)
+
+

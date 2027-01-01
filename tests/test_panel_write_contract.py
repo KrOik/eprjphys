@@ -1,7 +1,7 @@
+import time
 """Snapshot binding and ESD data at the live panel command boundary."""
 
 import io
-import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
@@ -12,6 +12,11 @@ from eprjphys.mcp.middleware import McpToolError
 from eprjphys.server.panel import PanelMailbox
 from eprjphys.services import intent_service, workbench_service
 from eprjphys.solvers import diff_geometry_rules
+
+
+def _wait_for_pending(mailbox: PanelMailbox, timeout: float = 5.0) -> bool:
+    with mailbox._state_cond:
+        return mailbox._state_cond.wait_for(lambda: bool(mailbox._pending), timeout=timeout)
 
 
 @pytest.fixture
@@ -41,11 +46,8 @@ def test_esd_unit_payload_and_allowlist(panel, monkeypatch):
     )
     with ThreadPoolExecutor(1) as pool:
         result = pool.submit(mailbox.ask, peer, "orchestrate", args, timeout=3)
-        for _ in range(100):
-            command = mailbox.poll(peer, data)
-            if command:
-                break
-            time.sleep(0.01)
+        assert _wait_for_pending(mailbox)
+        command = mailbox.poll(peer, data)
         assert command
         reply = {**data, "document_uuid": "doc", "id": command["id"], "ok": True}
         mailbox.poll(peer, {"workbench_result": reply, "project_uuid": "project"})
@@ -74,10 +76,7 @@ def test_write_requires_unchanged_token(panel, action):
     # The panel can change after enqueue, before the next heartbeat delivers the command.
     with ThreadPoolExecutor(1) as pool:
         result = pool.submit(mailbox.ask, peer, action, {"board_token": token}, timeout=3)
-        for _ in range(100):
-            if mailbox._pending:
-                break
-            time.sleep(0.01)
+        assert _wait_for_pending(mailbox)
         assert mailbox.poll(peer, {"project_uuid": "project", "board_token": "new"}) is None
         assert "changed" in result.result()["error"]
 
@@ -123,10 +122,7 @@ def test_disconnect_unblocks_waiting_panel_request_immediately(
     mailbox, peer = panel
     with ThreadPoolExecutor(1) as pool:
         future = pool.submit(mailbox.ask, peer, "current", {}, timeout=30)
-        deadline = time.monotonic() + 2.0
-        while not mailbox._pending and time.monotonic() < deadline:
-            time.sleep(0.005)
-        assert mailbox._pending
+        assert _wait_for_pending(mailbox)
         if deliver_first:
             cmd = mailbox.poll(peer, {"project_uuid": "project", "board_token": "token"})
             assert cmd is not None and cmd["action"] == "current"
@@ -141,9 +137,7 @@ def test_close_unblocks_all_pending_panel_waiters(panel):
     mailbox, peer = panel
     with ThreadPoolExecutor(1) as pool:
         future = pool.submit(mailbox.ask, peer, "current", {}, timeout=30)
-        deadline = time.monotonic() + 2.0
-        while not mailbox._pending and time.monotonic() < deadline:
-            time.sleep(0.005)
+        assert _wait_for_pending(mailbox)
         assert mailbox.close() == 1
         reply = future.result(timeout=2.0)
     assert reply["ok"] is False
@@ -155,13 +149,8 @@ def _trigger_uncertain_write_timeout(mailbox, peer, action, *, token="token"):
     data = {"project_uuid": "project", "board_token": token}
     with ThreadPoolExecutor(1) as pool:
         future = pool.submit(mailbox.ask, peer, action, {"board_token": token}, timeout=0.08)
-        deadline = time.monotonic() + 2.0
-        command = None
-        while time.monotonic() < deadline:
-            command = mailbox.poll(peer, data)
-            if command:
-                break
-            time.sleep(0.005)
+        assert _wait_for_pending(mailbox)
+        command = mailbox.poll(peer, data)
         assert command is not None and command["action"] == action
         reply = future.result(timeout=2.0)
     assert reply["ok"] is False
@@ -178,13 +167,8 @@ def _complete_panel_command(mailbox, peer, action, args, reply_fields, *, poll_d
     )
     with ThreadPoolExecutor(1) as pool:
         future = pool.submit(mailbox.ask, peer, action, args, timeout=3)
-        deadline = time.monotonic() + 2.0
-        command = None
-        while time.monotonic() < deadline:
-            command = mailbox.poll(peer, data)
-            if command:
-                break
-            time.sleep(0.005)
+        assert _wait_for_pending(mailbox)
+        command = mailbox.poll(peer, data)
         assert command is not None and command["action"] == action
         reply = {
             "id": command["id"],
@@ -377,6 +361,7 @@ def test_panel_mailbox_pending_and_uncertain_state_accessors(panel):
     assert mailbox.has_uncertain_writes() is False
 
 
+@pytest.mark.integration
 def test_bridge_server_guards_handle_missing_or_none_panel_mailbox():
     import threading
 

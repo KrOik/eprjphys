@@ -422,6 +422,7 @@ def test_bridge_server_accepts_injected_mcp_host_factory_and_core_build_info_iso
     assert compiled_fp != base_fp
 
 
+@pytest.mark.integration
 def test_runtime_dep_guard_live_repo_has_no_adapters_cycle() -> None:
     dep_mod = _load_script("check_runtime_dependencies.py")
     report = dep_mod.analyze_runtime_dependencies(REPO_ROOT)
@@ -603,6 +604,7 @@ def test_layout_guard_git_index_ignored_and_untracked_modes(tmp_path: Path, caps
     assert any(v["code"] == "IGNORED_TRACKED_FILE" for v in out_ignored["violations"])
 
 
+@pytest.mark.integration
 def test_layout_guard_live_git_index_passes(capsys: Any) -> None:
     layout_mod = _load_script("check_layout.py")
     rc = layout_mod.main(["--root", str(REPO_ROOT)])

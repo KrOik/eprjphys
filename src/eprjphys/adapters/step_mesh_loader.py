@@ -591,53 +591,124 @@ def _triangulate_planar_polygon(pts_3d: np.ndarray, expected_normal: np.ndarray)
 
     # Signed area in 2D; ensure CCW orientation relative to expected_normal.
     area2 = float(np.sum(p2[:, 0] * np.roll(p2[:, 1], -1) - np.roll(p2[:, 0], -1) * p2[:, 1]))
-    indices = list(range(n))
+    ring_order = list(range(n))
     if area2 < 0.0:
-        indices.reverse()
+        ring_order.reverse()
 
-    def _cross2(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> float:
-        return float((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
+    px: list[float] = p2[:, 0].tolist()
+    py: list[float] = p2[:, 1].tolist()
 
-    def _pt_in_tri(p: np.ndarray, a: np.ndarray, b: np.ndarray, c: np.ndarray) -> bool:
-        c1 = _cross2(a, b, p)
-        c2 = _cross2(b, c, p)
-        c3 = _cross2(c, a, p)
-        return c1 >= -1e-12 and c2 >= -1e-12 and c3 >= -1e-12
+    prev_idx = [0] * n
+    next_idx = [0] * n
+    for k in range(n):
+        v = ring_order[k]
+        prev_idx[v] = ring_order[k - 1]
+        next_idx[v] = ring_order[(k + 1) % n]
+
+    def _is_reflex_or_collinear(v: int) -> bool:
+        u = prev_idx[v]
+        w = next_idx[v]
+        return (px[v] - px[u]) * (py[w] - py[u]) - (py[v] - py[u]) * (px[w] - px[u]) <= 1e-12
+
+    reflex: set[int] = {v for v in ring_order if _is_reflex_or_collinear(v)}
 
     tris: list[tuple[int, int, int]] = []
-    guard = 0
-    while len(indices) > 3 and guard < n * n:
-        guard += 1
-        ear_found = False
-        m = len(indices)
-        for k in range(m):
-            i_prev = indices[(k - 1) % m]
-            i_curr = indices[k]
-            i_next = indices[(k + 1) % m]
-            a, b, c = p2[i_prev], p2[i_curr], p2[i_next]
-            if _cross2(a, b, c) <= 1e-12:
-                continue
+    remaining = n
+    curr = ring_order[0]
+    failed_steps = 0
+
+    while remaining > 3:
+        ear_clipped = False
+        if curr not in reflex:
+            i_prev = prev_idx[curr]
+            i_next = next_idx[curr]
+            ax = px[i_prev]
+            ay = py[i_prev]
+            bx = px[curr]
+            by = py[curr]
+            cx = px[i_next]
+            cy = py[i_next]
+
+            min_x = ax if ax < bx else bx
+            if cx < min_x:
+                min_x = cx
+            min_x -= 1e-12
+            max_x = ax if ax > bx else bx
+            if cx > max_x:
+                max_x = cx
+            max_x += 1e-12
+            min_y = ay if ay < by else by
+            if cy < min_y:
+                min_y = cy
+            min_y -= 1e-12
+            max_y = ay if ay > by else by
+            if cy > max_y:
+                max_y = cy
+            max_y += 1e-12
+
+            abx = bx - ax
+            aby = by - ay
+            bcx = cx - bx
+            bcy = cy - by
+            cax = ax - cx
+            cay = ay - cy
+
             blocked = False
-            for j in indices:
-                if j in (i_prev, i_curr, i_next):
+            for j in reflex:
+                if j in (i_prev, curr, i_next):
                     continue
-                if _pt_in_tri(p2[j], a, b, c):
+                jx = px[j]
+                if jx < min_x or jx > max_x:
+                    continue
+                jy = py[j]
+                if jy < min_y or jy > max_y:
+                    continue
+                if (
+                    abx * (jy - ay) - aby * (jx - ax) >= -1e-12
+                    and bcx * (jy - by) - bcy * (jx - bx) >= -1e-12
+                    and cax * (jy - cy) - cay * (jx - cx) >= -1e-12
+                ):
                     blocked = True
                     break
+
             if not blocked:
-                tris.append((i_prev, i_curr, i_next))
-                indices.pop(k)
-                ear_found = True
+                tris.append((i_prev, curr, i_next))
+                next_idx[i_prev] = i_next
+                prev_idx[i_next] = i_prev
+                remaining -= 1
+                reflex.discard(curr)
+                if _is_reflex_or_collinear(i_prev):
+                    reflex.add(i_prev)
+                else:
+                    reflex.discard(i_prev)
+                if _is_reflex_or_collinear(i_next):
+                    reflex.add(i_next)
+                else:
+                    reflex.discard(i_next)
+                curr = i_next
+                failed_steps = 0
+                ear_clipped = True
+
+        if not ear_clipped:
+            curr = next_idx[curr]
+            failed_steps += 1
+            if failed_steps >= remaining:
+                # Degenerate/collinear fallback: fan from current vertex
+                rem: list[int] = []
+                node = curr
+                for _ in range(remaining):
+                    rem.append(node)
+                    node = next_idx[node]
+                v0 = rem[0]
+                for k in range(1, remaining - 1):
+                    tris.append((v0, rem[k], rem[k + 1]))
+                remaining = 0
                 break
-        if not ear_found:
-            # Degenerate/collinear fallback: fan from first vertex
-            v0 = indices[0]
-            for k in range(1, len(indices) - 1):
-                tris.append((v0, indices[k], indices[k + 1]))
-            indices = []
-            break
-    if len(indices) == 3:
-        tris.append((indices[0], indices[1], indices[2]))
+
+    if remaining == 3:
+        v1 = next_idx[curr]
+        v2 = next_idx[v1]
+        tris.append((curr, v1, v2))
     return tris
 
 
