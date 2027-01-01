@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from eprjphys import naming  # noqa: E402
+from eprjphys.core.path_anchoring import PATH_METADATA_KEY  # noqa: E402
 from eprjphys.mcp.router_base import RegisteredTool  # noqa: E402
 from eprjphys.mcp.server import create_mcp_server  # noqa: E402
 from eprjphys.mcp.toolsets import DYNAMIC_DISCOVERY_TOOL_NAMES  # noqa: E402
@@ -27,6 +28,12 @@ END = "<!-- /generated:commands -->"
 # Keep the default discovery handshake independently bounded as the catalog grows.
 BUDGET_BYTES = {"all": 370_000, "initial": 11_000}
 TYPE_KEYS = {"$ref", "type", "oneOf", "anyOf", "allOf", "enum", "const"}
+PATH_FIELD_SUFFIXES = ("_path", "_paths", "_root", "_dir", "_file", "_files")
+NON_FILESYSTEM_PATH_FIELDS: frozenset[str] = frozenset(
+    {
+        "eprjphys_unsafe_check_eda_api.api_path",
+    }
+)
 OPTIONAL_EXPORTS = {
     "eprjphys_board_diff",
     "eprjphys_board_pinout",
@@ -106,6 +113,33 @@ def _untyped(node: Mapping[str, Any]) -> bool:
     return False
 
 
+def _is_string_or_string_array(node: Mapping[str, Any]) -> bool:
+    schema_type = node.get("type")
+    if schema_type == "string" or (
+        isinstance(schema_type, list) and set(schema_type) == {"string", "null"}
+    ):
+        return True
+    if schema_type == "array" or (
+        isinstance(schema_type, list) and set(schema_type) == {"array", "null"}
+    ):
+        items = node.get("items")
+        if isinstance(items, Mapping):
+            item_type = items.get("type")
+            return item_type == "string" or (
+                isinstance(item_type, list) and set(item_type) == {"string", "null"}
+            )
+        return False
+    for branch_key in ("anyOf", "oneOf"):
+        branches = node.get(branch_key)
+        if isinstance(branches, list):
+            non_null = [
+                b for b in branches if isinstance(b, Mapping) and b.get("type") != "null"
+            ]
+            if non_null and all(_is_string_or_string_array(b) for b in non_null):
+                return True
+    return False
+
+
 def review_fields(tool: RegisteredTool) -> list[str]:
     errors = []
     schema = tool.input_schema
@@ -118,6 +152,13 @@ def review_fields(tool: RegisteredTool) -> list[str]:
                 errors.append(f"{path} needs a type")
             if not model and field in {"top_n", "top_k", "path", "input_path"}:
                 errors.append(f"Ambiguous or duplicate public argument: {path}")
+            if (
+                field.endswith(PATH_FIELD_SUFFIXES)
+                and _is_string_or_string_array(prop)
+                and path not in NON_FILESYSTEM_PATH_FIELDS
+                and PATH_METADATA_KEY not in prop
+            ):
+                errors.append(f"{path} needs {PATH_METADATA_KEY} metadata")
     return errors
 
 
