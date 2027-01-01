@@ -63,6 +63,7 @@ def test_cold_load_hashes_once_and_warm_hits_skip_hashing_and_decryption(
 
     monkeypatch.setattr(vcs_archive, "compute_file_sha256", counting_hash)
     monkeypatch.setattr(vault_crypto, "open_bytes", counting_open_bytes)
+    monkeypatch.setattr(project_cache, "_is_windows", lambda: False)
 
     # 1. Plain .epro2: cold read_project + require_single + board hashes once; warm hits hash 0 times.
     proj = project_cache.read_project(plain_epro2)
@@ -114,9 +115,14 @@ def test_cold_load_hashes_once_and_warm_hits_skip_hashing_and_decryption(
     assert hash_calls == []
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX st_ctime_ns invalidates preserved-mtime writes; Windows disables plain-file caching",
+)
 def test_single_file_edit_in_eprj3_rehashes_only_modified_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(project_cache, "_is_windows", lambda: False)
     eprj3_dir = _copy_eprj3(tmp_path / "edit.eprj3")
     first = project_cache.read_project(eprj3_dir)
     _ = first.board
@@ -213,6 +219,7 @@ def test_clear_projects_empties_file_stamp_cache_and_preserves_cache_info_keys(
         return real_hash(path, vault_key=vault_key)
 
     monkeypatch.setattr(vcs_archive, "compute_file_sha256", counting_hash)
+    monkeypatch.setattr(project_cache, "_is_windows", lambda: False)
 
     project_cache.read_project(plain_epro2)
     assert len(hash_calls) == 1
@@ -307,7 +314,10 @@ def test_vault_key_fingerprint_isolates_file_stamp_cache(tmp_path: Path) -> None
         project_cache._source_stamp(sealed)
 
 
-def test_file_stamp_cache_is_bounded_with_lru_eviction(tmp_path: Path) -> None:
+def test_file_stamp_cache_is_bounded_with_lru_eviction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(project_cache, "_is_windows", lambda: False)
     limit = project_cache._MAX_FILE_STAMPS
     files = []
     for idx in range(limit + 8):
