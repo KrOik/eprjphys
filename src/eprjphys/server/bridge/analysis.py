@@ -32,14 +32,8 @@ from eprjphys.core.dc_precheck import (
 from eprjphys.core.envelope import canonical_json_fingerprint
 from eprjphys.core.intent import PowerIntent
 from eprjphys.core.payload import (
-    PREC_A,
-    PREC_J,
-    PREC_MM,
     PREC_MV,
-    PREC_TEMP_C,
-    PREC_V,
     dumps_canonical,
-    quantize_float,
 )
 from eprjphys.core.performance_mode import PERFORMANCE_MODE_RATIO, current_performance_budget
 from eprjphys.core.stackup_presets import apply_stackup_preset
@@ -58,7 +52,6 @@ from eprjphys.pipeline import (
 from eprjphys.pipeline import (
     serialize_optional_solver_result as _serialize_optional_solver_result,
 )
-from eprjphys.report.summary import build_overall_assessment, describe_hotspot, describe_via
 from eprjphys.server.progressive_jobs import ProgressiveJob
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.return_path import BoardReturnPathReport, scan_board_return_paths
@@ -89,34 +82,20 @@ from .common import (
     BoardTokenNotFoundError,
     BridgeValidationError,
     _board_bbox_list,
-    _mm_to_mil,
     _parse_bounded_int,
     _parse_finite_float,
     _q0,
-    _stamp_performance_metadata,
     _vcs_resolve_path,
-    _zoom_box_mil,
 )
 from .findings import (
-    _HOTSPOT_MERGE_RADIUS_MM,
-    _append_manual_layout_findings,
     _audit_geometry_key,
     _bridge_constraints,
-    _build_device_junctions_summary,
-    _build_findings_list,
     _build_rule_thresholds,
-    _call_with_thresholds,
-    _dedupe_findings_by_fix,
     _extract_layout_limit_overrides,
     _format_patches_payload,
     _generate_bridge_patches,
-    _guidance_fields,
     _layout_input_hash,
-    _link_findings_to_patches,
     _lookup_cached_layout_audit,
-    _merge_nearby_hotspots,
-    _rail_drop_finding,
-    _rail_drop_insert_index,
     _return_violations,
     _run_or_get_cached_layout_audit,
 )
@@ -128,6 +107,21 @@ from .heatmaps import (
     _serialize_impedance_summary,
 )
 from .inspect import _resolve_cached_rail_inputs
+from .postprocess import (
+    NormalizedCoupledResult,
+    NormalizedIrResult,
+    NormalizedReturnPath,
+    NormalizedSolverOutput,
+    NormalizedViaCheck,
+    _assemble_findings_payload,
+    _build_analysis_summary_and_payload,
+    _build_hotspots_payload,
+    _build_rp_cache_key,
+    _build_vias_payload,
+    _extract_impedance_overrides,
+    _finalize_analysis_summary,  # noqa: F401
+    _resolve_rp_merge_radius_mm,
+)
 from .worker import _LARGE_BOARD_WORKER, _outer_pool_max_workers
 
 
@@ -775,90 +769,6 @@ class _AnalysisStream:
         return metadata
 
 
-def _finalize_analysis_summary(
-    *,
-    target_net: str,
-    voltage_v: float,
-    max_drop_mv: float,
-    peak_j_a_per_mm2: float,
-    peak_temp_c: float | None,
-    ambient_temp_c: float,
-    overloaded_vias_count: int,
-    warning_vias_count: int,
-    split_crossings_count: int,
-    proposed_patches_count: int,
-    island_count: int,
-    thermal_runaway_risk: bool,
-    auto_coarsened: bool,
-    actual_dx_mm: float,
-    thresholds: Any | None,
-    layout: Mapping[str, Any],
-    safe_current: Mapping[str, Any] | None,
-    health_basis: str,
-    precheck: Mapping[str, Any],
-    coupled: bool,
-    over_temp_devices: int | None,
-    include_layout_summary_text: bool = True,
-    assess_fn: Any = build_overall_assessment,
-) -> dict[str, Any]:
-    overall = _call_with_thresholds(
-        assess_fn,
-        net=target_net,
-        voltage_v=voltage_v,
-        max_drop_mv=max_drop_mv,
-        peak_j_a_per_mm2=peak_j_a_per_mm2,
-        peak_temp_c=peak_temp_c,
-        ambient_temp_c=ambient_temp_c,
-        overloaded_vias_count=overloaded_vias_count,
-        warning_vias_count=warning_vias_count,
-        split_crossings_count=split_crossings_count,
-        proposed_patches_count=proposed_patches_count,
-        island_count=island_count,
-        thermal_runaway_risk=thermal_runaway_risk,
-        auto_coarsened=auto_coarsened,
-        actual_dx_mm=actual_dx_mm,
-        thresholds=thresholds,
-    )
-    layout_count = int(layout.get("finding_count") or 0)
-    if layout_count:
-        if overall["health_level"] == "ok":
-            overall["health_level"] = "warn"
-            if include_layout_summary_text:
-                overall["overall_summary"] = f"网络 {target_net} 最大压降 {max_drop_mv:.2f} mV。"
-        if include_layout_summary_text:
-            overall["overall_summary"] += f"全板另有 {layout_count} 处布线需要复核。"
-            layout_findings = layout.get("findings") or ()
-            if layout_findings:
-                overall["top_actions"] = (
-                    overall["top_actions"] + [layout_findings[0]["fix_suggestion"]]
-                )[:5]
-
-    health_level = envelope_health(overall["health_level"], dict(safe_current or {}))
-    summary_text = (
-        safe_current["summary_zh"]
-        if safe_current
-        and (
-            health_basis == "unit_current_trial"
-            or safe_current.get("decision") in {"exceeds", "allocation_sensitive"}
-        )
-        else overall["overall_summary"]
-    )
-    if label := precheck.get("trial_label_zh"):
-        scope = "，温度仅适用于本次试算" if coupled else ""
-        summary_text = f"{label}{scope}。{summary_text}"
-    if thermal_runaway_risk:
-        health_level = "error"
-    if over_temp_devices:
-        health_level = "error"
-        summary_text = f"{summary_text}另有 {over_temp_devices} 颗器件预测结温超过上限。"
-    return {
-        "health_level": health_level,
-        "overall_summary": summary_text,
-        "top_actions": overall["top_actions"],
-        "voltage_drop_pct": overall["voltage_drop_pct"],
-    }
-
-
 def _compute_full_analysis_payload(
     entry: CachedBoardEntry,
     *,
@@ -909,14 +819,11 @@ def _compute_full_analysis_payload(
     perf_budget = current_performance_budget()
     thresholds = _build_rule_thresholds(rule_overrides)
     perf_active = bool(perf_budget is not None and perf_budget.enabled)
-    rp_merge_radius_mm = (
-        max(0.0, float(thresholds.return_path_merge_radius_mm))
-        if thresholds is not None and hasattr(thresholds, "return_path_merge_radius_mm")
-        else 3.0
-    )
+    rp_merge_radius_mm = _resolve_rp_merge_radius_mm(thresholds)
     audit_key = _audit_geometry_key(geometry_hash, entry.intent)
-    rp_merge_tag = f":m{rp_merge_radius_mm:.2f}" if abs(rp_merge_radius_mm - 3.0) > 1e-6 else ""
-    rp_cache_key = (f"{audit_key}:perf" if perf_active else audit_key) + rp_merge_tag
+    rp_cache_key = _build_rp_cache_key(
+        audit_key, perf_active=perf_active, rp_merge_radius_mm=rp_merge_radius_mm
+    )
     rp_cached: BoardReturnPathReport | None = None
     if not skip_return_path and return_path_cache is not None and not force_refresh:
         rp_cached = return_path_cache.get(rp_cache_key)
@@ -927,20 +834,7 @@ def _compute_full_analysis_payload(
         else board
     )
 
-    imp_overrides: dict[str, Any] = {}
-    if not skip_return_path and isinstance(rule_overrides, Mapping):
-        for k in (
-            "default_er",
-            "se_target_ohm",
-            "dp_target_ohm",
-            "dp_override_protocol",
-            "tolerance_pct",
-            "max_skew_ps",
-            "include_soldermask",
-            "detect_cpwg",
-        ):
-            if rule_overrides.get(k) is not None:
-                imp_overrides[k] = rule_overrides[k]
+    imp_overrides = _extract_impedance_overrides(rule_overrides) if not skip_return_path else {}
 
     layout_hash = ""
     overrides_fp = ""
@@ -1193,108 +1087,23 @@ def _compute_full_analysis_payload(
                 via_rep = check_via_currents(ir_res.via_currents, **vc_kwargs)
                 bundle.via_report = via_rep
 
-        via_pad_lookup = {
-            (round(v.x_mm, 3), round(v.y_mm, 3)): v.pad_mm for v in ir_res.via_currents
-        }
-        flagged_vias = [v for v in via_rep.assessments if v.status in {"WARNING", "OVERLOAD"}]
-
-        hotspots_payload = []
-        for h in ir_res.hotspots[:CACHE_ITEM_CAP]:
-            desc = _call_with_thresholds(
-                describe_hotspot,
-                net=target_net,
-                layer=h.layer,
-                x_mm=float(h.x_mm),
-                y_mm=float(h.y_mm),
-                current_density_a_mm2=float(h.current_density_a_per_mm2),
-                drop_mv=float(h.ir_drop_mv),
-                nominal_voltage_v=voltage_v,
-                thresholds=thresholds,
-            )
-            hotspots_payload.append(
-                {
-                    "rank": h.rank,
-                    "layer": h.layer,
-                    "layer_display": desc["layer_display"],
-                    "x_mm": _q0(h.x_mm, PREC_MM),
-                    "y_mm": _q0(h.y_mm, PREC_MM),
-                    "x_mil": _mm_to_mil(h.x_mm),
-                    "y_mil": _mm_to_mil(h.y_mm),
-                    "zoom_box_mil": _zoom_box_mil(h.x_mm, h.y_mm),
-                    "current_density_a_mm2": _q0(h.current_density_a_per_mm2, PREC_J),
-                    "drop_mv": _q0(h.ir_drop_mv, PREC_MV),
-                    "voltage_drop_pct": desc["voltage_drop_pct"],
-                    "severity_level": desc["severity_level"],
-                    "title": desc["title"],
-                    "explanation": desc["explanation"],
-                    "fix_suggestion": desc["fix_suggestion"],
-                    **_guidance_fields(desc),
-                }
-            )
-
-        hotspot_merge_radius_mm = (
-            max(0.0, float(thresholds.hotspot_merge_radius_mm))
-            if thresholds is not None and hasattr(thresholds, "hotspot_merge_radius_mm")
-            else _HOTSPOT_MERGE_RADIUS_MM
+        ir_norm = NormalizedIrResult.from_inproc(ir_res)
+        via_norm = NormalizedViaCheck.from_inproc(via_rep)
+        hotspots_payload = _build_hotspots_payload(
+            ir_norm,
+            target_net=target_net,
+            voltage_v=voltage_v,
+            target_net_traces=target_net_traces,
+            thresholds=thresholds,
+            item_cap=CACHE_ITEM_CAP,
         )
-        hotspots_payload = _merge_nearby_hotspots(
-            hotspots_payload,
-            target_net_traces,
-            merge_radius_mm=hotspot_merge_radius_mm,
-            include_ok=True,
+        vias_payload = _build_vias_payload(
+            ir_norm,
+            via_norm,
+            target_net=target_net,
+            thresholds=thresholds,
+            item_cap=CACHE_ITEM_CAP,
         )
-
-        # Preserve all assessments before projecting to the requested top_n.
-        vias_source = flagged_vias if flagged_vias else via_rep.assessments
-        vias_payload = []
-        for v in vias_source[:CACHE_ITEM_CAP]:
-            pad_mm = via_pad_lookup.get((round(v.x_mm, 3), round(v.y_mm, 3)), v.drill_mm * 2.0)
-            via_net = v.net or target_net
-            vdesc = _call_with_thresholds(
-                describe_via,
-                via_id=v.via_id,
-                net=via_net,
-                x_mm=float(v.x_mm),
-                y_mm=float(v.y_mm),
-                start_layer=v.start_layer,
-                end_layer=v.end_layer,
-                current_a=float(v.abs_current_a),
-                rated_current_a=float(v.rated_current_a),
-                utilization=float(v.utilization),
-                status=v.status,
-                estimated_temp_rise_c=float(v.estimated_temp_rise_c),
-                recommended_additional_vias=int(v.recommended_additional_vias),
-                drill_mm=float(v.drill_mm),
-                thresholds=thresholds,
-            )
-            vias_payload.append(
-                {
-                    "via_id": v.via_id,
-                    "net": via_net,
-                    "start_layer": v.start_layer,
-                    "end_layer": v.end_layer,
-                    "layer_display": vdesc["layer_display"],
-                    "x_mm": _q0(v.x_mm, PREC_MM),
-                    "y_mm": _q0(v.y_mm, PREC_MM),
-                    "x_mil": _mm_to_mil(v.x_mm),
-                    "y_mil": _mm_to_mil(v.y_mm),
-                    "zoom_box_mil": _zoom_box_mil(v.x_mm, v.y_mm),
-                    "current_a": _q0(v.abs_current_a, PREC_A),
-                    "max_current_a": _q0(v.rated_current_a, PREC_A),
-                    "utilization": _q0(v.utilization, 3),
-                    "drill_mm": _q0(v.drill_mm, PREC_MM),
-                    "pad_mm": _q0(pad_mm, PREC_MM),
-                    "status": v.status,
-                    "severity_level": vdesc["severity_level"],
-                    "estimated_temp_rise_c": _q0(v.estimated_temp_rise_c, PREC_TEMP_C),
-                    "temp_rise_model": v.temp_rise_model,
-                    "recommended_additional_vias": int(v.recommended_additional_vias),
-                    "title": vdesc["title"],
-                    "explanation": vdesc["explanation"],
-                    "fix_suggestion": vdesc["fix_suggestion"],
-                    **_guidance_fields(vdesc),
-                }
-            )
         return hotspots_payload, vias_payload
 
     def _snapshot(bundle, fields, heatmaps_payload, safe_current, patch_res=None):
@@ -1373,139 +1182,36 @@ def _compute_full_analysis_payload(
             _format_patches_payload(patch_res) if patch_res is not None else ([], [])
         )
 
-        max_drop_mv = float(ir_res.max_ir_drop_v) * 1.0e3
-        min_voltage_v = float(ir_res.reference_voltage_v - ir_res.max_ir_drop_v)
-        peak_temp_c = (
-            quantize_float(coupled_res.thermal_result.peak_temp_c, PREC_TEMP_C)
-            if coupled_res is not None
-            else None
-        )
-        peak_temp_rise_c = (
-            quantize_float(coupled_res.peak_temp_rise_c, PREC_TEMP_C)
-            if coupled_res is not None
-            else None
-        )
-        actual_dx_mm = _q0(ir_res.dx_mm, 4)
-        auto_coarsened = actual_dx_mm > (dx_mm * 1.01)
-        thermal_runaway_risk = (
-            bool(coupled_res.thermal_runaway_risk) if coupled_res is not None else False
-        )
-        coupled_converged = bool(coupled_res.converged) if coupled_res is not None else None
-
-        device_junctions_payload: list[dict[str, Any]] | None = None
-        max_junction_temp_c: float | None = None
-        over_temp_devices: int | None = None
-        if coupled_res is not None:
-            (
-                device_junctions_payload,
-                max_junction_temp_c,
-                over_temp_devices,
-            ) = _build_device_junctions_summary(
-                getattr(coupled_res.thermal_result, "device_results", None)
-            )
-
-        findings_payload = _build_findings_list(
-            target_net=target_net,
-            voltage_v=voltage_v,
-            ambient_temp_c=ambient_temp_c,
-            hotspots=hotspots_payload,
-            vias=vias_payload,
-            splits=rp_payload,
-            coupled_res=coupled_res,
-            traces=target_net_traces,
-            thresholds=thresholds,
-            board=board,
-        )
-        rail_drop = _rail_drop_finding(
-            target_net=target_net,
-            voltage_v=voltage_v,
-            max_drop_mv=max_drop_mv,
-            sink_voltages_v=dict(getattr(ir_res, "sink_voltages_v", {}) or {}),
-            reference_voltage_v=float(ir_res.reference_voltage_v),
-            board=board,
-            findings=findings_payload,
-            thresholds=thresholds,
-        )
-        if rail_drop is not None:
-            findings_payload.insert(_rail_drop_insert_index(findings_payload, rail_drop), rail_drop)
-        _link_findings_to_patches(findings_payload, patches_payload)
-        findings_payload = _dedupe_findings_by_fix(findings_payload)
-        if layout["finding_count"]:
-            _append_manual_layout_findings(findings_payload, layout)
-        for f in findings_payload:
-            n = int(f.get("merged_count", 1))
-            if n > 1 and f.get("category") != "return_path" and f.get("measured_text"):
-                f["measured_text"] = f"{f['measured_text']}（沿这段线共有 {n} 处类似热点，已合并）"
-
-        basis = bundle.precheck.get("current_purpose", "operating")
-        finalized = _finalize_analysis_summary(
-            target_net=target_net,
-            voltage_v=voltage_v,
-            max_drop_mv=max_drop_mv,
-            peak_j_a_per_mm2=float(ir_res.peak_current_density_a_per_mm2),
-            peak_temp_c=peak_temp_c,
-            ambient_temp_c=ambient_temp_c,
-            overloaded_vias_count=int(via_rep.overloaded_count),
-            warning_vias_count=int(via_rep.warning_count),
-            split_crossings_count=split_total,
-            proposed_patches_count=len(patches_payload),
-            island_count=int(ir_res.island_count),
-            thermal_runaway_risk=thermal_runaway_risk,
-            auto_coarsened=auto_coarsened,
-            actual_dx_mm=actual_dx_mm,
-            thresholds=thresholds,
-            layout=layout,
-            safe_current=safe_current,
-            health_basis=basis,
+        ir_norm = NormalizedIrResult.from_inproc(ir_res)
+        via_norm = NormalizedViaCheck.from_inproc(via_rep)
+        coupled_norm = NormalizedCoupledResult.from_inproc(coupled_res)
+        solver_output = NormalizedSolverOutput(
+            ir=ir_norm,
+            via_check=via_norm,
+            coupled=coupled_norm,
+            return_path=NormalizedReturnPath.from_report(rp_rep),
             precheck=bundle.precheck,
-            coupled=coupled_res is not None,
-            over_temp_devices=over_temp_devices,
-            include_layout_summary_text=True,
         )
+
+        findings_payload = _assemble_findings_payload(
+            target_net=target_net,
+            voltage_v=voltage_v,
+            ambient_temp_c=ambient_temp_c,
+            ir=ir_norm,
+            coupled=coupled_norm,
+            hotspots_payload=hotspots_payload,
+            vias_payload=vias_payload,
+            rp_payload=rp_payload,
+            patches_payload=patches_payload,
+            layout=layout,
+            target_net_traces=target_net_traces,
+            board=board,
+            thresholds=thresholds,
+        )
+
         loop_ir_payload = _serialize_optional_solver_result(bundle.loop_ir_result)
         roi_payload = _serialize_optional_solver_result(bundle.roi_result)
-        summary_dict: dict[str, Any] = {
-            "net": target_net,
-            "primary_layer": _analysis_primary_layer(entry, target_net, heatmaps_payload),
-            "precheck": bundle.precheck,
-            "safe_current_envelope": safe_current,
-            "health_basis": basis,
-            "source_refs": sorted(srcs),
-            "sink_refs": sorted(snks),
-            "voltage_v": _q0(voltage_v, PREC_V),
-            "current_a": _q0(current_a, PREC_A),
-            "max_drop_mv": _q0(max_drop_mv, PREC_MV),
-            "voltage_drop_pct": finalized["voltage_drop_pct"],
-            "min_voltage_v": _q0(min_voltage_v, 5),
-            "peak_j_a_per_mm2": _q0(ir_res.peak_current_density_a_per_mm2, PREC_J),
-            "ambient_temp_c": _q0(ambient_temp_c, PREC_TEMP_C),
-            "peak_temp_c": peak_temp_c,
-            "peak_temp_rise_c": peak_temp_rise_c,
-            "max_junction_temp_c": max_junction_temp_c,
-            "over_temp_devices": over_temp_devices,
-            "device_junctions": device_junctions_payload,
-            "actual_dx_mm": actual_dx_mm,
-            "auto_coarsened": auto_coarsened,
-            "island_count": int(ir_res.island_count),
-            "thermal_runaway_risk": thermal_runaway_risk,
-            "coupled_converged": coupled_converged,
-            "layout_findings_count": layout["finding_count"],
-            "health_level": finalized["health_level"],
-            "overall_summary": finalized["overall_summary"],
-            "top_actions": finalized["top_actions"],
-            "solver_backend": ir_res.solver_used,
-            "overloaded_vias_count": int(via_rep.overloaded_count),
-            "warning_vias_count": int(via_rep.warning_count),
-            "total_vias_count": int(via_rep.total_vias),
-            "split_crossings_count": split_total,
-            "screened_via_escapes": rp_rep.screened_via_escapes if rp_rep else 0,
-            "proposed_patches_count": len(patches_payload),
-            "skipped_sinks": sorted(ir_res.skipped_sinks),
-            "cache_hit": False,
-            "worker_isolated": False,
-        }
-        if skip_board_audits:
-            summary_dict["board_audits_deferred"] = True
+        extra_summary: dict[str, Any] = {"cache_hit": False}
         if loop_ir_payload is not None:
             if coupled_res is not None and getattr(coupled_res, "return_net", None):
                 th = coupled_res.thermal_result
@@ -1518,44 +1224,57 @@ def _compute_full_analysis_payload(
                 )
             loop_mv = _extract_loop_drop_mv(loop_ir_payload)
             if loop_mv is not None:
-                summary_dict["loop_drop_mv"] = _q0(loop_mv, PREC_MV)
+                extra_summary["loop_drop_mv"] = _q0(loop_mv, PREC_MV)
             if loop_ir_payload.get("gnd_bounce_mv") is not None:
-                summary_dict["gnd_bounce_mv"] = _q0(
+                extra_summary["gnd_bounce_mv"] = _q0(
                     float(loop_ir_payload["gnd_bounce_mv"]), PREC_MV
                 )
             if loop_ir_payload.get("power_drop_mv") is not None:
-                summary_dict["power_drop_mv"] = _q0(
+                extra_summary["power_drop_mv"] = _q0(
                     float(loop_ir_payload["power_drop_mv"]), PREC_MV
                 )
 
         from eprjphys.core.accuracy_catalog import tags
 
-        full_payload = {
-            "ok": True,
-            "models": {"via": tags("via_dc"), "temperature": tags("thermal"), "pdn": tags("pdn")},
-            "board_token": entry.board_token,
-            "geometry_hash": geometry_hash,
-            "parse_warnings": list(board.parse_warnings),
-            "summary": summary_dict,
-            "roles": roles_payload,
-            "loop_ir": loop_ir_payload,
-            "roi_refinement": roi_payload,
-            "contact_calibration": getattr(ir_res, "contact_calibration", None),
-            "impedance": impedance_payload,
-            "bbox_mm": list(board_bbox_mm),
-            "layers": list(copper_layer_names),
-            "hotspots": hotspots_payload,
-            "overloaded_vias": vias_payload,
-            "return_path_violations": rp_payload,
-            "patches": patches_payload,
-            "downgraded": downgraded_payload,
-            "findings": findings_payload,
-            "device_junctions": device_junctions_payload,
-            "layout_audit": layout,
-            "heatmaps": heatmaps_payload,
-        }
-        _stamp_performance_metadata(full_payload, perf_budget)
-        return full_payload
+        return _build_analysis_summary_and_payload(
+            entry=entry,
+            board=board,
+            solver_output=solver_output,
+            target_net=target_net,
+            srcs=srcs,
+            snks=snks,
+            voltage_v=voltage_v,
+            current_a=current_a,
+            dx_mm=dx_mm,
+            ambient_temp_c=ambient_temp_c,
+            skip_board_audits=skip_board_audits,
+            worker_isolated=False,
+            hotspots_payload=hotspots_payload,
+            vias_payload=vias_payload,
+            rp_payload=rp_payload,
+            split_crossings_total=split_total,
+            patches_payload=patches_payload,
+            downgraded_payload=downgraded_payload,
+            findings_payload=findings_payload,
+            layout=layout,
+            heatmaps_payload=heatmaps_payload,
+            impedance_payload=impedance_payload,
+            safe_current=safe_current,
+            thresholds=thresholds,
+            perf_budget=perf_budget,
+            board_bbox_mm=board_bbox_mm,
+            copper_layer_names=copper_layer_names,
+            extra_summary=extra_summary,
+            extra_payload={
+                "models": {"via": tags("via_dc"), "temperature": tags("thermal"), "pdn": tags("pdn")},
+                "board_token": entry.board_token,
+                "geometry_hash": geometry_hash,
+                "roles": roles_payload,
+                "loop_ir": loop_ir_payload,
+                "roi_refinement": roi_payload,
+                "contact_calibration": ir_norm.contact_calibration,
+            },
+        )
 
     # The cold hook runs synchronously, before the thermal matrix is assembled.
     # Keep only the envelope (not a second full field) after the preview.
