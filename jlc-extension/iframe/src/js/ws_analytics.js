@@ -174,7 +174,106 @@
     }
     let revAKey = '';
     let revBKey = '';
+    let activePointRowKey = '';
+    let pinnedPoint = null;
+    let lastPanelEl = null;
+    let popoverHideTimer = null;
+    let outsideClickHandler = null;
+    let escapeKeyHandler = null;
     let busBound = false;
+
+    function isSyntheticCommitId(cid) {
+      const s = String(cid || '').trim();
+      return !s || /^run-\d+$/i.test(s);
+    }
+
+    function canOpenCommitInVersions(commitId) {
+      if (isSyntheticCommitId(commitId)) return false;
+      const commits = state.vcs && Array.isArray(state.vcs.commits) ? state.vcs.commits : [];
+      if (commits.length > 0) {
+        return commits.some((c) => c && String(c.commit_id) === String(commitId));
+      }
+      return true;
+    }
+
+    function canDiffWithPrevious(pts, idx) {
+      if (!Array.isArray(pts) || idx <= 0) {
+        return { ok: false, baseRef: '', headRef: '', reason: '当前为最早样本，无上一版本可对比' };
+      }
+      const cur = pts[idx];
+      const prev = pts[idx - 1];
+      if (!cur || !prev || !cur.sha || !prev.sha) {
+        return { ok: false, baseRef: '', headRef: '', reason: '缺少提交信息，无法对比' };
+      }
+      if (isSyntheticCommitId(cur.sha) || isSyntheticCommitId(prev.sha)) {
+        return { ok: false, baseRef: '', headRef: '', reason: '当前记录无关联提交，仅支持指标对比' };
+      }
+      if (String(cur.sha) === String(prev.sha)) {
+        return { ok: false, baseRef: '', headRef: '', reason: '与上一条记录属于同一提交，仅支持指标对比' };
+      }
+      return { ok: true, baseRef: String(prev.sha), headRef: String(cur.sha), reason: '' };
+    }
+
+    function openCommitInVersions(commitId, label) {
+      if (!canOpenCommitInVersions(commitId)) return false;
+      const cid = String(commitId);
+      AppStore.select({
+        ws: 'versions',
+        kind: 'commit',
+        id: cid,
+        label: label || shortSha(cid),
+      });
+      Router.navigate('versions');
+      return true;
+    }
+
+    function formatShortTs(ts) {
+      if (!ts) return '';
+      if (typeof vcsFormatShortTime === 'function') {
+        const s = String(vcsFormatShortTime(ts) || '').trim();
+        if (s) return s;
+      }
+      const m = String(ts).match(/(\d{2}-\d{2})[T ](\d{2}:\d{2})/);
+      return m ? (m[1] + ' ' + m[2]) : String(ts).slice(0, 16);
+    }
+
+    function findTrendSvgForMetric(metricKey) {
+      const root = lastPanelEl || (typeof document !== 'undefined' ? document.getElementById('wsPanelAnalytics') : null);
+      if (!root) return null;
+      if (metricKey) {
+        const wraps = root.querySelectorAll('.wsa-chart-wrap[data-metric-key]');
+        for (let i = 0; i < wraps.length; i += 1) {
+          if (wraps[i].getAttribute('data-metric-key') === metricKey) {
+            const svg = wraps[i].querySelector('svg.eds-trend-svg');
+            if (svg) return svg;
+          }
+        }
+      }
+      return root.querySelector('svg.eds-trend-svg');
+    }
+
+    function exportTrendChart(metricKey, format, explicitSvgEl) {
+      const sel = AppStore.selection;
+      const resolvedKey = metricKey || (sel && sel.ws === 'analytics' && sel.kind === 'metric' ? sel.id : '');
+      const svgEl = explicitSvgEl || findTrendSvgForMetric(resolvedKey);
+      const meta = resolvedKey ? getMetricDisplayMeta(resolvedKey) : null;
+      const chartLabel = (meta && meta.label ? meta.label : '趋势') + '趋势图';
+      if (!svgEl) {
+        showBanner('当前没有可导出的' + chartLabel + '。', 'warn');
+        return null;
+      }
+      if (typeof PhysicsExport === 'undefined' || !PhysicsExport) {
+        showBanner('当前环境不支持图表导出。', 'warn');
+        return null;
+      }
+      const safeKey = typeof PhysicsExport.sanitizeFilenameSegment === 'function'
+        ? PhysicsExport.sanitizeFilenameSegment(resolvedKey || 'chart', 'chart')
+        : String(resolvedKey || 'chart').replace(/[^a-zA-Z0-9._-]+/g, '_');
+      if (format === 'png') {
+        return PhysicsExport.exportSvgAsPng(svgEl, 'eprjphys_trend_' + safeKey + '.png', null, chartLabel);
+      }
+      return PhysicsExport.exportSvgAsSvg(svgEl, 'eprjphys_trend_' + safeKey + '.svg', null, chartLabel);
+    }
 
     function canonicalKey(rawKey) {
       const k = String(rawKey || '').trim();
@@ -378,6 +477,10 @@
             label: e.label,
             tag: e.tag,
             sha: e.commitId,
+            rowKey: e.rowKey,
+            branch: e.branch,
+            message: e.message,
+            status: e.status,
             conditionsHash: e.conditionsHash,
             rawConditionsHash: e.rawConditionsHash,
             scope: e.scope,
@@ -497,15 +600,6 @@
         const bl = baseOptLabel(e);
         labelCounts[bl] = (labelCounts[bl] || 0) + 1;
       });
-      const formatShortTs = (ts) => {
-        if (!ts) return '';
-        if (typeof vcsFormatShortTime === 'function') {
-          const s = String(vcsFormatShortTime(ts) || '').trim();
-          if (s) return s;
-        }
-        const m = String(ts).match(/(\d{2}-\d{2})[T ](\d{2}:\d{2})/);
-        return m ? (m[1] + ' ' + m[2]) : String(ts).slice(0, 16);
-      };
       const seenIdx = Object.create(null);
       const optLabelByKey = Object.create(null);
       entries.forEach((e) => {
@@ -663,11 +757,26 @@
           deltaHtml = EDS.QualityDelta(metricKey, delta, meta.unit, meta.digits);
         }
 
+        const isSelectedRow = Boolean(activePointRowKey && p.rowKey && p.rowKey === activePointRowKey);
+        const canVer = canOpenCommitInVersions(p.sha);
+        const rowCls = 'wsa-ins-rev-row' + (p.isHead ? ' is-head' : '') + (isSelectedRow ? ' is-selected' : '');
         historyParts.push(
-          '<div class="wsa-ins-rev-row' + (p.isHead ? ' is-head' : '') + '">' +
-            '<span class="mono">' + escapeHtml(p.label) + (p.isHead ? ' <strong>HEAD</strong>' : '') + '</span>' +
-            '<span class="mono">' + escapeHtml(formatValueWithUnit(p.value, meta)) + '</span>' +
-            deltaHtml +
+          '<div class="' + rowCls + '" data-row-key="' + escapeHtml(p.rowKey || '') + '" data-commit="' + escapeHtml(p.sha || '') + '" data-metric-key="' + escapeHtml(metricKey) + '" data-point-index="' + i + '" tabindex="0">' +
+            '<div class="wsa-ins-rev-top">' +
+              '<span class="wsa-ins-rev-id mono">' +
+                (isSelectedRow ? '<span class="wsa-ins-rev-dot" aria-hidden="true"></span>' : '') +
+                escapeHtml(p.label) + (p.isHead ? ' <strong>HEAD</strong>' : '') +
+              '</span>' +
+              '<span class="wsa-ins-rev-actions">' +
+                '<button type="button" class="wsa-ins-rev-btn" data-ins-action="versions"' + (canVer ? ' title="在版本中查看此提交"' : ' disabled title="当前记录无关联 Git 提交"') + '>版本</button>' +
+                '<button type="button" class="wsa-ins-rev-btn" data-ins-action="set-a" title="设为基线 A">A</button>' +
+                '<button type="button" class="wsa-ins-rev-btn" data-ins-action="set-b" title="设为目标 B">B</button>' +
+              '</span>' +
+            '</div>' +
+            '<div class="wsa-ins-rev-bot">' +
+              '<span class="mono">' + escapeHtml(formatValueWithUnit(p.value, meta)) + '</span>' +
+              deltaHtml +
+            '</div>' +
           '</div>'
         );
         if (breakReason) {
@@ -738,6 +847,32 @@
         btnCsv.title = '导出当前历史趋势数据为 CSV 文件';
         btnCsv.addEventListener('click', () => exportLedgerCsv(entries, keys));
         slotEl.appendChild(btnCsv);
+
+        const btnSvg = document.createElement('button');
+        btnSvg.type = 'button';
+        btnSvg.className = 'btn btn-xs';
+        btnSvg.textContent = '导出 SVG';
+        btnSvg.disabled = entries.length < 2;
+        btnSvg.title = '导出当前选中指标的趋势图为 SVG 矢量图';
+        btnSvg.addEventListener('click', () => {
+          const curSel = AppStore.selection;
+          const mKey = curSel && curSel.ws === 'analytics' && curSel.kind === 'metric' ? curSel.id : (keys[0] || '');
+          exportTrendChart(mKey, 'svg');
+        });
+        slotEl.appendChild(btnSvg);
+
+        const btnPng = document.createElement('button');
+        btnPng.type = 'button';
+        btnPng.className = 'btn btn-xs';
+        btnPng.textContent = '导出 PNG';
+        btnPng.disabled = entries.length < 2;
+        btnPng.title = '导出当前选中指标的趋势图为 PNG 图片';
+        btnPng.addEventListener('click', () => {
+          const curSel = AppStore.selection;
+          const mKey = curSel && curSel.ws === 'analytics' && curSel.kind === 'metric' ? curSel.id : (keys[0] || '');
+          exportTrendChart(mKey, 'png');
+        });
+        slotEl.appendChild(btnPng);
       },
       mount() {
         initBusOnce();
@@ -747,6 +882,19 @@
       },
       render(panel, ctx) {
         initBusOnce();
+        lastPanelEl = panel;
+        if (popoverHideTimer) {
+          clearTimeout(popoverHideTimer);
+          popoverHideTimer = null;
+        }
+        if (outsideClickHandler) {
+          document.removeEventListener('click', outsideClickHandler);
+          outsideClickHandler = null;
+        }
+        if (escapeKeyHandler) {
+          document.removeEventListener('keydown', escapeKeyHandler);
+          escapeKeyHandler = null;
+        }
         /** @type {Partial<typeof state.vcs>} */
         const v = state.vcs || {};
 
@@ -832,6 +980,7 @@
                 threshold: th ? th.value : null,
                 thresholdLabel: th ? th.label : '检查阈值',
                 headSha,
+                selectedRowKey: isSel ? activePointRowKey : '',
                 comparePoints: (a, b) => comparisonIssue(a, b, meta.condition_sensitive),
                 isStepDelta: isStepDeltaMetric(k),
                 width: 380,
@@ -840,11 +989,16 @@
               const single = pts.length === 1
                 ? ' data-single-value="' + escapeHtml(formatValueWithUnit(pts[0].value, meta)) + '"'
                 : '';
+              const canExportChart = pts.length >= 2;
               return '<div class="wsa-chart-wrap' + (isSel ? ' selected' : '') + '" data-metric-key="' + escapeHtml(k) + '"' + single + ' tabindex="0" role="button">' +
                 chartHtml +
                 '<div class="wsa-chart-foot">' +
                   '<span class="wsa-polarity-tag' + (pol.isNeutral ? ' is-neutral' : '') + '">' + escapeHtml(pol.label) + '</span>' +
-                  '<span>' + sampleCount(pts) + (th ? (' · ' + th.label + ' ' + EDS.reading(th.value, meta.digits) + (meta.unit ? (' ' + meta.unit) : '')) : '') + '</span>' +
+                  '<span class="wsa-chart-foot-right">' +
+                    '<span>' + sampleCount(pts) + (th ? (' · ' + th.label + ' ' + EDS.reading(th.value, meta.digits) + (meta.unit ? (' ' + meta.unit) : '')) : '') + '</span>' +
+                    '<button type="button" class="wsa-chart-export-btn" data-export-format="svg" data-metric-key="' + escapeHtml(k) + '"' + (canExportChart ? ' title="导出 SVG 矢量图"' : ' disabled title="样本不足，无法导出"') + '>SVG</button>' +
+                    '<button type="button" class="wsa-chart-export-btn" data-export-format="png" data-metric-key="' + escapeHtml(k) + '"' + (canExportChart ? ' title="导出 PNG 图片"' : ' disabled title="样本不足，无法导出"') + '>PNG</button>' +
+                  '</span>' +
                 '</div>' +
               '</div>';
             }).join('') + '</div>';
@@ -878,6 +1032,7 @@
               '</section>' +
               renderComparisonSection(entries, keys, sel) +
             '</div>' +
+            '<div class="wsa-point-popover" id="wsaPointPopover" role="dialog" aria-label="趋势点详情与操作" hidden></div>' +
           '</div>';
 
         // Bind filter buttons
@@ -899,6 +1054,7 @@
         // Bind chart card & table row selection
         const selectMetric = (k) => {
           const meta = getMetricDisplayMeta(k);
+          pinnedPoint = null;
           AppStore.select({ ws: 'analytics', kind: 'metric', id: k, label: meta.label });
           Router.refreshActive();
         };
@@ -907,12 +1063,256 @@
           const k = el.getAttribute('data-metric-key');
           el.addEventListener('click', () => selectMetric(k));
           el.addEventListener('keydown', (ev) => {
+            if (ev.target && ev.target !== el) return;
             if (ev.key === 'Enter' || ev.key === ' ') {
               ev.preventDefault();
               selectMetric(k);
             }
           });
         });
+
+        // Bind per-card SVG / PNG export buttons
+        panel.querySelectorAll('.wsa-chart-export-btn[data-export-format]').forEach((btn) => {
+          btn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            const fmt = btn.getAttribute('data-export-format') || 'svg';
+            const mKey = btn.getAttribute('data-metric-key') || '';
+            const cardWrap = btn.closest('.wsa-chart-wrap');
+            const svgEl = cardWrap ? cardWrap.querySelector('svg.eds-trend-svg') : null;
+            exportTrendChart(mKey, fmt, svgEl);
+          });
+        });
+
+        // Shared floating trend point popover
+        const rootEl = panel.querySelector('.wsa-root');
+        const popoverEl = panel.querySelector('#wsaPointPopover');
+        const clearHideTimer = () => {
+          if (popoverHideTimer) {
+            clearTimeout(popoverHideTimer);
+            popoverHideTimer = null;
+          }
+        };
+        const resetHoverCrosshair = (svgEl) => {
+          if (!svgEl) return;
+          const line = svgEl.querySelector('.eds-trend-crosshair');
+          if (!line) return;
+          const activeDot = svgEl.querySelector('.eds-trend-dot.is-active');
+          if (activeDot) {
+            const ax = activeDot.getAttribute('cx') || '0';
+            line.setAttribute('x1', ax);
+            line.setAttribute('x2', ax);
+            line.removeAttribute('visibility');
+          } else {
+            line.setAttribute('visibility', 'hidden');
+          }
+        };
+        const hidePopover = (force) => {
+          clearHideTimer();
+          if (!force && pinnedPoint) return;
+          if (force) pinnedPoint = null;
+          if (popoverEl) {
+            popoverEl.hidden = true;
+            popoverEl.innerHTML = '';
+          }
+          panel.querySelectorAll('svg.eds-trend-svg').forEach(resetHoverCrosshair);
+        };
+        const scheduleHidePopover = () => {
+          clearHideTimer();
+          if (pinnedPoint) return;
+          popoverHideTimer = setTimeout(() => hidePopover(false), 180);
+        };
+
+        const showPointPopover = (dotEl, metricKey, pointIdx) => {
+          if (!popoverEl || !rootEl || !dotEl) return;
+          const pts = seriesByKey[metricKey] || [];
+          const pt = pts[pointIdx];
+          if (!pt) return;
+          clearHideTimer();
+
+          const meta = getMetricDisplayMeta(metricKey);
+          const prevPt = pointIdx > 0 ? pts[pointIdx - 1] : null;
+          const condSensitive = meta.condition_sensitive;
+          const stepDelta = isStepDeltaMetric(metricKey);
+          const breakReason = prevPt ? comparisonIssue(prevPt, pt, condSensitive) : '';
+          let deltaHtml = '<span class="eds-quality dir-neutral">基线</span>';
+          if (breakReason) {
+            deltaHtml = '<span class="eds-ma-chip chip-incomparable">' + escapeHtml(breakReason) + '</span>';
+          } else if (stepDelta || prevPt) {
+            const delta = stepDelta ? Number(pt.value) : Number(pt.value) - Number(prevPt.value);
+            deltaHtml = EDS.QualityDelta(metricKey, delta, meta.unit, meta.digits);
+          }
+
+          const tsText = formatShortTs(pt.timestampUtc);
+          const condText = pt.rawConditionsHash
+            ? ('工况指纹 ' + String(pt.rawConditionsHash).slice(0, 8))
+            : '工况未记录';
+          const shaShort = shortSha(pt.sha) || pt.label;
+          const canVer = canOpenCommitInVersions(pt.sha);
+          const diffCheck = canDiffWithPrevious(pts, pointIdx);
+
+          const badges = [];
+          if (pt.tag) badges.push('<span class="wsa-pop-badge is-tag mono">' + escapeHtml(pt.tag) + '</span>');
+          if (pt.branch) badges.push('<span class="wsa-pop-badge is-branch mono">' + escapeHtml(pt.branch) + '</span>');
+
+          popoverEl.innerHTML =
+            '<div class="wsa-pop-head">' +
+              '<div class="wsa-pop-id">' +
+                '<span class="wsa-pop-sha mono">' + escapeHtml(shaShort) + '</span>' +
+                badges.join('') +
+              '</div>' +
+              (tsText ? '<span class="wsa-pop-ts mono">' + escapeHtml(tsText) + '</span>' : '') +
+            '</div>' +
+            '<div class="wsa-pop-body">' +
+              '<div class="wsa-pop-val-row">' +
+                '<span class="wsa-pop-val mono">' + escapeHtml(formatValueWithUnit(pt.value, meta)) + '</span>' +
+                deltaHtml +
+              '</div>' +
+              (pt.message ? '<div class="wsa-pop-msg">' + escapeHtml(pt.message) + '</div>' : '') +
+              '<div class="wsa-pop-cond mono">' + escapeHtml(condText) + '</div>' +
+            '</div>' +
+            '<div class="wsa-pop-actions">' +
+              '<button type="button" class="wsa-pop-btn" data-pop-action="versions"' + (canVer ? '' : ' disabled title="当前记录无关联 Git 提交"') + '>在版本中查看</button>' +
+              '<button type="button" class="wsa-pop-btn" data-pop-action="set-a">设为基线 A</button>' +
+              '<button type="button" class="wsa-pop-btn" data-pop-action="set-b">设为目标 B</button>' +
+              '<button type="button" class="wsa-pop-btn is-primary" data-pop-action="diff-prev"' + (diffCheck.ok ? '' : (' disabled title="' + escapeHtml(diffCheck.reason) + '"')) + '>与上一版 2D 对比</button>' +
+            '</div>';
+
+          popoverEl.hidden = false;
+
+          // Update hover crosshair on the target SVG
+          const svgEl = dotEl.closest('svg.eds-trend-svg');
+          if (svgEl) {
+            const ch = svgEl.querySelector('.eds-trend-crosshair');
+            const cx = dotEl.getAttribute('cx');
+            if (ch && cx != null) {
+              ch.setAttribute('x1', cx);
+              ch.setAttribute('x2', cx);
+              ch.removeAttribute('visibility');
+            }
+          }
+
+          // Position popover next to dot within .wsa-root bounds
+          const rootRect = rootEl.getBoundingClientRect();
+          const dotRect = dotEl.getBoundingClientRect();
+          const popW = popoverEl.offsetWidth || 236;
+          const popH = popoverEl.offsetHeight || 136;
+          const rootW = rootRect.width || 800;
+          const rootH = rootRect.height || 520;
+          let left = (dotRect.right - rootRect.left) + 10;
+          if (left + popW > rootW - 8) {
+            left = (dotRect.left - rootRect.left) - popW - 10;
+          }
+          left = Math.max(8, Math.min(Math.max(8, rootW - popW - 8), left));
+          let top = (dotRect.top - rootRect.top) - 24;
+          if (top + popH > rootH - 8) {
+            top = rootH - popH - 8;
+          }
+          top = Math.max(8, top);
+          popoverEl.style.left = Math.round(left) + 'px';
+          popoverEl.style.top = Math.round(top) + 'px';
+
+          // Bind popover action buttons
+          popoverEl.querySelectorAll('.wsa-pop-btn[data-pop-action]').forEach((actBtn) => {
+            actBtn.addEventListener('click', (ev) => {
+              ev.stopPropagation();
+              const act = actBtn.getAttribute('data-pop-action');
+              if (act === 'versions') {
+                hidePopover(true);
+                openCommitInVersions(pt.sha, pt.label);
+              } else if (act === 'set-a') {
+                revAKey = pt.rowKey || '';
+                hidePopover(true);
+                Router.refreshActive();
+              } else if (act === 'set-b') {
+                revBKey = pt.rowKey || '';
+                hidePopover(true);
+                Router.refreshActive();
+              } else if (act === 'diff-prev' && diffCheck.ok) {
+                hidePopover(true);
+                Router.navigate('review', { baseRef: diffCheck.baseRef, headRef: diffCheck.headRef });
+              }
+            });
+          });
+        };
+
+        if (popoverEl) {
+          popoverEl.addEventListener('mouseenter', clearHideTimer);
+          popoverEl.addEventListener('mouseleave', scheduleHidePopover);
+          popoverEl.addEventListener('click', (ev) => ev.stopPropagation());
+        }
+
+        const activateDot = (dotEl, metricKey, pointIdx) => {
+          const rk = dotEl.getAttribute('data-row-key') || '';
+          const meta = getMetricDisplayMeta(metricKey);
+          activePointRowKey = rk;
+          pinnedPoint = { metricKey, rowKey: rk };
+          AppStore.select({ ws: 'analytics', kind: 'metric', id: metricKey, label: meta.label });
+          Router.refreshActive();
+          // Re-anchor popover immediately if refreshActive did not synchronously re-render
+          const latestDot = panel.querySelector(
+            '.wsa-chart-wrap[data-metric-key="' + metricKey + '"] .eds-trend-dot[data-point-index="' + pointIdx + '"]'
+          ) || dotEl;
+          showPointPopover(latestDot, metricKey, pointIdx);
+        };
+
+        panel.querySelectorAll('.wsa-chart-wrap[data-metric-key]').forEach((cardEl) => {
+          const metricKey = cardEl.getAttribute('data-metric-key') || '';
+          cardEl.querySelectorAll('.eds-trend-dot[data-row-key]').forEach((dotEl) => {
+            const pointIdx = Number(dotEl.getAttribute('data-point-index'));
+            dotEl.addEventListener('mouseenter', () => {
+              if (!pinnedPoint) showPointPopover(dotEl, metricKey, pointIdx);
+            });
+            dotEl.addEventListener('mouseleave', scheduleHidePopover);
+            dotEl.addEventListener('focus', () => {
+              if (!pinnedPoint) showPointPopover(dotEl, metricKey, pointIdx);
+            });
+            dotEl.addEventListener('blur', () => {
+              if (!pinnedPoint) scheduleHidePopover();
+            });
+            dotEl.addEventListener('click', (ev) => {
+              ev.stopPropagation();
+              activateDot(dotEl, metricKey, pointIdx);
+            });
+            dotEl.addEventListener('keydown', (ev) => {
+              if (ev.key === 'Enter' || ev.key === ' ') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                activateDot(dotEl, metricKey, pointIdx);
+              }
+            });
+          });
+        });
+
+        outsideClickHandler = (ev) => {
+          if (!pinnedPoint) return;
+          const target = ev.target;
+          if (popoverEl && target instanceof Node && popoverEl.contains(target)) return;
+          if (target instanceof Element && target.closest('.eds-trend-dot[data-row-key]')) return;
+          hidePopover(true);
+        };
+        document.addEventListener('click', outsideClickHandler);
+
+        escapeKeyHandler = (ev) => {
+          if (ev.key === 'Escape' && popoverEl && !popoverEl.hidden) {
+            hidePopover(true);
+          }
+        };
+        document.addEventListener('keydown', escapeKeyHandler);
+
+        // Restore pinned popover after re-render
+        if (pinnedPoint && pinnedPoint.metricKey && pinnedPoint.rowKey) {
+          const wraps = panel.querySelectorAll('.wsa-chart-wrap[data-metric-key]');
+          for (let i = 0; i < wraps.length; i += 1) {
+            if (wraps[i].getAttribute('data-metric-key') !== pinnedPoint.metricKey) continue;
+            const dots = wraps[i].querySelectorAll('.eds-trend-dot[data-row-key]');
+            for (let j = 0; j < dots.length; j += 1) {
+              if (dots[j].getAttribute('data-row-key') === pinnedPoint.rowKey) {
+                showPointPopover(dots[j], pinnedPoint.metricKey, Number(dots[j].getAttribute('data-point-index')));
+                break;
+              }
+            }
+          }
+        }
 
         panel.querySelectorAll('.wsa-table tbody tr[data-metric-key]').forEach((tr) => {
           tr.addEventListener('click', () => selectMetric(tr.getAttribute('data-metric-key')));
@@ -956,6 +1356,47 @@
       renderInspector(sel) {
         if (!sel || sel.ws !== 'analytics' || sel.kind !== 'metric') return '';
         return renderMetricInspector(sel.id);
+      },
+      bindInspector(bodyEl, sel) {
+        if (!bodyEl || !sel || sel.ws !== 'analytics' || sel.kind !== 'metric') return;
+        const metricKey = sel.id;
+        bodyEl.querySelectorAll('.wsa-ins-rev-row[data-row-key]').forEach((rowEl) => {
+          const rowKey = rowEl.getAttribute('data-row-key') || '';
+          const commitId = rowEl.getAttribute('data-commit') || '';
+          const idEl = rowEl.querySelector('.wsa-ins-rev-id');
+          const label = idEl ? String(idEl.textContent || '').replace(/\bHEAD\b/, '').trim() : shortSha(commitId);
+
+          rowEl.addEventListener('click', () => {
+            activePointRowKey = rowKey;
+            pinnedPoint = { metricKey, rowKey };
+            Router.refreshActive();
+          });
+          rowEl.addEventListener('keydown', (ev) => {
+            if (ev.target && ev.target !== rowEl) return;
+            if (ev.key === 'Enter' || ev.key === ' ') {
+              ev.preventDefault();
+              activePointRowKey = rowKey;
+              pinnedPoint = { metricKey, rowKey };
+              Router.refreshActive();
+            }
+          });
+
+          rowEl.querySelectorAll('.wsa-ins-rev-btn[data-ins-action]').forEach((btn) => {
+            btn.addEventListener('click', (ev) => {
+              ev.stopPropagation();
+              const action = btn.getAttribute('data-ins-action');
+              if (action === 'versions') {
+                openCommitInVersions(commitId, label);
+              } else if (action === 'set-a') {
+                revAKey = rowKey;
+                Router.refreshActive();
+              } else if (action === 'set-b') {
+                revBKey = rowKey;
+                Router.refreshActive();
+              }
+            });
+          });
+        });
       },
     };
   })();

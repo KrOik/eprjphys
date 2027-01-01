@@ -486,6 +486,16 @@ const groups = {
       'focusPcbCanvasAt', 'createThermalCanvas',
     ],
   },
+  'panel:analytics': {
+    files: [
+      'core_state', 'store', 'core_theme', 'components', 'router',
+      'vcs_client', 'physics_export', 'ws_analytics',
+    ],
+    exports: [
+      'state', 'Bus', 'AppStore', 'EDS', 'Router', 'PhysicsExport', 'WsAnalytics', 'downloadTextBlob',
+    ],
+    mocks: ['downloadTextBlob'],
+  },
 };
 
 function resolveMaxWorkers() {

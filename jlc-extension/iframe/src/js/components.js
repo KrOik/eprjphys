@@ -470,6 +470,9 @@
         }
       }
 
+      const selectedRowKey = o.selectedRowKey != null ? String(o.selectedRowKey) : '';
+      let activeCrosshairX = null;
+
       const dotsAndXSvg = points.map((p, i) => {
         const xNum = xAt(i);
         const cx = xNum.toFixed(1);
@@ -477,6 +480,10 @@
         const cy = cyNum.toFixed(1);
         const isHead = Boolean(p.isHead) || (headSha && p.sha && String(p.sha).startsWith(headSha.slice(0, 7)));
         const lbl = p.label || p.tag || (p.sha ? String(p.sha).slice(0, 7) : ('#' + (i + 1)));
+        const rowKey = p.rowKey != null ? String(p.rowKey) : '';
+        const commitId = p.sha != null ? String(p.sha) : '';
+        const isSelected = Boolean(selectedRowKey && rowKey && rowKey === selectedRowKey);
+        if (isSelected) activeCrosshairX = cx;
         const headLblY = (cyNum < padT + 14 ? (cyNum + 14) : Math.max(11, cyNum - 8)).toFixed(1);
         const headLbl = isHead
           ? '<text class="eds-trend-head-lbl" x="' + cx + '" y="' + headLblY + '" text-anchor="middle">HEAD</text>'
@@ -493,13 +500,32 @@
             tickX = '4.0';
             tickAnchor = 'start';
           }
-          xTickSvg = '<text class="eds-trend-tick" x="' + tickX + '" y="' + (h - 7) + '" text-anchor="' + tickAnchor + '">' + escapeHtml(lbl) + '</text>';
+          xTickSvg = '<text class="eds-trend-tick' + (isSelected ? ' is-active' : '') + '" data-point-index="' + i + '" x="' + tickX + '" y="' + (h - 7) + '" text-anchor="' + tickAnchor + '">' + escapeHtml(lbl) + '</text>';
         }
-        return '<circle class="eds-trend-dot dir-' + dir + (isHead ? ' is-head' : '') + '" cx="' + cx + '" cy="' + cy + '" r="' + (isHead ? '4.5' : '3.5') + '">' +
-          '<title>' + escapeHtml(lbl + ': ' + reading(Number(p.value), digits) + (unit ? (' ' + unit) : '')) + '</title></circle>' +
+        const valText = reading(Number(p.value), digits) + (unit ? (' ' + unit) : '');
+        const ariaLabel = title + ' ' + lbl + ': ' + valText;
+        const haloSvg = isSelected
+          ? '<circle class="eds-trend-dot-halo" cx="' + cx + '" cy="' + cy + '" r="8" aria-hidden="true"/>'
+          : '';
+        const dotAttrs =
+          ' class="eds-trend-dot dir-' + dir + (isHead ? ' is-head' : '') + (isSelected ? ' is-active' : '') + '"' +
+          ' cx="' + cx + '" cy="' + cy + '" r="' + (isSelected ? '5' : (isHead ? '4.5' : '3.5')) + '"' +
+          ' data-point-index="' + i + '"' +
+          ' data-commit="' + escapeHtml(commitId) + '"' +
+          ' data-row-key="' + escapeHtml(rowKey) + '"' +
+          ' tabindex="0" role="button" aria-label="' + escapeHtml(ariaLabel) + '"';
+        return haloSvg +
+          '<circle' + dotAttrs + '>' +
+          '<title>' + escapeHtml(lbl + ': ' + valText) + '</title></circle>' +
           headLbl +
           xTickSvg;
       }).join('');
+
+      const crosshairSvg = '<line class="eds-trend-crosshair' + (activeCrosshairX != null ? ' is-active' : '') + '"' +
+        ' x1="' + (activeCrosshairX != null ? activeCrosshairX : '0') + '"' +
+        ' x2="' + (activeCrosshairX != null ? activeCrosshairX : '0') + '"' +
+        ' y1="' + padT + '" y2="' + (padT + plotH) + '"' +
+        (activeCrosshairX == null ? ' visibility="hidden"' : '') + ' aria-hidden="true"/>';
 
       const unitSvg = unit
         ? '<text class="eds-trend-tick eds-trend-unit" x="' + (padL - 6) + '" y="' + (padT - 11) + '" text-anchor="end">' + escapeHtml(unit) + '</text>'
@@ -529,6 +555,7 @@
           unitSvg +
           thresholdSvg +
           breakSvg +
+          crosshairSvg +
           linesSvg +
           dotsAndXSvg +
         '</svg>' +
