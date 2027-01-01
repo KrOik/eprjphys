@@ -37,24 +37,12 @@
       caps: { filter: '', selectedId: '' },
     };
 
-    function getStateSafe() {
-      return typeof state !== 'undefined' && state ? state : null;
-    }
-
     function esc(s) {
       return EscapeUtils.escapeHtml(s);
     }
 
     function notifyBanner(msg, level) {
       if (typeof showBanner === 'function') showBanner(msg, level);
-    }
-
-    function deepClone(obj) {
-      try {
-        return JSON.parse(JSON.stringify(obj));
-      } catch (_e) {
-        return obj;
-      }
     }
 
     function snapshotBoardContext() {

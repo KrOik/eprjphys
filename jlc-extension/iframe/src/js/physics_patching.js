@@ -1967,14 +1967,7 @@
       const safeNet = String(net || 'board').replace(/[^a-zA-Z0-9._-]+/g, '_');
       const filename = (resp && resp.filename) || ('eprjphys_comparison_' + safeNet + '.html');
       const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
-      const blobUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = blobUrl;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
+      downloadBlob(blob, filename, { revokeDelayMs: 2500 });
       showBanner('已导出离线对比报告 · ' + filename, 'ok');
     } catch (err) {
       showErrorBanner(err, '导出离线对比报告失败');

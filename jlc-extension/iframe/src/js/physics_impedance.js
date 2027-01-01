@@ -1706,11 +1706,7 @@
             '请先补充电源电压、负载位号与阶跃电流。');
         } else {
           const bytes=Uint8Array.from(atob(r.zip_base64),c=>c.charCodeAt(0));
-          const link=document.createElement('a');
-          link.href=URL.createObjectURL(new Blob([bytes],{type:'application/zip'}));
-          link.download='channels.zip';
-          link.click();
-          setTimeout(()=>URL.revokeObjectURL(link.href),1500);
+          downloadBlob(new Blob([bytes],{type:'application/zip'}), 'channels.zip', { revokeDelayMs: 1500 });
           const warnHtml = renderSiWarningsBlock(r.warnings, esc);
           const reference = Number.isFinite(r.reference_impedance_ohm)
             ? '<p data-si-reference>本次导出端口参考阻抗 '+esc(r.reference_impedance_ohm)+' Ω</p>' : '';

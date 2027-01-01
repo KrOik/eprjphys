@@ -1,8 +1,13 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import {
   LayerUtils,
   UnitUtils,
   EscapeUtils,
+  downloadBlob,
+  deepClone,
+  getStateSafe,
+  closestControl,
+  loadSibling,
   MIL_PER_MM,
   escapeHtml,
   formatLayerDisplay,
@@ -203,5 +208,71 @@ describe('EscapeUtils', () => {
     });
     expect(csv).toContain('"Line1\rLine2"');
     expect(csv).toContain('"Quote ""A"", B"');
+  });
+});
+
+describe('Shared core_utils helpers (downloadBlob, deepClone, getStateSafe, closestControl, loadSibling)', () => {
+  test('downloadBlob triggers anchor click and always revokes the object URL', () => {
+    vi.useFakeTimers();
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    const createSpy = vi.fn(() => 'blob:mock-url-123');
+    const revokeSpy = vi.fn();
+    URL.createObjectURL = createSpy;
+    URL.revokeObjectURL = revokeSpy;
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    try {
+      const blob = new Blob(['hello'], { type: 'text/plain' });
+      const ok = downloadBlob(blob, 'sample.txt', { revokeDelayMs: 500 });
+      expect(ok).toBe(true);
+      expect(createSpy).toHaveBeenCalledWith(blob);
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(500);
+      expect(revokeSpy).toHaveBeenCalledWith('blob:mock-url-123');
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+      clickSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  test('deepClone clones plain objects and falls back gracefully on circular input', () => {
+    const src = { a: 1, nested: { b: [2, 3] } };
+    const cloned = deepClone(src);
+    expect(cloned).toEqual(src);
+    expect(cloned).not.toBe(src);
+    expect(cloned.nested).not.toBe(src.nested);
+
+    const circular = {};
+    circular.self = circular;
+    expect(deepClone(circular)).toBe(circular);
+  });
+
+  test('getStateSafe returns panel state and closestControl resolves ancestor button', () => {
+    expect(getStateSafe()).toBeTruthy();
+    const btn = document.createElement('button');
+    btn.setAttribute('data-action', 'run');
+    const span = document.createElement('span');
+    btn.appendChild(span);
+    document.body.appendChild(btn);
+    try {
+      const ev = new Event('click', { bubbles: true });
+      Object.defineProperty(ev, 'target', { value: span });
+      expect(closestControl(ev, '[data-action]')).toBe(btn);
+      expect(closestControl(ev, '[data-missing]')).toBeNull();
+    } finally {
+      btn.remove();
+    }
+  });
+
+  test('loadSibling returns globalThis binding when present', () => {
+    const sentinel = { ok: true };
+    globalThis.__TEST_SIBLING_SENTINEL__ = sentinel;
+    try {
+      expect(loadSibling('nonexistent.js', '__TEST_SIBLING_SENTINEL__')).toBe(sentinel);
+    } finally {
+      delete globalThis.__TEST_SIBLING_SENTINEL__;
+    }
   });
 });

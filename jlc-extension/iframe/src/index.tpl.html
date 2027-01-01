@@ -35,6 +35,8 @@
 'use strict';
 {
   // A lexical block keeps the module interfaces private to this panel.
+  // Module exports are generated from module_manifest.json via @@module-close directives.
+  // Contract facades: BridgeClient, VcsClient, PhysicsBoard, PhysicsAnalysis, PhysicsPatching, WsReview, WsSignoff
 @@include js/bridge_protocol.js
 @@include js/board_load_worker.js
 @@include js/about_export_3d_catalog.js
@@ -48,39 +50,7 @@
 @@include js/sha256_fallback.js
 @@include js/vault_security.js
 @@include js/store.js
-    return {
-      LayerUtils, UnitUtils, EscapeUtils,
-      MIL_PER_MM, ZOOM_HALF_MIL, WORKBENCH_PANEL_ID, THEME_STORAGE_KEY, BRIDGE_URL_STORAGE_KEY,
-      BRIDGE_URL_REMEMBER_REMOTE_KEY, VCS_REPO_STORAGE_KEY, VCS_BOARD_STORAGE_KEY,
-      VCS_OWNER_STORAGE_KEY, VCS_OVERRIDE_STORAGE_PREFIX, AUTO_ANALYZE_STORAGE_KEY,
-      AUTO_HOT_RELOAD_STORAGE_KEY, BRIDGE_TIMEOUT_STORAGE_KEY, PERF_MODE_STORAGE_KEY,
-      DEFAULT_BRIDGE_URL, MIN_ENGINE_VERSION, MIN_THERMAL_VERSION, ENGINE_AUTO_UPGRADE_BELOW, EXTENSION_BASE_VERSION,
-      ENGINE_PACKAGE_VERSION, GLOSSARY, CHECK_TARGET_LABELS, selectedCheckStages,
-      savedQuantity, checkTargetLabel, checkDisplayText, CHECK_METRIC_LABELS, canLocateBoardInEda, isBlockedPlainHttpRemoteUrl, parseEngineEndpointUrl, isLoopbackEndpointUrl,
-      classifyEngineEndpoint, buildLoopbackFallbackOrigins, EDA_PERMISSION_HINT, daemonLogHint,
-      ANALYSIS_CACHE_MAX, DEFAULT_TOP_N, BUILD_STAMP, EXT_ATTESTATION_FP, EXT_IS_VERIFIED_RELEASE,
-      EXT_IS_STORE_BUILD, EXT_IS_DEV_BUILD, EXT_EFFECTIVE_VERSION, engineSetupCommands, CLIENT_ID, emptyEngineSession,
-      state, $, hasEda, tryHostUi, escapeHtml, fmtNum, formatLayerDisplay, splitTargetId,
-      translateSplitKind, translatePatchKind, normalizeSeverity, severityBadgeHtml,
-      stripStandardCitations, sha256HexFallback, VaultSecurity, Bus, edsBaseName, edsNum, AppStore
-    };
-  }
-  const {
-    LayerUtils, UnitUtils, EscapeUtils,
-    MIL_PER_MM, ZOOM_HALF_MIL, WORKBENCH_PANEL_ID, THEME_STORAGE_KEY, BRIDGE_URL_STORAGE_KEY,
-    BRIDGE_URL_REMEMBER_REMOTE_KEY, VCS_REPO_STORAGE_KEY, VCS_BOARD_STORAGE_KEY,
-    VCS_OWNER_STORAGE_KEY, VCS_OVERRIDE_STORAGE_PREFIX, AUTO_ANALYZE_STORAGE_KEY,
-    AUTO_HOT_RELOAD_STORAGE_KEY, BRIDGE_TIMEOUT_STORAGE_KEY, PERF_MODE_STORAGE_KEY,
-    DEFAULT_BRIDGE_URL, MIN_ENGINE_VERSION, MIN_THERMAL_VERSION, ENGINE_AUTO_UPGRADE_BELOW, EXTENSION_BASE_VERSION,
-    ENGINE_PACKAGE_VERSION, GLOSSARY, CHECK_TARGET_LABELS, selectedCheckStages,
-    savedQuantity, checkTargetLabel, checkDisplayText, CHECK_METRIC_LABELS, canLocateBoardInEda, isBlockedPlainHttpRemoteUrl, parseEngineEndpointUrl, isLoopbackEndpointUrl,
-    classifyEngineEndpoint, buildLoopbackFallbackOrigins, EDA_PERMISSION_HINT, daemonLogHint,
-    ANALYSIS_CACHE_MAX, DEFAULT_TOP_N, BUILD_STAMP, EXT_ATTESTATION_FP, EXT_IS_VERIFIED_RELEASE,
-    EXT_IS_STORE_BUILD, EXT_IS_DEV_BUILD, EXT_EFFECTIVE_VERSION, engineSetupCommands, CLIENT_ID, emptyEngineSession,
-    state, $, hasEda, tryHostUi, escapeHtml, fmtNum, formatLayerDisplay, splitTargetId,
-    translateSplitKind, translatePatchKind, normalizeSeverity, severityBadgeHtml,
-    stripStandardCitations, sha256HexFallback, VaultSecurity, Bus, edsBaseName, edsNum, AppStore
-  } = createFoundationModule();
+@@module-close foundation
 @@include js/core_theme.js
 
   function createWidgetsModule() {
@@ -91,13 +61,7 @@
 @@include js/spotlight_guide.js
 @@include js/term_help.js
 @@include js/router.js
-    return {
-      EDS, WS_ORDER, Router
-    };
-  }
-  const {
-    EDS, WS_ORDER, Router
-  } = createWidgetsModule();
+@@module-close widgets
 
   function createTransportModule() {
 @@include js/bridge_schematic_cache.js
@@ -105,68 +69,12 @@
 @@include js/performance_guard.js
 @@include js/progressive_runner.js
 @@include js/telemetry_watermark.js
-    return {
-      warnedRemoteAutoUploadOrigins, clearEngineBoardState, syncDaemonLogHint,
-      syncBridgeUrlInputDisplay, adoptLoopbackOrigin, initBridgeUrl, getValidatedBridgeBase,
-      confirmAndApplyBridgeUrl, makeInvalidBridgeUrlError, needsRemoteBridgeConfirmation, probeBridgeHealth,
-      copyTextToClipboard, prepareWatermarkedDownload,
-      MAX_ERROR_MESSAGE_CHARS, MAX_ERROR_DETAIL_CHARS, MAX_DIAGNOSTIC_DETAIL_CHARS,
-      TRANSIENT_RETRY_ERROR_CODES, sanitizeDiagnosticText, buildSanitizedDiagnosticReport,
-      truncateErrorText, showBanner, hideBanner, clearRecoveredBanner,
-      normalizeError, showErrorBanner, packJsonEnvelope, unpackJsonEnvelope, readEdaProjectContext,
-      invokeHostLocate, harvestHostProjectSchematicForSignoff, arrayBufferToBase64,
-      exportedFileBytes, fileOrBlobToBase64, bridgeRequest, hasPendingBridgeWork,
-      getBridgeSessionToken,
-      updateServerCacheInfo, setConnStatus,
-      updateAdvButtonLabel, updateIntentToggleLabel, updateCachePill, updateDirtyUi,
-      setControlsLocked, PerformanceGuard, ProgressiveRunner, EpWatermark, EpTelemetry, BridgeClient
-    };
-  }
-  const {
-    warnedRemoteAutoUploadOrigins, clearEngineBoardState, syncDaemonLogHint,
-    syncBridgeUrlInputDisplay, adoptLoopbackOrigin, initBridgeUrl, getValidatedBridgeBase,
-    confirmAndApplyBridgeUrl, makeInvalidBridgeUrlError, needsRemoteBridgeConfirmation, probeBridgeHealth,
-    copyTextToClipboard, prepareWatermarkedDownload,
-    MAX_ERROR_MESSAGE_CHARS, MAX_ERROR_DETAIL_CHARS, MAX_DIAGNOSTIC_DETAIL_CHARS,
-    TRANSIENT_RETRY_ERROR_CODES, sanitizeDiagnosticText, buildSanitizedDiagnosticReport,
-    truncateErrorText, showBanner, hideBanner, clearRecoveredBanner,
-    normalizeError, showErrorBanner, packJsonEnvelope, unpackJsonEnvelope, readEdaProjectContext,
-    invokeHostLocate, harvestHostProjectSchematicForSignoff, arrayBufferToBase64,
-    exportedFileBytes, fileOrBlobToBase64, bridgeRequest, hasPendingBridgeWork,
-    getBridgeSessionToken,
-    updateServerCacheInfo, setConnStatus,
-    updateAdvButtonLabel, updateIntentToggleLabel, updateCachePill, updateDirtyUi,
-    setControlsLocked, PerformanceGuard, ProgressiveRunner, EpWatermark, EpTelemetry, BridgeClient
-  } = createTransportModule();
+@@module-close transport
 
   function createWorkspaceModule() {
 @@include js/vcs_client.js
 @@include js/shell_chrome.js
-    return {
-      clearAutoWorkspaceBinding, applyAutoWorkspaceFromInspect, initVcsStateFromStorage,
-      downloadTextBlob, vcsFormatShortTime, vcsNormalizeBase, vcsGetActiveLocks, vcsGetActiveLockState,
-      vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch, vcsDeleteBranch, vcsFetchRefCommit,
-      vcsAcquireLock, vcsReleaseLock, vcsRevisionAction, vcsCommitSnapshot, vcsCreateReleaseTag,
-      vcsRunDiff, vcsCancelDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsCurrentDiffError, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
-      vcsSetEcnReviewStatus, vcsUpsertReviewPin, vcsSetReviewPinStatus, vcsReplyReviewPin, vcsUpdateReviewChecklist, vcsRecordReviewSignoff, vcsImportReviewBundle,
-      collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
-      confirmSignoffExport, vcsRunCiPipeline, vcsCancelCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
-      syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, closeSettingsConfirmModal, openSettingsPromptModal, openConnectDrawer,
-      checkBridgeEndpointDraft, resetBridgeEndpointCheck, closeConnectDrawer, requestCloseConnectDrawer, openSettingsDrawer, closeSettingsDrawer, requestCloseSettingsDrawer, bindShellChrome, VcsClient
-    };
-  }
-  const {
-    clearAutoWorkspaceBinding, applyAutoWorkspaceFromInspect, initVcsStateFromStorage,
-    downloadTextBlob, vcsFormatShortTime, vcsNormalizeBase, vcsGetActiveLocks, vcsGetActiveLockState,
-    vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch, vcsDeleteBranch, vcsFetchRefCommit,
-    vcsAcquireLock, vcsReleaseLock, vcsRevisionAction, vcsCommitSnapshot, vcsCreateReleaseTag,
-    vcsRunDiff, vcsCancelDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsCurrentDiffError, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
-    vcsSetEcnReviewStatus, vcsUpsertReviewPin, vcsSetReviewPinStatus, vcsReplyReviewPin, vcsUpdateReviewChecklist, vcsRecordReviewSignoff, vcsImportReviewBundle,
-    collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
-    confirmSignoffExport, vcsRunCiPipeline, vcsCancelCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
-    syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, closeSettingsConfirmModal, openSettingsPromptModal, openConnectDrawer,
-    checkBridgeEndpointDraft, resetBridgeEndpointCheck, closeConnectDrawer, requestCloseConnectDrawer, openSettingsDrawer, closeSettingsDrawer, requestCloseSettingsDrawer, bindShellChrome, VcsClient
-  } = createWorkspaceModule();
+@@module-close workspace
   // Same-origin fallback when the extension entry cannot inspect the host dialog.
   const IS_STORE_BUILD = EXT_IS_STORE_BUILD;
 @@panel-focus
@@ -201,27 +109,7 @@
 @@include js/rules_config.js
 @@include js/waiver_popover.js
 @@include js/table_controller.js
-    return {
-      TopologyStyles, renderTopologyEditor, closeTopologyColorPicker,
-      EpConfigBus, EpOtaCatalogs, EpIntentPresets, EpProvenance,
-      ManifestRulesIntent, ManifestRulesEditor, WaiverPopover, PhysicsTableController,
-      DEFAULT_CANVAS_CONTROLS, normalizeCanvasControls,
-      getActiveDesignRules, getCanvasControls, updateCanvasControls, updateTopologyStyle,
-      syncAmbientTempOverrideUi, setCanonicalAmbientTempC,
-      buildRuleOverridesPayload,
-      openDesignRulesModal, closeDesignRulesModal, requestCloseDesignRulesModal, bindDesignRulesModal, getRulesModalFocusables
-    };
-  }
-  const {
-    TopologyStyles, renderTopologyEditor, closeTopologyColorPicker,
-    EpConfigBus, EpOtaCatalogs, EpIntentPresets, EpProvenance,
-    ManifestRulesIntent, ManifestRulesEditor, WaiverPopover, PhysicsTableController,
-    DEFAULT_CANVAS_CONTROLS, normalizeCanvasControls,
-    getActiveDesignRules, getCanvasControls, updateCanvasControls, updateTopologyStyle,
-    syncAmbientTempOverrideUi, setCanonicalAmbientTempC,
-    buildRuleOverridesPayload,
-    openDesignRulesModal, closeDesignRulesModal, requestCloseDesignRulesModal, bindDesignRulesModal, getRulesModalFocusables
-  } = createRulesModule();
+@@module-close rules
 
   function createAnalysisModule() {
 @@include js/physics_intent.js
@@ -231,72 +119,22 @@
 @@include js/physics_board.js
 @@include js/physics_pinout.js
 @@include js/physics_analysis.js
-    return {
-      seedRailRolesFromRails, devicePowerOrigin, isCopperStressCurrent, getActiveBoundaryOverrides, getDeviceThermalOverridesSignature,
-      buildIntentPayloadForSave,
-      captureIntentRequest, loadIntentFromBridge, saveIntentToBridge, renderDevicePowerEditor,
-      renderIntentDrawer, openIntentDrawer, closeIntentDrawer, InspectableItem, InspectableItems, InspectableController,
-      clearEdaHighlights, handleClearHighlightClick, syncActiveRowHighlight,
-      switchLayerIfAvailable, locateInEda, locateTarget, collectHost3DMeshForCollision,
-      beginCanvasWrite, getNetLayerProfile, renderRailQuickBar,
-      focusRailPrimaryLayer, selectPhysicsRail, resetBoardAnalysisState, sameCanvas,
-      canvasSignature, markCanvasDirty, readCanvasSignature, verifyCanvasBeforeWrite,
-      scheduleCanvasCheck, listenForCanvasChanges, inspectBoardBase64, SESSION_POINTER_KEY,
-      savePanelSessionPointer, restoreCachedSession, syncRailProvenanceChips, syncRailInputs,
-      sanitizeExportBaseName, handleReadCurrentPcb, autoLoadOpenPcbIfReady, handleOpenBuiltinDemo,
-      promptConnectEngineForLiveAction,
-      importLocalBoardFile, handleLocalFileChange, bindWorkspaceBoardDrop, readHostProjectPinoutSafe, exportProjectPinout, openPinoutPreview,
-      getPhysicsAdvSolverOptions, applyPhysicsOperatingPoint, getT1SolverOptions, cacheGet, cachePut,
-      invalidateBoardClientCache, pendingAnalysisTab, selectAnalysisMode, withInspectorScroll,
-      envelopeSummaryText, applyAnalysisResult, handleAnalyze, analysisProgressLabel,
-      cancelAnalysis, getActiveStackupPresetLabel, captureDcBaseline,
-      shouldClearDcBaselineForBoard, getDcBaselineComparison, formatDcBaselineSummary,
-      syncDcBaselineButton, pinDcBaseline, clearDcBaseline, toggleDcBaseline,
-      PhysicsBoard, PhysicsAnalysis
-    };
-  }
-  const {
-    seedRailRolesFromRails, devicePowerOrigin, isCopperStressCurrent, getActiveBoundaryOverrides, getDeviceThermalOverridesSignature,
-    buildIntentPayloadForSave,
-    captureIntentRequest, loadIntentFromBridge, saveIntentToBridge, renderDevicePowerEditor,
-    renderIntentDrawer, openIntentDrawer, closeIntentDrawer, InspectableItem, InspectableItems, InspectableController,
-    clearEdaHighlights, handleClearHighlightClick, syncActiveRowHighlight,
-    switchLayerIfAvailable, locateInEda, locateTarget, collectHost3DMeshForCollision,
-    beginCanvasWrite, getNetLayerProfile, renderRailQuickBar,
-    focusRailPrimaryLayer, selectPhysicsRail, resetBoardAnalysisState, sameCanvas,
-    canvasSignature, markCanvasDirty, readCanvasSignature, verifyCanvasBeforeWrite,
-    scheduleCanvasCheck, listenForCanvasChanges, inspectBoardBase64, SESSION_POINTER_KEY,
-    savePanelSessionPointer, restoreCachedSession, syncRailProvenanceChips, syncRailInputs,
-    sanitizeExportBaseName, handleReadCurrentPcb, autoLoadOpenPcbIfReady, handleOpenBuiltinDemo,
-    promptConnectEngineForLiveAction,
-    importLocalBoardFile, handleLocalFileChange, bindWorkspaceBoardDrop, readHostProjectPinoutSafe, exportProjectPinout, openPinoutPreview,
-    getPhysicsAdvSolverOptions, applyPhysicsOperatingPoint, getT1SolverOptions, cacheGet, cachePut,
-    invalidateBoardClientCache, pendingAnalysisTab, selectAnalysisMode, withInspectorScroll,
-    envelopeSummaryText, applyAnalysisResult, handleAnalyze, analysisProgressLabel,
-    cancelAnalysis, getActiveStackupPresetLabel, captureDcBaseline,
-    shouldClearDcBaselineForBoard, getDcBaselineComparison, formatDcBaselineSummary,
-    syncDcBaselineButton, pinDcBaseline, clearDcBaseline, toggleDcBaseline,
-    PhysicsBoard, PhysicsAnalysis
-  } = createAnalysisModule();
+@@module-close analysis
 
   function createCanvasModule() {
 @@include js/pcb_canvas_palette.js
 @@include js/pcb_canvas_field.js
 @@include js/pcb_canvas_field_worker.js
+@@include js/pcb_canvas_spatial.js
+@@include js/pcb_canvas_render_field.js
+@@include js/pcb_canvas_render_board.js
+@@include js/pcb_canvas_render_copper.js
+@@include js/pcb_canvas_render_components.js
+@@include js/pcb_canvas_render_overlays.js
 @@include js/pcb_canvas_render.js
 @@include js/pcb_canvas_engine.js
 @@include js/pcb_viewport.js
-    return {
-      PcbCanvasRender, PcbCanvasEngine, pcbEngineInstance, getPcbCanvasEngine, setViewportScene, bindPcbViewport, boardSceneKey,
-      ensureBoardScene, currentPcbScene, renderPcbViewport, samplePcbViewport,
-      formatProbeCopyText, renderProbeFooter, syncProbeUiState
-    };
-  }
-  const {
-    PcbCanvasRender, PcbCanvasEngine, pcbEngineInstance, getPcbCanvasEngine, setViewportScene, bindPcbViewport, boardSceneKey,
-    ensureBoardScene, currentPcbScene, renderPcbViewport, samplePcbViewport,
-    formatProbeCopyText, renderProbeFooter, syncProbeUiState
-  } = createCanvasModule();
+@@module-close canvas
   function createTaskBundle() {
 @@task-module
 @@hot-update
@@ -324,45 +162,19 @@
 @@include js/thermal_canvas.js
 @@include js/physics_thermal.js
 @@include js/physics_comparison.js
-    return {
-      PhysicsExport, exportPhysicsHeatmapPng,
-      computeDropPct, syncPhysicsParamStaleTag, renderKpis, physicsLayerNames, renderLayerTabs,
-      syncModeTabs, colorRamp, bindHeatmapTelemetryOnce, fitPcbCanvasView, focusPcbCanvasAt,
-      setPcbOverlayVisible, setPcbHighlightCategory, layerNamesMatch, renderHeatmap,
-      refreshPhysicsCanvasGuide,
-      canvasEventToCoords, bindCanvasLegend, syncPhysicsProbeReadout, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, invalidateCanvasTooltipLayout, showCanvasPatchTooltip,
-      extractDrcInfo, resolveActiveElectricalInputs, normalizeJointCatalogPayload,
-      handleWhatIfPrecheck, handleDcViaStudyPreview, handleJointSynthesisPreview,
-      runPostPatchAutoRecheck, handleExportComparisonHtml, applyStitchPlan,
-      updateRailsTabBadge, switchRightTab, toggleStitchDrawer, syncStitchActions,
-      invalidateStitchPreview, markStitchStale, bindStitchDrawer, setParseWarnings,
-      collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge, handleRescanImpedance,
-      fmtSignedPct, mountBoardStudies, PhysicsReadiness, blockedWidening,
-      handleScanAllRails, handleApplySelectedPatches, updateOverviewTabBadge, findingSummary,
-      evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy, showPhysicsGuide,
-      PhysicsPatching
-    };
-  }
-  const {
-    PhysicsExport, exportPhysicsHeatmapPng,
-    computeDropPct, syncPhysicsParamStaleTag, renderKpis, physicsLayerNames, renderLayerTabs,
-    syncModeTabs, colorRamp, bindHeatmapTelemetryOnce, fitPcbCanvasView, focusPcbCanvasAt,
-    setPcbOverlayVisible, setPcbHighlightCategory, layerNamesMatch, renderHeatmap,
-    refreshPhysicsCanvasGuide,
-    canvasEventToCoords, bindCanvasLegend, syncPhysicsProbeReadout, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, invalidateCanvasTooltipLayout, showCanvasPatchTooltip,
-    extractDrcInfo, resolveActiveElectricalInputs, normalizeJointCatalogPayload,
-    handleWhatIfPrecheck, handleDcViaStudyPreview, handleJointSynthesisPreview,
-    runPostPatchAutoRecheck, handleExportComparisonHtml, applyStitchPlan,
-    updateRailsTabBadge, switchRightTab, toggleStitchDrawer, syncStitchActions,
-    invalidateStitchPreview, markStitchStale, bindStitchDrawer, setParseWarnings,
-    collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge, handleRescanImpedance,
-    fmtSignedPct, mountBoardStudies, PhysicsReadiness, blockedWidening,
-    handleScanAllRails, handleApplySelectedPatches, updateOverviewTabBadge, findingSummary,
-    evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy, showPhysicsGuide,
-    PhysicsPatching
-  } = createRenderingModule();
+@@module-close rendering
 
   function createReviewModule() {
+@@include js/ws_review_spatial.js
+@@include js/ws_review_data.js
+@@include js/ws_review_bom.js
+@@include js/ws_review_canvas_draw.js
+@@include js/ws_review_canvas_frame.js
+@@include js/ws_review_selection.js
+@@include js/ws_review_drawers.js
+@@include js/ws_review_inspector.js
+@@include js/ws_review_events.js
+@@include js/ws_review_canvas_input.js
 @@include js/ws_review.js
 @@include js/ws_signoff_dfm.js
 @@include js/ws_signoff_3d.js
@@ -370,9 +182,7 @@
 @@include js/ws_signoff.js
 @@include js/ws_versions.js
 @@include js/ws_analytics.js
-    return { WsReview, WsSignoff };
-  }
-  const { WsReview, WsSignoff } = createReviewModule();
+@@module-close review
 
   function createIntegrityModule() {
 @@include js/gnd_charts.js
@@ -382,13 +192,7 @@
 @@include js/gnd_workbench_ports.js
 @@include js/gnd_workbench_curves.js
 @@include js/gnd_workbench.js
-    return {
-      GndCharts, GndField, GndWorkbench
-    };
-  }
-  const {
-    GndCharts, GndField, GndWorkbench
-  } = createIntegrityModule();
+@@module-close integrity
 
   function createTopologyModule() {
 @@include js/topology_layout.js
@@ -396,36 +200,18 @@
 @@include js/topology_filters.js
 @@include js/topology_graph.js
 @@include js/topology_workbench.js
-    return {
-      TopologyWorkbench
-    };
-  }
-  const {
-    TopologyWorkbench
-  } = createTopologyModule();
+@@module-close topology
 
   function createSilkscreenModule() {
 @@include js/silkscreen_catalog.js
 @@include js/silkscreen_renderer.js
 @@include js/silkscreen_workbench.js
-    return {
-      SilkscreenWorkbench
-    };
-  }
-  const {
-    SilkscreenWorkbench
-  } = createSilkscreenModule();
+@@module-close silkscreen
 
   function createFiltersModule() {
 @@include js/filter_esd_calc.js
 @@include js/filter_workbench.js
-    return {
-      FilterWorkbench
-    };
-  }
-  const {
-    FilterWorkbench
-  } = createFiltersModule();
+@@module-close filters
 
   function createAboutModule() {
 @@include js/about_modal.js
@@ -443,13 +229,7 @@
 @@include js/about_scale_preview_view.js
 @@include js/about_scale_preview.js
 @@include js/about_workbench.js
-    return {
-      AboutExport3D, AboutPanelDrawing, AboutScalePreview, MechanicalExportWorkbench, AboutWorkbench
-    };
-  }
-  const {
-    AboutExport3D, AboutPanelDrawing, AboutScalePreview, MechanicalExportWorkbench, AboutWorkbench
-  } = createAboutModule();
+@@module-close about
 
   function createEngineModule() {
 @@include js/engine_version.js
@@ -457,19 +237,7 @@
 @@include js/engine_controller.js
 @@include js/workspace_standard.js
 @@include js/workbench_bridge.js
-    return {
-      parseEngineSemver, compareEngineSemver, formatRunningEngineVersion,
-      engineVersionMismatch, computeSha256Hex, verifyBundledArchiveBuffer,
-      evaluateEngineUpgradeNeed, renderBuildTrustUi, EngineController, WorkspaceLayout,
-      WorkbenchBridge
-    };
-  }
-  const {
-    parseEngineSemver, compareEngineSemver, formatRunningEngineVersion,
-    engineVersionMismatch, computeSha256Hex, verifyBundledArchiveBuffer,
-    evaluateEngineUpgradeNeed, renderBuildTrustUi, EngineController, WorkspaceLayout,
-    WorkbenchBridge
-  } = createEngineModule();
+@@module-close engine
 @@include js/boot.js
 }
 </script>

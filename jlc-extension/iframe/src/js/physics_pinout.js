@@ -148,18 +148,7 @@
 
   function triggerPinoutBlobDownload(contentText, mimeType, filename) {
     const blob = new Blob([contentText], { type: mimeType });
-    const url = URL.createObjectURL(blob);
-    try {
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      a.style.display = 'none';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-    } finally {
-      setTimeout(() => URL.revokeObjectURL(url), 1500);
-    }
+    downloadBlob(blob, filename, { revokeDelayMs: 1500 });
   }
 
   async function requestProjectPinout(opts, context) {

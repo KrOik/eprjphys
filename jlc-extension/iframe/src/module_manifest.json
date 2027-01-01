@@ -1,0 +1,960 @@
+{
+  "version": 1,
+  "prelude": [
+    {
+      "file": "bridge_protocol",
+      "exports": [
+        "BridgeProtocol"
+      ]
+    },
+    {
+      "file": "board_load_worker",
+      "exports": [
+        "BoardLoadWorker"
+      ]
+    },
+    {
+      "file": "about_export_3d_catalog",
+      "exports": [
+        "AboutExport3DCatalog"
+      ]
+    }
+  ],
+  "standalone": [
+    {
+      "file": "core_theme",
+      "after": "foundation",
+      "exports": [
+        "applyTheme",
+        "initTheme",
+        "detectHostThemeFromEda",
+        "syncHostTheme"
+      ]
+    },
+    {
+      "file": "feature_flags",
+      "after": "workspace",
+      "exports": [
+        "TRACE_WIDENING_ENABLED",
+        "traceWideningEnabled"
+      ]
+    },
+    {
+      "file": "task_runtime",
+      "after": "canvas",
+      "exports": [
+        "resolveLayerId",
+        "syncTaskOta",
+        "resetTaskOta",
+        "getTaskRuntimeInfo"
+      ]
+    },
+    {
+      "file": "boot",
+      "after": "engine",
+      "exports": []
+    }
+  ],
+  "modules": [
+    {
+      "id": "foundation",
+      "factory": "createFoundationModule",
+      "files": [
+        "core_utils",
+        "core_state",
+        "sha256_fallback",
+        "vault_security",
+        "store"
+      ],
+      "exports": [
+        "LayerUtils",
+        "UnitUtils",
+        "EscapeUtils",
+        "downloadBlob",
+        "deepClone",
+        "getStateSafe",
+        "closestControl",
+        "loadSibling",
+        "MIL_PER_MM",
+        "ZOOM_HALF_MIL",
+        "WORKBENCH_PANEL_ID",
+        "THEME_STORAGE_KEY",
+        "BRIDGE_URL_STORAGE_KEY",
+        "BRIDGE_URL_REMEMBER_REMOTE_KEY",
+        "VCS_REPO_STORAGE_KEY",
+        "VCS_BOARD_STORAGE_KEY",
+        "VCS_OWNER_STORAGE_KEY",
+        "VCS_OVERRIDE_STORAGE_PREFIX",
+        "AUTO_ANALYZE_STORAGE_KEY",
+        "AUTO_HOT_RELOAD_STORAGE_KEY",
+        "BRIDGE_TIMEOUT_STORAGE_KEY",
+        "PERF_MODE_STORAGE_KEY",
+        "DEFAULT_BRIDGE_URL",
+        "MIN_ENGINE_VERSION",
+        "MIN_THERMAL_VERSION",
+        "ENGINE_AUTO_UPGRADE_BELOW",
+        "EXTENSION_BASE_VERSION",
+        "ENGINE_PACKAGE_VERSION",
+        "GLOSSARY",
+        "CHECK_TARGET_LABELS",
+        "selectedCheckStages",
+        "savedQuantity",
+        "checkTargetLabel",
+        "checkDisplayText",
+        "CHECK_METRIC_LABELS",
+        "canLocateBoardInEda",
+        "isBlockedPlainHttpRemoteUrl",
+        "parseEngineEndpointUrl",
+        "isLoopbackEndpointUrl",
+        "classifyEngineEndpoint",
+        "buildLoopbackFallbackOrigins",
+        "EDA_PERMISSION_HINT",
+        "daemonLogHint",
+        "ANALYSIS_CACHE_MAX",
+        "DEFAULT_TOP_N",
+        "BUILD_STAMP",
+        "EXT_ATTESTATION_FP",
+        "EXT_IS_VERIFIED_RELEASE",
+        "EXT_IS_STORE_BUILD",
+        "EXT_IS_DEV_BUILD",
+        "EXT_EFFECTIVE_VERSION",
+        "engineSetupCommands",
+        "CLIENT_ID",
+        "emptyEngineSession",
+        "state",
+        "$",
+        "hasEda",
+        "tryHostUi",
+        "escapeHtml",
+        "fmtNum",
+        "formatLayerDisplay",
+        "splitTargetId",
+        "translateSplitKind",
+        "translatePatchKind",
+        "normalizeSeverity",
+        "severityBadgeHtml",
+        "stripStandardCitations",
+        "sha256HexFallback",
+        "VaultSecurity",
+        "Bus",
+        "edsBaseName",
+        "edsNum",
+        "AppStore"
+      ]
+    },
+    {
+      "id": "widgets",
+      "factory": "createWidgetsModule",
+      "files": [
+        "components",
+        "shortcuts",
+        "dialog_focus",
+        "menu_button",
+        "spotlight_guide",
+        "term_help",
+        "router"
+      ],
+      "exports": [
+        "EDS",
+        "WS_ORDER",
+        "Router"
+      ]
+    },
+    {
+      "id": "transport",
+      "factory": "createTransportModule",
+      "files": [
+        "bridge_schematic_cache",
+        "bridge_client",
+        "performance_guard",
+        "progressive_runner",
+        "telemetry_watermark"
+      ],
+      "exports": [
+        "warnedRemoteAutoUploadOrigins",
+        "clearEngineBoardState",
+        "syncDaemonLogHint",
+        "syncBridgeUrlInputDisplay",
+        "adoptLoopbackOrigin",
+        "initBridgeUrl",
+        "getValidatedBridgeBase",
+        "confirmAndApplyBridgeUrl",
+        "makeInvalidBridgeUrlError",
+        "needsRemoteBridgeConfirmation",
+        "probeBridgeHealth",
+        "copyTextToClipboard",
+        "prepareWatermarkedDownload",
+        "MAX_ERROR_MESSAGE_CHARS",
+        "MAX_ERROR_DETAIL_CHARS",
+        "buildSanitizedDiagnosticReport",
+        "truncateErrorText",
+        "showBanner",
+        "hideBanner",
+        "clearRecoveredBanner",
+        "normalizeError",
+        "showErrorBanner",
+        "packJsonEnvelope",
+        "unpackJsonEnvelope",
+        "readEdaProjectContext",
+        "invokeHostLocate",
+        "harvestHostProjectSchematicForSignoff",
+        "arrayBufferToBase64",
+        "exportedFileBytes",
+        "fileOrBlobToBase64",
+        "bridgeRequest",
+        "hasPendingBridgeWork",
+        "getBridgeSessionToken",
+        "updateServerCacheInfo",
+        "setConnStatus",
+        "updateAdvButtonLabel",
+        "updateIntentToggleLabel",
+        "updateCachePill",
+        "updateDirtyUi",
+        "setControlsLocked",
+        "PerformanceGuard",
+        "ProgressiveRunner",
+        "EpWatermark",
+        "EpTelemetry",
+        "BridgeClient"
+      ]
+    },
+    {
+      "id": "workspace",
+      "factory": "createWorkspaceModule",
+      "files": [
+        "vcs_client",
+        "shell_chrome"
+      ],
+      "exports": [
+        "clearAutoWorkspaceBinding",
+        "applyAutoWorkspaceFromInspect",
+        "initVcsStateFromStorage",
+        "downloadTextBlob",
+        "vcsFormatShortTime",
+        "vcsNormalizeBase",
+        "vcsGetActiveLocks",
+        "vcsGetActiveLockState",
+        "vcsValidateRefName",
+        "vcsInitRepo",
+        "vcsRefreshAll",
+        "vcsSwitchBranch",
+        "vcsCreateBranch",
+        "vcsDeleteBranch",
+        "vcsFetchRefCommit",
+        "vcsAcquireLock",
+        "vcsReleaseLock",
+        "vcsRevisionAction",
+        "vcsCommitSnapshot",
+        "vcsCreateReleaseTag",
+        "vcsRunDiff",
+        "vcsCancelDiff",
+        "vcsExportVisualDiffHtml",
+        "vcsCurrentDiff",
+        "vcsCurrentDiffError",
+        "vcsDiffScopeKey",
+        "vcsSyncDiffState",
+        "vcsBoardDiffChanged",
+        "vcsSetEcnReviewStatus",
+        "vcsUpsertReviewPin",
+        "vcsSetReviewPinStatus",
+        "vcsReplyReviewPin",
+        "vcsUpdateReviewChecklist",
+        "vcsRecordReviewSignoff",
+        "vcsImportReviewBundle",
+        "collectHostDrcForSignoff",
+        "selectCiTarget",
+        "invalidateSignoff",
+        "confirmSignoffExport",
+        "vcsRunCiPipeline",
+        "vcsCancelCiPipeline",
+        "vcsGenerateCiTemplates",
+        "foldWorkbenchToPcb",
+        "syncInspectorCollapseState",
+        "renderContextBar",
+        "renderConditionsChip",
+        "openSettingsConfirmModal",
+        "closeSettingsConfirmModal",
+        "openSettingsPromptModal",
+        "openConnectDrawer",
+        "checkBridgeEndpointDraft",
+        "resetBridgeEndpointCheck",
+        "closeConnectDrawer",
+        "requestCloseConnectDrawer",
+        "openSettingsDrawer",
+        "closeSettingsDrawer",
+        "requestCloseSettingsDrawer",
+        "bindShellChrome",
+        "VcsClient"
+      ]
+    },
+    {
+      "id": "rules",
+      "factory": "createRulesModule",
+      "files": [
+        "topology_styles",
+        "topology_style_editor",
+        "config_hot_reload",
+        "ota_catalog_client",
+        "intent_presets",
+        "manifest_rules_views",
+        "manifest_rules_intent",
+        "manifest_rules_editor",
+        "rules_config",
+        "waiver_popover",
+        "table_controller"
+      ],
+      "exports": [
+        "TopologyStyles",
+        "renderTopologyEditor",
+        "closeTopologyColorPicker",
+        "EpConfigBus",
+        "EpOtaCatalogs",
+        "EpIntentPresets",
+        "EpProvenance",
+        "ManifestRulesIntent",
+        "ManifestRulesEditor",
+        "WaiverPopover",
+        "PhysicsTableController",
+        "DEFAULT_CANVAS_CONTROLS",
+        "normalizeCanvasControls",
+        "getActiveDesignRules",
+        "getCanvasControls",
+        "updateCanvasControls",
+        "updateTopologyStyle",
+        "syncAmbientTempOverrideUi",
+        "setCanonicalAmbientTempC",
+        "buildRuleOverridesPayload",
+        "openDesignRulesModal",
+        "closeDesignRulesModal",
+        "requestCloseDesignRulesModal",
+        "bindDesignRulesModal"
+      ]
+    },
+    {
+      "id": "analysis",
+      "factory": "createAnalysisModule",
+      "files": [
+        "physics_intent",
+        "inspectable_items",
+        "physics_eda",
+        "canvas_write",
+        "physics_board",
+        "physics_pinout",
+        "physics_analysis"
+      ],
+      "exports": [
+        "devicePowerOrigin",
+        "isCopperStressCurrent",
+        "getActiveBoundaryOverrides",
+        "getDeviceThermalOverridesSignature",
+        "buildIntentPayloadForSave",
+        "captureIntentRequest",
+        "loadIntentFromBridge",
+        "saveIntentToBridge",
+        "renderDevicePowerEditor",
+        "renderIntentDrawer",
+        "openIntentDrawer",
+        "closeIntentDrawer",
+        "InspectableItem",
+        "InspectableItems",
+        "InspectableController",
+        "clearEdaHighlights",
+        "handleClearHighlightClick",
+        "syncActiveRowHighlight",
+        "switchLayerIfAvailable",
+        "locateInEda",
+        "locateTarget",
+        "collectHost3DMeshForCollision",
+        "beginCanvasWrite",
+        "getNetLayerProfile",
+        "renderRailQuickBar",
+        "focusRailPrimaryLayer",
+        "selectPhysicsRail",
+        "resetBoardAnalysisState",
+        "sameCanvas",
+        "canvasSignature",
+        "markCanvasDirty",
+        "readCanvasSignature",
+        "verifyCanvasBeforeWrite",
+        "scheduleCanvasCheck",
+        "listenForCanvasChanges",
+        "inspectBoardBase64",
+        "SESSION_POINTER_KEY",
+        "savePanelSessionPointer",
+        "restoreCachedSession",
+        "syncRailProvenanceChips",
+        "syncRailInputs",
+        "sanitizeExportBaseName",
+        "handleReadCurrentPcb",
+        "autoLoadOpenPcbIfReady",
+        "handleOpenBuiltinDemo",
+        "promptConnectEngineForLiveAction",
+        "handleLocalFileChange",
+        "bindWorkspaceBoardDrop",
+        "readHostProjectPinoutSafe",
+        "exportProjectPinout",
+        "openPinoutPreview",
+        "getPhysicsAdvSolverOptions",
+        "applyPhysicsOperatingPoint",
+        "getT1SolverOptions",
+        "cacheGet",
+        "cachePut",
+        "invalidateBoardClientCache",
+        "pendingAnalysisTab",
+        "selectAnalysisMode",
+        "withInspectorScroll",
+        "envelopeSummaryText",
+        "applyAnalysisResult",
+        "handleAnalyze",
+        "analysisProgressLabel",
+        "cancelAnalysis",
+        "getDcBaselineComparison",
+        "formatDcBaselineSummary",
+        "syncDcBaselineButton",
+        "pinDcBaseline",
+        "clearDcBaseline",
+        "toggleDcBaseline",
+        "PhysicsBoard",
+        "PhysicsAnalysis"
+      ]
+    },
+    {
+      "id": "canvas",
+      "factory": "createCanvasModule",
+      "files": [
+        "pcb_canvas_palette",
+        "pcb_canvas_field",
+        "pcb_canvas_field_worker",
+        "pcb_canvas_spatial",
+        "pcb_canvas_render_field",
+        "pcb_canvas_render_board",
+        "pcb_canvas_render_copper",
+        "pcb_canvas_render_components",
+        "pcb_canvas_render_overlays",
+        "pcb_canvas_render",
+        "pcb_canvas_engine",
+        "pcb_viewport"
+      ],
+      "exports": [
+        "PcbCanvasRender",
+        "PcbCanvasEngine",
+        "pcbEngineInstance",
+        "getPcbCanvasEngine",
+        "setViewportScene",
+        "bindPcbViewport",
+        "boardSceneKey",
+        "ensureBoardScene",
+        "currentPcbScene",
+        "renderPcbViewport",
+        "samplePcbViewport",
+        "renderProbeFooter",
+        "syncProbeUiState"
+      ]
+    },
+    {
+      "id": "rendering",
+      "factory": "createRenderingModule",
+      "files": [
+        "canvas_scale_popover",
+        "physics_export",
+        "physics_heatmap_overlays",
+        "physics_heatmap",
+        "physics_patching",
+        "physics_warnings",
+        "physics_readiness",
+        "physics_impedance",
+        "physics_widen",
+        "physics_inspector",
+        "physics_tabs",
+        "ws_physics",
+        "physics_standard",
+        "thermal_section",
+        "thermal_canvas",
+        "physics_thermal",
+        "physics_comparison"
+      ],
+      "exports": [
+        "exportPhysicsHeatmapPng",
+        "computeDropPct",
+        "syncPhysicsParamStaleTag",
+        "renderKpis",
+        "physicsLayerNames",
+        "renderLayerTabs",
+        "syncModeTabs",
+        "colorRamp",
+        "bindHeatmapTelemetryOnce",
+        "fitPcbCanvasView",
+        "focusPcbCanvasAt",
+        "setPcbOverlayVisible",
+        "setPcbHighlightCategory",
+        "layerNamesMatch",
+        "renderHeatmap",
+        "refreshPhysicsCanvasGuide",
+        "canvasEventToCoords",
+        "bindCanvasLegend",
+        "syncPhysicsProbeReadout",
+        "updateLegendPointer",
+        "hitTestCanvasPatch",
+        "hideCanvasTooltip",
+        "invalidateCanvasTooltipLayout",
+        "showCanvasPatchTooltip",
+        "handleWhatIfPrecheck",
+        "updateRailsTabBadge",
+        "switchRightTab",
+        "toggleStitchDrawer",
+        "syncStitchActions",
+        "invalidateStitchPreview",
+        "markStitchStale",
+        "bindStitchDrawer",
+        "setParseWarnings",
+        "collectParseWarnings",
+        "renderParseWarningsBar",
+        "getImpedanceChecks",
+        "updateImpedanceTabBadge",
+        "handleRescanImpedance",
+        "fmtSignedPct",
+        "mountBoardStudies",
+        "PhysicsReadiness",
+        "blockedWidening",
+        "handleScanAllRails",
+        "handleApplySelectedPatches",
+        "updateOverviewTabBadge",
+        "findingSummary",
+        "evaluateRailScanRow",
+        "sortAndRankRailScanRows",
+        "renderRightPane",
+        "PhysicsPanel",
+        "ThermalStudy",
+        "showPhysicsGuide",
+        "PhysicsPatching"
+      ]
+    },
+    {
+      "id": "review",
+      "factory": "createReviewModule",
+      "files": [
+        "ws_review_spatial",
+        "ws_review_data",
+        "ws_review_bom",
+        "ws_review_canvas_draw",
+        "ws_review_canvas_frame",
+        "ws_review_selection",
+        "ws_review_drawers",
+        "ws_review_inspector",
+        "ws_review_events",
+        "ws_review_canvas_input",
+        "ws_review",
+        "ws_signoff_dfm",
+        "ws_signoff_3d",
+        "ws_signoff_s6",
+        "ws_signoff",
+        "ws_versions",
+        "ws_analytics"
+      ],
+      "exports": [
+        "WsReview",
+        "WsSignoff"
+      ]
+    },
+    {
+      "id": "integrity",
+      "factory": "createIntegrityModule",
+      "files": [
+        "gnd_charts",
+        "integrity",
+        "integrity_panel",
+        "gnd_field",
+        "gnd_workbench_ports",
+        "gnd_workbench_curves",
+        "gnd_workbench"
+      ],
+      "exports": [
+        "GndCharts",
+        "GndField",
+        "GndWorkbench"
+      ]
+    },
+    {
+      "id": "topology",
+      "factory": "createTopologyModule",
+      "files": [
+        "topology_layout",
+        "topology_blocks",
+        "topology_filters",
+        "topology_graph",
+        "topology_workbench"
+      ],
+      "exports": [
+        "TopologyWorkbench"
+      ]
+    },
+    {
+      "id": "silkscreen",
+      "factory": "createSilkscreenModule",
+      "files": [
+        "silkscreen_catalog",
+        "silkscreen_renderer",
+        "silkscreen_workbench"
+      ],
+      "exports": [
+        "SilkscreenWorkbench"
+      ]
+    },
+    {
+      "id": "filters",
+      "factory": "createFiltersModule",
+      "files": [
+        "filter_esd_calc",
+        "filter_workbench"
+      ],
+      "exports": [
+        "FilterWorkbench"
+      ]
+    },
+    {
+      "id": "about",
+      "factory": "createAboutModule",
+      "files": [
+        "about_modal",
+        "about_geometry_utils",
+        "about_export_3d_io",
+        "about_export_3d_step",
+        "about_export_3d_mesh",
+        "about_export_3d_worker",
+        "about_export_3d",
+        "about_panel_drawing_library",
+        "about_panel_drawing_cutouts",
+        "about_panel_drawing_export",
+        "about_panel_drawing",
+        "about_scale_preview_scene",
+        "about_scale_preview_view",
+        "about_scale_preview",
+        "about_workbench"
+      ],
+      "exports": [
+        "AboutScalePreview",
+        "MechanicalExportWorkbench"
+      ]
+    },
+    {
+      "id": "engine",
+      "factory": "createEngineModule",
+      "files": [
+        "engine_version",
+        "build_trust",
+        "engine_controller",
+        "workspace_standard",
+        "workbench_bridge"
+      ],
+      "exports": [
+        "parseEngineSemver",
+        "formatRunningEngineVersion",
+        "engineVersionMismatch",
+        "renderBuildTrustUi",
+        "EngineController",
+        "WorkspaceLayout",
+        "WorkbenchBridge"
+      ]
+    }
+  ],
+  "deps": {
+    "core_state": [
+      "bridge_protocol",
+      "core_utils"
+    ],
+    "vault_security": [
+      "sha256_fallback"
+    ],
+    "components": [
+      "shortcuts"
+    ],
+    "bridge_client": [
+      "bridge_protocol"
+    ],
+    "vcs_client": [
+      "bridge_protocol"
+    ],
+    "shell_chrome": [
+      "shortcuts"
+    ],
+    "rules_config": [
+      "core_utils",
+      "shortcuts"
+    ],
+    "waiver_popover": [
+      "core_utils"
+    ],
+    "table_controller": [
+      "core_utils"
+    ],
+    "ota_catalog_client": [
+      "core_utils"
+    ],
+    "manifest_rules_editor": [
+      "core_utils"
+    ],
+    "topology_workbench": [
+      "core_utils"
+    ],
+    "filter_workbench": [
+      "core_utils"
+    ],
+    "pcb_canvas_field_worker": [
+      "core_utils"
+    ],
+    "integrity_panel": [
+      "core_utils"
+    ],
+    "physics_impedance": [
+      "core_utils"
+    ],
+    "physics_patching": [
+      "core_utils"
+    ],
+    "physics_pinout": [
+      "core_utils"
+    ],
+    "engine_controller": [
+      "core_utils"
+    ],
+    "intent_presets": [
+      "core_utils"
+    ],
+    "manifest_rules_intent": [
+      "core_utils"
+    ],
+    "manifest_rules_views": [
+      "core_utils"
+    ],
+    "inspectable_items": [
+      "core_utils"
+    ],
+    "physics_board": [
+      "bridge_protocol"
+    ],
+    "pcb_canvas_palette": [
+      "core_utils"
+    ],
+    "pcb_canvas_spatial": [
+      "core_utils",
+      "pcb_canvas_palette"
+    ],
+    "pcb_canvas_render_field": [
+      "core_utils",
+      "pcb_canvas_palette",
+      "pcb_canvas_field"
+    ],
+    "pcb_canvas_render_board": [
+      "core_utils",
+      "pcb_canvas_spatial"
+    ],
+    "pcb_canvas_render_copper": [
+      "core_utils",
+      "pcb_canvas_spatial"
+    ],
+    "pcb_canvas_render_components": [
+      "core_utils"
+    ],
+    "pcb_canvas_render_overlays": [
+      "core_utils"
+    ],
+    "pcb_canvas_render": [
+      "core_utils",
+      "pcb_canvas_spatial",
+      "pcb_canvas_render_field",
+      "pcb_canvas_render_board",
+      "pcb_canvas_render_copper",
+      "pcb_canvas_render_components",
+      "pcb_canvas_render_overlays"
+    ],
+    "pcb_canvas_engine": [
+      "core_utils",
+      "shortcuts"
+    ],
+    "physics_heatmap_overlays": [
+      "core_utils"
+    ],
+    "ws_review": [
+      "core_utils",
+      "shortcuts",
+      "ws_review_spatial",
+      "ws_review_data",
+      "ws_review_bom",
+      "ws_review_canvas_draw",
+      "ws_review_canvas_frame",
+      "ws_review_selection",
+      "ws_review_drawers",
+      "ws_review_inspector",
+      "ws_review_events",
+      "ws_review_canvas_input"
+    ],
+    "ws_signoff": [
+      "core_utils"
+    ],
+    "ws_analytics": [
+      "core_utils"
+    ],
+    "gnd_workbench_curves": [
+      "core_utils"
+    ],
+    "silkscreen_catalog": [
+      "core_utils"
+    ],
+    "silkscreen_renderer": [
+      "core_utils"
+    ],
+    "silkscreen_workbench": [
+      "core_utils"
+    ],
+    "about_geometry_utils": [
+      "core_utils"
+    ],
+    "about_export_3d": [
+      "core_utils"
+    ],
+    "about_panel_drawing_cutouts": [
+      "core_utils"
+    ],
+    "about_panel_drawing_export": [
+      "core_utils"
+    ],
+    "about_scale_preview_scene": [
+      "core_utils"
+    ],
+    "engine_version": [
+      "sha256_fallback"
+    ],
+    "workbench_bridge": [
+      "bridge_protocol"
+    ]
+  },
+  "scriptOrder": [
+    "bridge_protocol",
+    "board_load_worker",
+    "about_export_3d_catalog",
+    "core_utils",
+    "core_state",
+    "sha256_fallback",
+    "vault_security",
+    "store",
+    "core_theme",
+    "components",
+    "shortcuts",
+    "dialog_focus",
+    "menu_button",
+    "spotlight_guide",
+    "term_help",
+    "router",
+    "bridge_schematic_cache",
+    "bridge_client",
+    "performance_guard",
+    "progressive_runner",
+    "telemetry_watermark",
+    "vcs_client",
+    "shell_chrome",
+    "feature_flags",
+    "topology_styles",
+    "topology_style_editor",
+    "config_hot_reload",
+    "ota_catalog_client",
+    "intent_presets",
+    "manifest_rules_views",
+    "manifest_rules_intent",
+    "manifest_rules_editor",
+    "rules_config",
+    "waiver_popover",
+    "table_controller",
+    "physics_intent",
+    "inspectable_items",
+    "physics_eda",
+    "canvas_write",
+    "physics_board",
+    "physics_pinout",
+    "physics_analysis",
+    "pcb_canvas_palette",
+    "pcb_canvas_field",
+    "pcb_canvas_field_worker",
+    "pcb_canvas_spatial",
+    "pcb_canvas_render_field",
+    "pcb_canvas_render_board",
+    "pcb_canvas_render_copper",
+    "pcb_canvas_render_components",
+    "pcb_canvas_render_overlays",
+    "pcb_canvas_render",
+    "pcb_canvas_engine",
+    "pcb_viewport",
+    "task_runtime",
+    "canvas_scale_popover",
+    "physics_export",
+    "physics_heatmap_overlays",
+    "physics_heatmap",
+    "physics_patching",
+    "physics_warnings",
+    "physics_readiness",
+    "physics_impedance",
+    "physics_widen",
+    "physics_inspector",
+    "physics_tabs",
+    "ws_physics",
+    "physics_standard",
+    "thermal_section",
+    "thermal_canvas",
+    "physics_thermal",
+    "physics_comparison",
+    "ws_review_spatial",
+    "ws_review_data",
+    "ws_review_bom",
+    "ws_review_canvas_draw",
+    "ws_review_canvas_frame",
+    "ws_review_selection",
+    "ws_review_drawers",
+    "ws_review_inspector",
+    "ws_review_events",
+    "ws_review_canvas_input",
+    "ws_review",
+    "ws_signoff_dfm",
+    "ws_signoff_3d",
+    "ws_signoff_s6",
+    "ws_signoff",
+    "ws_versions",
+    "ws_analytics",
+    "gnd_charts",
+    "integrity",
+    "integrity_panel",
+    "gnd_field",
+    "gnd_workbench_ports",
+    "gnd_workbench_curves",
+    "gnd_workbench",
+    "topology_layout",
+    "topology_blocks",
+    "topology_filters",
+    "topology_graph",
+    "topology_workbench",
+    "silkscreen_catalog",
+    "silkscreen_renderer",
+    "silkscreen_workbench",
+    "filter_esd_calc",
+    "filter_workbench",
+    "about_modal",
+    "about_geometry_utils",
+    "about_export_3d_io",
+    "about_export_3d_step",
+    "about_export_3d_mesh",
+    "about_export_3d_worker",
+    "about_export_3d",
+    "about_panel_drawing_library",
+    "about_panel_drawing_cutouts",
+    "about_panel_drawing_export",
+    "about_panel_drawing",
+    "about_scale_preview_scene",
+    "about_scale_preview_view",
+    "about_scale_preview",
+    "about_workbench",
+    "engine_version",
+    "build_trust",
+    "engine_controller",
+    "workspace_standard",
+    "workbench_bridge",
+    "boot"
+  ]
+}

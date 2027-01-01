@@ -39,6 +39,8 @@ BRIDGE_PROTOCOL_PATH = SRC_DIR / "js" / "bridge_protocol.js"
 BRIDGE_PROTOCOL_MARKER = "/* @@bridge-protocol */"
 
 INCLUDE_RE = re.compile(r"^@@include ([A-Za-z0-9_./-]+)$")
+MODULE_CLOSE_RE = re.compile(r"^@@module-close ([a-z0-9_-]+)$")
+MANIFEST_NAME = "module_manifest.json"
 TOKENS_DIRECTIVE = "@@eds-tokens"
 METRIC_CATALOG_DIRECTIVE = "@@metric-catalog"
 PROVENANCE_COPY_DIRECTIVE = "@@provenance-copy"
@@ -171,8 +173,61 @@ def load_demo_snapshot_js(repo_root: Path | None = None) -> str:
     return f"  const BUILT_IN_DEMO_SNAPSHOT = {payload}; // eds-allow: hex; eds-allow: term; eds-allow: copy"
 
 
+def load_module_manifest(src_dir: Path = SRC_DIR) -> dict[str, dict[str, object]]:
+    """Load ``module_manifest.json`` and return a mapping of module id -> entry."""
+    manifest_path = src_dir / MANIFEST_NAME
+    if not manifest_path.is_file():
+        raise IframeBuildError(f"Missing module manifest: {manifest_path}")
+    data = json.loads(_read_text_lf(manifest_path))
+    modules = data.get("modules")
+    if not isinstance(modules, list):
+        raise IframeBuildError(f"Invalid module manifest (missing modules list): {manifest_path}")
+    by_id: dict[str, dict[str, object]] = {}
+    for entry in modules:
+        if not isinstance(entry, dict) or not entry.get("id") or not entry.get("factory"):
+            raise IframeBuildError(f"Invalid module entry in {manifest_path}: {entry!r}")
+        mod_id = str(entry["id"])
+        if mod_id in by_id:
+            raise IframeBuildError(f"Duplicate module id '{mod_id}' in {manifest_path}")
+        by_id[mod_id] = entry
+    return by_id
+
+
+def _format_module_close(entry: dict[str, object]) -> str:
+    """Format the generated return object + destructuring assignment for a factory module."""
+    factory = str(entry["factory"])
+    exports = [str(sym) for sym in (entry.get("exports") or [])]
+    if not exports:
+        return f"    return {{}};\n  }}\n  {factory}();"
+    lines: list[str] = []
+    chunk: list[str] = []
+    chunk_len = 0
+    for sym in exports:
+        if chunk and chunk_len + len(sym) + 2 > 96:
+            lines.append(", ".join(chunk))
+            chunk = [sym]
+            chunk_len = len(sym)
+        else:
+            chunk.append(sym)
+            chunk_len += len(sym) + (2 if len(chunk) > 1 else 0)
+    if chunk:
+        lines.append(", ".join(chunk))
+    ret_body = ",\n".join(f"      {ln}" for ln in lines)
+    destr_body = ",\n".join(f"    {ln}" for ln in lines)
+    return (
+        f"    return {{\n{ret_body}\n    }};\n"
+        f"  }}\n"
+        f"  const {{\n{destr_body}\n  }} = {factory}();"
+    )
+
+
 def _expand(
-    path: Path, src_dir: Path, depth: int, seen: tuple[Path, ...], partials: list[str] | None = None
+    path: Path,
+    src_dir: Path,
+    depth: int,
+    seen: tuple[Path, ...],
+    partials: list[str] | None = None,
+    manifest_cache: dict[str, dict[str, object]] | None = None,
 ) -> list[str]:
     if depth > MAX_DEPTH:
         raise IframeBuildError(f"Include depth exceeded at {path}")
@@ -193,12 +248,22 @@ def _expand(
                 raise IframeBuildError(f"Include path must stay inside src/: {rel}")
             if partials is not None:
                 partials.append(rel)
-            child_text = "\n".join(_expand(child, src_dir, depth + 1, (*seen, path), partials))
+            child_text = "\n".join(
+                _expand(child, src_dir, depth + 1, (*seen, path), partials, manifest_cache)
+            )
             # A partial ends with a newline; drop it because the directive line's
             # own newline is re-added by the join below.
             if child_text.endswith("\n"):
                 child_text = child_text[:-1]
             out.append(child_text)
+        elif (mc := MODULE_CLOSE_RE.match(line)):
+            if manifest_cache is None:
+                manifest_cache = load_module_manifest(src_dir)
+            mod_id = mc.group(1)
+            entry = manifest_cache.get(mod_id)
+            if entry is None:
+                raise IframeBuildError(f"Unknown module id '{mod_id}' in {path.name}")
+            out.append(_format_module_close(entry))
         elif line == "@@hot-update":
             out.append(_read_text_lf(EXT_DIR / "hot_update.js").rstrip())
         elif line == "@@task-module":

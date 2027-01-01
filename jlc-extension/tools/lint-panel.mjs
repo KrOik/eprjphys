@@ -55,6 +55,16 @@ const MIGRATED_STATE_MUTATION_FILES = new Set([
   'physics_patching.js',
   'physics_analysis.js',
   'ws_review.js',
+  'ws_review_spatial.js',
+  'ws_review_data.js',
+  'ws_review_bom.js',
+  'ws_review_canvas_draw.js',
+  'ws_review_canvas_frame.js',
+  'ws_review_selection.js',
+  'ws_review_drawers.js',
+  'ws_review_inspector.js',
+  'ws_review_events.js',
+  'ws_review_canvas_input.js',
   'ws_signoff.js',
 ]);
 
@@ -200,5 +210,126 @@ for (const file of jsFiles) {
       }
       process.exitCode = 1;
     }
+  }
+}
+
+// 3) Validate module_manifest.json against index.tpl.html and reject unused cross-module exports.
+const srcDir = fileURLToPath(new URL('../iframe/src', import.meta.url));
+const manifestPath = path.join(srcDir, 'module_manifest.json');
+const tplPath = path.join(srcDir, 'index.tpl.html');
+const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+const tplText = readFileSync(tplPath, 'utf8');
+
+const tplOrder = [...tplText.matchAll(/^@@include js\/(\w+)\.js$/gm)].map(m => m[1]);
+const manifestOrder = Array.isArray(manifest.scriptOrder) ? manifest.scriptOrder : [];
+if (tplOrder.join(',') !== manifestOrder.join(',')) {
+  console.error('module_manifest.json scriptOrder is out of sync with index.tpl.html');
+  process.exitCode = 1;
+}
+
+const CONTRACT_PUBLIC_EXPORTS = new Set([
+  'BridgeClient', 'VcsClient', 'PhysicsBoard', 'PhysicsAnalysis',
+  'PhysicsPatching', 'WsReview', 'WsSignoff',
+  'GndField', 'AboutScalePreview',
+]);
+
+/** @type {Map<string, string>} */
+const jsSources = new Map();
+for (const file of jsFiles) {
+  jsSources.set(file, readFileSync(path.join(jsDir, file), 'utf8'));
+}
+
+for (const mod of manifest.modules || []) {
+  const ownFiles = new Set((mod.files || []).map((/** @type {string} */ f) => f + '.js'));
+  for (const sym of mod.exports || []) {
+    if (sym === '$' || CONTRACT_PUBLIC_EXPORTS.has(sym)) continue;
+    const escaped = sym.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const symRe = new RegExp(`\\b${escaped}\\b`);
+    let usedExternally = tplText.includes('IS_STORE_BUILD = ' + sym);
+    if (!usedExternally) {
+      for (const [file, src] of jsSources.entries()) {
+        if (!ownFiles.has(file) && symRe.test(src)) {
+          usedExternally = true;
+          break;
+        }
+      }
+    }
+    if (!usedExternally) {
+      console.error(
+        'unused manifest export in module_manifest.json: %s.%s (prune dead cross-module export)',
+        mod.id,
+        sym,
+      );
+      process.exitCode = 1;
+    }
+  }
+}
+
+// 4) File-size ratchet: block new files over 800 lines and prevent refactored files from growing back.
+const MAX_NEW_FILE_LINES = 800;
+/** @type {Record<string, number>} */
+const LEGACY_FILE_LINE_BUDGET = {
+  'about_panel_drawing.js': 1108,
+  'about_panel_drawing_cutouts.js': 1622,
+  'about_panel_drawing_export.js': 1334,
+  'about_scale_preview.js': 1446,
+  'about_scale_preview_scene.js': 977,
+  'about_scale_preview_view.js': 1108,
+  'boot.js': 816,
+  'bridge_client.js': 2825,
+  'bridge_protocol.js': 1129,
+  'components.js': 1776,
+  'engine_controller.js': 2495,
+  'filter_esd_calc.js': 2620,
+  'filter_workbench.js': 2188,
+  'gnd_charts.js': 1087,
+  'gnd_workbench.js': 3044,
+  'gnd_workbench_ports.js': 888,
+  'inspectable_items.js': 1295,
+  'integrity_panel.js': 2372,
+  'manifest_rules_editor.js': 1204,
+  'manifest_rules_intent.js': 1383,
+  'manifest_rules_views.js': 979,
+  'ota_catalog_client.js': 1473,
+  'pcb_canvas_engine.js': 2728,
+  'physics_analysis.js': 1151,
+  'physics_board.js': 2056,
+  'physics_heatmap.js': 1794,
+  'physics_impedance.js': 1820,
+  'physics_inspector.js': 1030,
+  'physics_intent.js': 1834,
+  'physics_patching.js': 2536,
+  'physics_readiness.js': 960,
+  'physics_standard.js': 878,
+  'physics_tabs.js': 2489,
+  'physics_thermal.js': 3107,
+  'physics_widen.js': 908,
+  'rules_config.js': 2293,
+  'shell_chrome.js': 2396,
+  'silkscreen_catalog.js': 2091,
+  'silkscreen_workbench.js': 3045,
+  'telemetry_watermark.js': 1946,
+  'thermal_canvas.js': 1099,
+  'topology_workbench.js': 1238,
+  'vcs_client.js': 2442,
+  'ws_analytics.js': 964,
+  'ws_physics.js': 1174,
+  'ws_signoff.js': 3330,
+  'ws_signoff_3d.js': 882,
+  'ws_signoff_dfm.js': 1049,
+  'ws_versions.js': 1696,
+};
+
+for (const [file, src] of jsSources.entries()) {
+  const lineCount = src.split('\n').length;
+  const maxLines = LEGACY_FILE_LINE_BUDGET[file] ?? MAX_NEW_FILE_LINES;
+  if (lineCount > maxLines) {
+    console.error(
+      'file-size ratchet exceeded in %s: %d lines (limit %d); split into smaller focused modules',
+      file,
+      lineCount,
+      maxLines,
+    );
+    process.exitCode = 1;
   }
 }
