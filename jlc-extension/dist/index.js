@@ -325,28 +325,52 @@ var edaEsbuildExportName = (() => {
       return null;
     }
 
-    function sameEditorSourceStreaming(a, b) {
-      let ca = 0;
-      let cb = 0;
-      let compared = 0;
+    function sameEditorSourceStreamingStep(a, b, state, maxChars) {
+      let ca = state.ca;
+      let cb = state.cb;
+      let compared = state.compared;
+      const startCa = ca;
+      const startCb = cb;
       while (true) {
         const ra = nextNonVolatileLine(a, ca);
         const rb = nextNonVolatileLine(b, cb);
-        if (!ra && !rb) return compared > 0;
-        if (!ra || !rb) return false;
+        if (!ra && !rb) {
+          state.ca = ca;
+          state.cb = cb;
+          state.compared = compared;
+          return { done: true, result: compared > 0 };
+        }
+        if (!ra || !rb) {
+          state.ca = ca;
+          state.cb = cb;
+          state.compared = compared;
+          return { done: true, result: false };
+        }
         ca = ra.next;
         cb = rb.next;
         compared += 1;
-        if (ra.line === rb.line) continue;
-        const la = ra.line.endsWith('|') ? ra.line.slice(0, -1) : ra.line;
-        const lb = rb.line.endsWith('|') ? rb.line.slice(0, -1) : rb.line;
-        if (la === lb && ra.line[0] === '{' && ra.line.includes('||')) continue;
-        const fa = canonicalizeSingleLine(ra.line, ra.isLast);
-        if (fa === null) return false;
-        const fb = canonicalizeSingleLine(rb.line, rb.isLast);
-        if (fb === null) return false;
-        if (fa !== fb) return null;
+        if (ra.line !== rb.line) {
+          const la = ra.line.endsWith('|') ? ra.line.slice(0, -1) : ra.line;
+          const lb = rb.line.endsWith('|') ? rb.line.slice(0, -1) : rb.line;
+          if (!(la === lb && ra.line[0] === '{' && ra.line.includes('||'))) {
+            const fa = canonicalizeSingleLine(ra.line, ra.isLast);
+            if (fa === null) return { done: true, result: false };
+            const fb = canonicalizeSingleLine(rb.line, rb.isLast);
+            if (fb === null) return { done: true, result: false };
+            if (fa !== fb) return { done: true, result: null };
+          }
+        }
+        if (maxChars > 0 && ((ca - startCa) >= maxChars || (cb - startCb) >= maxChars)) {
+          state.ca = ca;
+          state.cb = cb;
+          state.compared = compared;
+          return { done: false, result: null };
+        }
       }
+    }
+
+    function sameEditorSourceStreaming(a, b) {
+      return sameEditorSourceStreamingStep(a, b, { ca: 0, cb: 0, compared: 0 }, 0).result;
     }
 
     function sameEditorSource(a, b, opts) {
@@ -1097,6 +1121,7 @@ var edaEsbuildExportName = (() => {
       zipMemberIndex,
       canvasSignature,
       canonicalizeEditorJsonl,
+      sameEditorSourceStreamingStep,
       sameEditorSource,
       encodePanelLease,
       decodePanelLease,
@@ -1116,6 +1141,189 @@ var edaEsbuildExportName = (() => {
     };
   }
   const BridgeProtocol = createBridgeProtocol();
+  const BoardLoadWorker = (() => {
+    const BASE64_WORKER_THRESHOLD_BYTES = 64 * 1024;
+    const SOURCE_WORKER_THRESHOLD_CHARS = 64 * 1024;
+    // Multiple of 12288 (and therefore 3) so intermediate base64 chunks never emit '=' padding.
+    const FALLBACK_BASE64_SLICE_BYTES = 12288 * 128;
+    const FALLBACK_SOURCE_CHUNK_CHARS = 1024 * 1024;
+    const WORKER_STARTUP_TIMEOUT_MS = 5000;
+
+    function getProtocol() {
+      if (typeof BridgeProtocol !== 'undefined' && BridgeProtocol) return BridgeProtocol;
+      if (typeof globalThis !== 'undefined' && /** @type {any} */ (globalThis).BridgeProtocol) {
+        return /** @type {any} */ (globalThis).BridgeProtocol;
+      }
+      return null;
+    }
+
+    function boot(port, createProtocol) {
+      const protocol = createProtocol();
+      port.onmessage = ({ data }) => {
+        try {
+          if (data && data.op === 'base64') {
+            const result = protocol.arrayBufferToBase64(data.bytes);
+            port.postMessage({ ok: true, result });
+          } else if (data && data.op === 'sameEditorSource') {
+            const result = protocol.sameEditorSource(data.a, data.b, { largeCanonicalLimitBytes: Infinity });
+            port.postMessage({ ok: true, result });
+          } else {
+            port.postMessage({ ok: false, error: 'Unsupported worker operation' });
+          }
+        } catch (err) {
+          port.postMessage({ ok: false, error: err?.message || String(err) });
+        }
+      };
+      port.postMessage({ ready: true });
+    }
+
+    async function runInWorker(job) {
+      const protocol = getProtocol();
+      if (!protocol || typeof protocol.createBridgeProtocol !== 'function') return null;
+      if (typeof Worker !== 'function' || typeof Blob !== 'function' ||
+          typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+        return null;
+      }
+      let worker;
+      let url;
+      let startup;
+      try {
+        try {
+          const source = '(' + boot + ')(self,' + protocol.createBridgeProtocol + ');';
+          url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+          worker = new Worker(url);
+        } catch (_unavailable) {
+          return null;
+        }
+        return await new Promise((resolve) => {
+          let settled = false;
+          const finish = (value) => {
+            if (settled) return;
+            settled = true;
+            resolve(value);
+          };
+          startup = setTimeout(() => finish(null), WORKER_STARTUP_TIMEOUT_MS);
+          worker.onerror = (event) => {
+            if (event && typeof event.preventDefault === 'function') event.preventDefault();
+            finish(null);
+          };
+          worker.onmessageerror = () => finish(null);
+          worker.onmessage = ({ data }) => {
+            if (data && data.ready) {
+              clearTimeout(startup);
+              try {
+                worker.postMessage(job);
+              } catch (_notCloneable) {
+                finish(null);
+              }
+            } else if (data && data.ok === true) {
+              finish({ ok: true, result: data.result });
+            } else {
+              finish(null);
+            }
+          };
+        });
+      } finally {
+        clearTimeout(startup);
+        worker?.terminate();
+        if (url) {
+          try { URL.revokeObjectURL(url); } catch (_) {}
+        }
+      }
+    }
+
+    function toUint8Array(buffer) {
+      if (ArrayBuffer.isView(buffer)) {
+        return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+      }
+      return new Uint8Array(buffer);
+    }
+
+    async function encodeBase64ChunkedFallback(bytes, protocol) {
+      if (bytes.length <= FALLBACK_BASE64_SLICE_BYTES) {
+        return protocol.arrayBufferToBase64(bytes);
+      }
+      const parts = [];
+      for (let i = 0; i < bytes.length; i += FALLBACK_BASE64_SLICE_BYTES) {
+        if (i > 0) await new Promise((resolve) => setTimeout(resolve, 0));
+        const slice = bytes.subarray(i, Math.min(i + FALLBACK_BASE64_SLICE_BYTES, bytes.length));
+        parts.push(protocol.arrayBufferToBase64(slice));
+      }
+      return parts.join('');
+    }
+
+    async function encodeBase64(buffer, opts) {
+      const protocol = getProtocol();
+      if (!protocol) throw new Error('BridgeProtocol is unavailable');
+      const bytes = toUint8Array(buffer);
+      const threshold = opts && typeof opts.thresholdBytes === 'number'
+        ? opts.thresholdBytes
+        : BASE64_WORKER_THRESHOLD_BYTES;
+      if (bytes.length < threshold) {
+        return protocol.arrayBufferToBase64(bytes);
+      }
+      const workerRes = await runInWorker({ op: 'base64', bytes });
+      if (workerRes && workerRes.ok) {
+        return workerRes.result;
+      }
+      return encodeBase64ChunkedFallback(bytes, protocol);
+    }
+
+    async function sameEditorSourceChunkedFallback(a, b, protocol, opts) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (typeof protocol.sameEditorSourceStreamingStep !== 'function') {
+        return protocol.sameEditorSource(a, b);
+      }
+      const na = a.trimEnd();
+      const nb = b.trimEnd();
+      if (na === nb) return true;
+      const chunkChars = opts && typeof opts.chunkChars === 'number' && opts.chunkChars > 0
+        ? opts.chunkChars
+        : FALLBACK_SOURCE_CHUNK_CHARS;
+      const state = { ca: 0, cb: 0, compared: 0 };
+      let step = protocol.sameEditorSourceStreamingStep(na, nb, state, chunkChars);
+      while (!step.done) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        step = protocol.sameEditorSourceStreamingStep(na, nb, state, chunkChars);
+      }
+      if (step.result === true) return true;
+      if (step.result === false) return false;
+      const limit = typeof protocol.LARGE_CANONICAL_LIMIT_BYTES === 'number'
+        ? protocol.LARGE_CANONICAL_LIMIT_BYTES
+        : 2 * 1024 * 1024;
+      if (Math.max(na.length, nb.length) > limit) {
+        return false;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return protocol.sameEditorSource(a, b);
+    }
+
+    async function sameEditorSource(a, b, opts) {
+      const protocol = getProtocol();
+      if (!protocol) return a === b;
+      if (a === b) return true;
+      if (typeof a !== 'string' || typeof b !== 'string') return false;
+      const threshold = opts && typeof opts.thresholdChars === 'number'
+        ? opts.thresholdChars
+        : SOURCE_WORKER_THRESHOLD_CHARS;
+      if (Math.max(a.length, b.length) < threshold) {
+        return protocol.sameEditorSource(a, b);
+      }
+      const workerRes = await runInWorker({ op: 'sameEditorSource', a, b });
+      if (workerRes && workerRes.ok) {
+        return Boolean(workerRes.result);
+      }
+      return sameEditorSourceChunkedFallback(a, b, protocol, opts);
+    }
+
+    return {
+      BASE64_WORKER_THRESHOLD_BYTES,
+      SOURCE_WORKER_THRESHOLD_CHARS,
+      FALLBACK_SOURCE_CHUNK_CHARS,
+      encodeBase64,
+      sameEditorSource,
+    };
+  })();
 
   const EXTENSION_VERSION = '__EPRJPHYS_VERSION__';
   const OFFICIAL_RELEASE_KEY_ID = BridgeProtocol.OFFICIAL_RELEASE_KEY_ID;
@@ -1563,12 +1771,32 @@ var edaEsbuildExportName = (() => {
         const filename = rawName
           ? (/\.(?:epro2|epcb2|epru|eprj3|kicad_pcb)$/i.test(rawName) ? rawName : rawName + '.epro2')
           : (exportBase + '.epro2');
-        const content_base64 = await encodeBoard(file);
+        const bytes = await BridgeProtocol.exportedFileBytes(file);
+        const encodePromise = (typeof BoardLoadWorker !== 'undefined' && BoardLoadWorker &&
+          typeof BoardLoadWorker.encodeBase64 === 'function')
+          ? BoardLoadWorker.encodeBase64(bytes)
+          : Promise.resolve(BridgeProtocol.arrayBufferToBase64(bytes));
+        const afterSourcePromise = editor_source
+          ? (() => {
+            try {
+              return Promise.resolve(eda.sys_FileManager.getDocumentSource()).catch(() => undefined);
+            } catch (_) {
+              return Promise.resolve(undefined);
+            }
+          })()
+          : Promise.resolve(undefined);
+        const [content_base64, afterSource] = await Promise.all([encodePromise, afterSourcePromise]);
         if (editor_source) {
           // No stable native source on this host export. Preserve the archive
           // and let the engine recover the selected PCB section from it.
           try {
-            if (!sameEditorSource(editor_source, await eda.sys_FileManager.getDocumentSource())) editor_source = undefined;
+            const matched = typeof afterSource === 'string' && afterSource
+              ? (typeof BoardLoadWorker !== 'undefined' && BoardLoadWorker &&
+                typeof BoardLoadWorker.sameEditorSource === 'function'
+                ? await BoardLoadWorker.sameEditorSource(editor_source, afterSource)
+                : sameEditorSource(editor_source, afterSource))
+              : false;
+            if (!matched) editor_source = undefined;
           } catch (_) { editor_source = undefined; }
         }
         if (editor_source && (content_base64.length + editor_source.length) > 80 * 1024 * 1024) {
@@ -4533,6 +4761,7 @@ var edaEsbuildExportName = (() => {
     encodeBoard,
     sameEditorSource,
     BridgeProtocol,
+    BoardLoadWorker,
     computeCollapsedBarWidth,
     computeCollapsedBarRect,
     clampRectToViewport,

@@ -323,6 +323,19 @@ const groups = {
     files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine'],
     exports: ['PcbCanvasEngine'],
   },
+  'panel:dc-vectors': {
+    files: [
+      'core_state', 'store', 'components', 'router',
+      'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine',
+      'pcb_viewport', 'physics_heatmap_overlays', 'physics_heatmap', 'physics_standard',
+    ],
+    exports: [
+      'state', 'PcbCanvasEngine', 'PhysicsHeatmapOverlays', 'PhysicsPanel',
+      'samplePcbViewport', 'syncCurrentVectorsToggle', 'drawCurrentVectorsOverlay',
+    ],
+    private: ['populateMenu'],
+    mocks: ['scheduleHeatmapRender'],
+  },
   'panel:readiness': {
     files: [
       'core_state', 'store', 'components', 'menu_button', 'router', 'config_hot_reload',
@@ -353,7 +366,7 @@ const groups = {
       'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
       'vcs_client', 'ws_review',
     ],
-    exports: ['state', 'Router', 'AppStore', 'Bus', 'PcbCanvasRender'],
+    exports: ['state', 'Router', 'AppStore', 'Bus', 'PcbCanvasRender', 'BlinkUtils'],
     mocks: ['vcsCurrentDiff'],
     private: ['findSnapPoint', 'hitTestCanvas'],
   },
@@ -385,6 +398,7 @@ const groups = {
     ],
     exports: [
       'state', 'EDS', 'downloadTextBlob', 'PhysicsExport', 'exportPhysicsHeatmapPng',
+      'exportPhysicsHtmlReport', 'syncPhysicsCanvasExportButton',
       'renderRightPane', 'ThermalStudy',
     ],
     mocks: ['downloadTextBlob'],
@@ -412,7 +426,7 @@ const groups = {
     ],
     host: ['task_module.js'],
     exports: [
-      'LayerUtils', 'UnitUtils', 'EscapeUtils',
+      'LayerUtils', 'UnitUtils', 'EscapeUtils', 'BlinkUtils',
       'MIL_PER_MM', 'escapeHtml', 'formatLayerDisplay',
       'PcbCanvasPalette', 'PhysicsHeatmapOverlays',
       'AboutGeometryUtils', 'AboutPanelDrawingCutouts', 'AboutScalePreviewScene',
@@ -451,6 +465,18 @@ const groups = {
       'PcbCanvasEngine', 'WsReview',
     ],
     mocks: ['vcsCurrentDiff'],
+  },
+  'panel:canvas-search': {
+    files: [
+      'core_utils', 'core_state', 'store', 'components', 'shortcuts', 'canvas_search_popover',
+      'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine',
+      'pcb_viewport', 'canvas_scale_popover', 'physics_heatmap', 'thermal_section', 'thermal_canvas',
+    ],
+    exports: [
+      'state', 'Bus', 'EDS', 'PcbCanvasEngine', 'getPcbCanvasEngine', 'setViewportScene',
+      'getPhysicsSearchController', 'openPhysicsCanvasSearch', 'clearPhysicsSearchHighlight',
+      'focusPcbCanvasAt', 'createThermalCanvas',
+    ],
   },
 };
 
