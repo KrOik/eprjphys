@@ -26,42 +26,15 @@ from eprjphys.solvers.dc_ir_core import (
 )
 from eprjphys.solvers.dc_types import ContactCalibration, CoupledRoiConfig, DcFem3DResult, Roi3DConfig
 from eprjphys.solvers.mesh_25d import BoardDiscretization
-from eprjphys.solvers.mesh_geometry import (
-    board_layer_z_positions_mm,
-    coerce_layer_spec,
-    coerce_via_spec,
-    extract_polygonal,
-    iter_geom_parts,
-    rasterize_geometry,
-    rasterize_part_boxes,
-    rasterize_trace_supercover,
-    resolve_layer_z_mm,
-    terminal_to_mask,
-    to_polygon_geom,
-    trace_to_polygon,
-)
 from eprjphys.solvers.roi_zoom import (
     RoiBcMode,
     RoiBox,
     RoiRefinedIrResult,
     RoiSubmodelResult,
+    _attach_3d_fem_postpass,
     select_hotspot_rois,
     solve_roi_refined_ir,
 )
-
-# Compatibility shims for legacy private geometry imports from dc_ir_25d.
-_board_layer_z_positions_mm = board_layer_z_positions_mm
-_coerce_layer_spec = coerce_layer_spec
-_coerce_via_spec = coerce_via_spec
-_extract_polygonal = extract_polygonal
-_iter_geom_parts = iter_geom_parts
-_rasterize_geometry = rasterize_geometry
-_rasterize_part_boxes = rasterize_part_boxes
-_rasterize_trace_supercover = rasterize_trace_supercover
-_resolve_layer_z_mm = resolve_layer_z_mm
-_terminal_to_mask = terminal_to_mask
-_to_polygon_geom = to_polygon_geom
-_trace_to_polygon = trace_to_polygon
 
 
 def solve_dc_ir_from_board(
@@ -134,14 +107,79 @@ def solve_dc_ir_from_board(
     )
     if roi_bc_mode == "schur" and coupled_roi is None:
         coupled_roi = CoupledRoiConfig.from_spacing(
-            model.dx_mm, model.dy_mm, roi_dx_mm, max_rois=max_rois,
+            model.dx_mm,
+            model.dy_mm,
+            roi_dx_mm,
+            max_rois=max_rois,
+            rois=None if rois is None else tuple(rois),
         )
     res = model.solve_with_temperature(
         temp_c=temp_c, coupled_roi=coupled_roi, contact_calibration=contact_calibration,
     )
 
     use_3d_roi = bool(refine_3d_rois or roi_3d_config is not None)
-    if (refine_hotspots or use_3d_roi) and coupled_roi is None:
+    if use_3d_roi and coupled_roi is not None:
+        if res.roi_refinement is not None and res.roi_refinement.rois:
+            layer_names = tuple(layer.name for layer in board.copper_layers())
+            resolved_sources, resolved_sinks, _ = resolve_board_terminals(
+                board,
+                net,
+                sources=sources,
+                sinks=sinks,
+                source_refs=source_refs,
+                sink_refs=sink_refs,
+                v_source=v_source,
+                total_current_a=total_current_a,
+                sink_currents=sink_currents,
+                sink_weights=sink_weights,
+                layer_names=layer_names,
+            )
+            _attach_3d_fem_postpass(
+                board=board,
+                net=net,
+                ref_result=res,
+                roi_refinement=res.roi_refinement,
+                resolved_sources=resolved_sources,
+                resolved_sinks=resolved_sinks,
+                temp_c=temp_c,
+                subtract_foreign_via_antipads=subtract_foreign_via_antipads,
+                antipad_clearance_mm=antipad_clearance_mm,
+                default_board_thickness_mm=default_board_thickness_mm,
+                dx_fine_mm=roi_dx_mm,
+                roi_3d_config=roi_3d_config,
+            )
+        else:
+            res.roi_refinement = solve_roi_refined_ir(
+                board=board,
+                net=net,
+                coarse_result=res,
+                sources=sources,
+                sinks=sinks,
+                source_refs=source_refs,
+                sink_refs=sink_refs,
+                v_source=v_source,
+                total_current_a=total_current_a,
+                sink_currents=sink_currents,
+                sink_weights=sink_weights,
+                dx_coarse_mm=res.dx_mm,
+                dy_coarse_mm=res.dy_mm,
+                dx_fine_mm=roi_dx_mm,
+                rois=rois if rois is not None else coupled_roi.rois,
+                max_rois=max_rois,
+                temp_c=temp_c,
+                subtract_foreign_via_antipads=subtract_foreign_via_antipads,
+                antipad_clearance_mm=antipad_clearance_mm,
+                default_board_thickness_mm=default_board_thickness_mm,
+                top_n_hotspots=top_n_hotspots,
+                max_grid_cells=max_grid_cells,
+                auto_coarsen=False,
+                solver=solver,
+                ignore_disconnected_sinks=ignore_disconnected_sinks,
+                bc_mode="flux_matched",
+                use_3d_fem=True,
+                roi_3d_config=roi_3d_config,
+            )
+    elif (refine_hotspots or use_3d_roi) and coupled_roi is None:
         if contact_calibration:
             raise ValueError("Calibrated ROI requires roi_bc_mode='schur'.")
         res.roi_refinement = solve_roi_refined_ir(

@@ -9,6 +9,8 @@ from __future__ import annotations
 import warnings
 from dataclasses import dataclass
 
+import numpy as np
+
 from eprjphys.solvers.thermal_3d_voxel import (
     DEFAULT_CONTACT_TOL_MM,
     DEFAULT_MAX_TOTAL_VOXELS,
@@ -49,6 +51,9 @@ class _DeprecatedVoxelNetworkView:
     n_voxels: int
     fallback_refdes: frozenset[str]
     warnings: tuple[str, ...]
+    is_powered: bool = False
+    voxel_centers_mm: np.ndarray | None = None  # (N, 3) float32
+    voxel_sizes_mm: np.ndarray | None = None  # (N, 3) float32
 
 
 def assemble_3d_voxel_network(

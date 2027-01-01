@@ -12,14 +12,30 @@
     let scaleLow = 25, scaleHigh = 26, texLow = 25, texHigh = 26;
     let scaleLog = false, overlayOpacity = 0.78, overlayRamp = null;
     let cachedHm = null, cachedHmField = null, cachedHmLayer = '';
+    let scrubbing = false;
     let frame = 0, hits = [], hoveredRef = null, externalHoverTemp = null;
     let moveFrame = 0, pendingMove = null;
     let cachedCanvasRect = null, cachedBadgeRects = [];
     let lastTipSig = '', tipWidth = 0, tipHeight = 0, lastTipLeft = null, lastTipTop = null;
     let lastCursor = '';
+    let probeReadoutDirty = true;
+    let lastViewportW = 0, lastViewportH = 0;
+
+    function markProbeReadoutDirty() {
+      probeReadoutDirty = true;
+    }
+    /** @type {{ kind: string, name: string } | null} */
+    let searchHighlight = null;
 
     function invalidateCanvasRect() {
       cachedCanvasRect = null;
+    }
+
+    function handleWindowResize() {
+      invalidateCanvasRect();
+      if (sectionDrawer && sectionDrawer.isOpen()) {
+        sectionDrawer.draw();
+      }
     }
 
     function hideTooltip() {
@@ -36,8 +52,38 @@
           defaultOpacity: getDefaultOpacity,
           onChange: () => {
             syncScaleRange();
+            markProbeReadoutDirty();
             paintPointer(externalHoverTemp !== null && Number.isFinite(externalHoverTemp) ? externalHoverTemp : NaN);
             draw();
+          },
+        })
+      : null;
+
+    const searchApi = (typeof EDS !== 'undefined' && EDS && EDS.CanvasSearch)
+      || (typeof globalThis !== 'undefined' && globalThis.__EDS_CANVAS_SEARCH__)
+      || null;
+    const searchCtrl = searchApi && typeof searchApi.create === 'function'
+      ? searchApi.create({
+          id: 'thCanvasSearch',
+          getTrigger: () => $('thSearch'),
+          getEngine: () => engine,
+          onSelect: (item) => {
+            if (!item || !engine) return;
+            searchHighlight = { kind: item.kind, name: item.name };
+            if (item.kind === 'component' && typeof select === 'function' && devices.some((d) => d && d.ref === item.name)) {
+              select(item.name);
+            }
+            if (typeof engine.focusPoint === 'function') {
+              engine.focusPoint(item.xMm, item.yMm, item.spanMm);
+            }
+            if (typeof engine.setHighlights === 'function') {
+              engine.setHighlights(
+                item.kind === 'net'
+                  ? { copperNets: [item.name] }
+                  : { components: [{ ref: item.name, label: item.name, active: true, priority: 10 }] },
+              );
+            }
+            redraw();
           },
         })
       : null;
@@ -261,15 +307,62 @@
 
     const sectionDrawer = typeof createThermalSectionDrawer === 'function'
       ? createThermalSectionDrawer({
+          isPointOnBoard: (xMm, yMm) => Boolean(engine && engine.isPointOnBoard(xMm, yMm)),
+          fetchServerCrossSection: typeof bridgeRequest === 'function'
+            ? (reqBody) => {
+                if (typeof state === 'undefined' || !state?.boardToken) return Promise.resolve(null);
+                return bridgeRequest('/api/v1/board/thermal/cross_section', {
+                  board_token: state.boardToken,
+                  ...reqBody,
+                });
+              }
+            : null,
           onRemovePin: (id) => {
             if (engine && typeof engine.removeProbePin === 'function') {
               engine.removeProbePin(id);
-              syncThermalProbeReadout();
+              markProbeReadoutDirty();
               redraw();
             }
           },
         })
       : null;
+
+    let viewMode = '2d';
+    const viewer3d = typeof createThermalViewer3D === 'function'
+      ? createThermalViewer3D({
+          isPointOnBoard: (xMm, yMm) => Boolean(engine && engine.isPointOnBoard(xMm, yMm)),
+          onFallbackTo2D: (reason) => {
+            viewMode = '2d';
+            const btn = $('thView3dToggle');
+            if (btn) btn.setAttribute('aria-pressed', 'false');
+            const wrap = $('th3dWrap');
+            if (wrap) wrap.hidden = true;
+            if (reason && $('thReadout')) $('thReadout').textContent = reason;
+            redraw();
+          },
+        })
+      : null;
+
+    function setViewMode(nextMode) {
+      const want3d = nextMode === '3d';
+      const btn = $('thView3dToggle');
+      if (want3d && viewer3d) {
+        const ok = viewer3d.setActive(true);
+        viewMode = ok ? '3d' : '2d';
+      } else {
+        viewMode = '2d';
+        if (viewer3d) viewer3d.setActive(false);
+        const wrap = $('th3dWrap');
+        if (wrap) wrap.hidden = true;
+        redraw();
+      }
+      if (btn) btn.setAttribute('aria-pressed', String(viewMode === '3d'));
+      return viewMode;
+    }
+
+    if ($('thView3dToggle')) {
+      $('thView3dToggle').onclick = () => setViewMode(viewMode === '3d' ? '2d' : '3d');
+    }
 
     function buildViewOptions() {
       const showTraces = !$('thTraces') || $('thTraces').checked;
@@ -419,6 +512,9 @@
       const cw = Math.floor(rect.width || canvas.clientWidth || 0);
       const ch = Math.floor(rect.height || canvas.clientHeight || 0);
       if (cw < 10 || ch < 10) return;
+      const viewportResized = cw !== lastViewportW || ch !== lastViewportH;
+      lastViewportW = cw;
+      lastViewportH = ch;
 
       if (typeof state !== 'undefined' && state?.edaLayerColors) {
         engine.setLayerColors(state.edaLayerColors);
@@ -435,7 +531,36 @@
       if (scene) {
         const built = buildComponentHighlightsAndMeta(layer, theme);
         metaByRef = built.metaByRef;
-        highlights = { components: built.compHighlights };
+        const compHighlights = built.compHighlights.slice();
+        const copperNets = [];
+        if (searchHighlight) {
+          if (searchHighlight.kind === 'component') {
+            const ref = String(searchHighlight.name || '').trim();
+            if (ref) {
+              const idx = compHighlights.findIndex((c) => c && c.ref === ref);
+              if (idx >= 0) {
+                compHighlights[idx] = Object.assign({}, compHighlights[idx], { active: true });
+              } else {
+                compHighlights.push({
+                  ref,
+                  label: ref,
+                  color: null,
+                  fillColor: '',
+                  textColor: null,
+                  active: true,
+                  priority: 10,
+                  wMm: null,
+                  hMm: null,
+                  heatsink: null,
+                });
+              }
+            }
+          } else if (searchHighlight.kind === 'net') {
+            const net = String(searchHighlight.name || '').trim();
+            if (net) copperNets.push(net);
+          }
+        }
+        highlights = { components: compHighlights, copperNets };
         if (field && result) {
           if (!cachedHm || cachedHmField !== field || cachedHmLayer !== (layer || '')) {
             cachedHmField = field;
@@ -450,6 +575,7 @@
             };
           }
           cachedHm.logScale = scaleLog;
+          cachedHm.scrubbing = scrubbing;
           plot = {
             hm: cachedHm,
             mode: 'temp_c',
@@ -475,7 +601,12 @@
         target: null,
         viewOptions,
       });
-      syncThermalProbeReadout();
+      if (probeReadoutDirty) {
+        probeReadoutDirty = false;
+        syncThermalProbeReadout();
+      } else if (viewportResized && sectionDrawer && sectionDrawer.isOpen()) {
+        sectionDrawer.draw();
+      }
       if (!rendered || !scene) {
         hits = [];
         return;
@@ -506,6 +637,7 @@
           pins: pinMeas,
           scaleLow,
           scaleHigh,
+          colorRamp: overlayRamp,
         });
       }
       if (typeof renderProbeFooter !== 'function') return false;
@@ -656,7 +788,7 @@
       hideTooltip();
       const clearedCursor = Boolean(engine && typeof engine.setProbeCursor === 'function' && engine.setProbeCursor(null));
       if (clearedCursor) {
-        syncThermalProbeReadout();
+        markProbeReadoutDirty();
         redraw();
       }
       const readout = $('thReadout');
@@ -678,15 +810,20 @@
       if (!isVisible()) return;
       if (action === 'toggle_probe') {
         if (typeof syncProbeUiState === 'function') syncProbeUiState(engine);
-        syncThermalProbeReadout();
+        markProbeReadoutDirty();
         redraw();
         return;
       }
+      if (action === 'open_search') {
+        if (searchCtrl) searchCtrl.open();
+        return;
+      }
       if (action === 'clear_selection') {
+        searchHighlight = null;
         if ($('thTip')) $('thTip').hidden = true;
         if (engine && typeof engine.hasProbe === 'function' && engine.hasProbe()) {
           engine.clearProbe();
-          syncThermalProbeReadout();
+          markProbeReadoutDirty();
           if ($('thReadout')) $('thReadout').textContent = IDLE_HINT;
           redraw();
         } else if (engine && typeof engine.isProbeMode === 'function' && engine.isProbeMode()) {
@@ -743,13 +880,16 @@
         moveFrame = 0;
       }
       pendingMove = null;
+      scrubbing = false;
+      if (cachedHm) cachedHm.scrubbing = false;
       if (typeof offTheme === 'function') {
         offTheme();
         offTheme = null;
       }
       if (typeof disposeViewport === 'function') disposeViewport();
+      if (searchCtrl && typeof searchCtrl.destroy === 'function') searchCtrl.destroy();
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-        window.removeEventListener('resize', invalidateCanvasRect);
+        window.removeEventListener('resize', handleWindowResize);
         window.removeEventListener('scroll', invalidateCanvasRect, { capture: true });
         window.removeEventListener('pagehide', dispose);
       }
@@ -775,7 +915,7 @@
         const val = field && onBoard ? sampleBoardTemp(resolved.xMm, resolved.yMm) : NaN;
         paintPointer(val);
         if (engine.hasProbe()) {
-          syncThermalProbeReadout();
+          markProbeReadoutDirty();
         } else {
           const readout = $('thReadout');
           if (readout) {
@@ -879,7 +1019,7 @@
 
     canvas.addEventListener('mouseenter', invalidateCanvasRect);
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-      window.addEventListener('resize', invalidateCanvasRect, { passive: true });
+      window.addEventListener('resize', handleWindowResize, { passive: true });
       window.addEventListener('scroll', invalidateCanvasRect, { passive: true, capture: true });
     }
 
@@ -914,7 +1054,7 @@
         const [px, py] = point(ev);
         const resolved = engine.resolveProbePoint(px, py);
         engine.setProbePoint(resolved.xMm, resolved.yMm, resolved);
-        syncThermalProbeReadout();
+        markProbeReadoutDirty();
         redraw();
         return;
       }
@@ -939,12 +1079,17 @@
     });
 
     if ($('thFit')) $('thFit').onclick = fit;
+    if ($('thSearch')) {
+      $('thSearch').onclick = () => {
+        if (searchCtrl) searchCtrl.toggle();
+      };
+    }
     if ($('thProbe')) {
       $('thProbe').onclick = () => {
         if (!engine || typeof engine.toggleProbeMode !== 'function') return;
         engine.toggleProbeMode();
         if (typeof syncProbeUiState === 'function') syncProbeUiState(engine);
-        if (!engine.isProbeMode()) syncThermalProbeReadout();
+        if (!engine.isProbeMode()) markProbeReadoutDirty();
         redraw();
       };
     }
@@ -954,8 +1099,9 @@
         const ps = engine.getProbeState();
         if (ps.a) engine.addProbePin(ps.a.xMm, ps.a.yMm, ps.a);
         if (ps.b) engine.addProbePin(ps.b.xMm, ps.b.yMm, ps.b);
-        if (sectionDrawer && !sectionDrawer.isOpen()) sectionDrawer.setOpen(true);
+        probeReadoutDirty = false;
         syncThermalProbeReadout();
+        if (sectionDrawer && !sectionDrawer.isOpen()) sectionDrawer.setOpen(true);
         redraw();
       };
     }
@@ -978,7 +1124,7 @@
     if ($('btnThProbeClear')) {
       $('btnThProbeClear').onclick = () => {
         if (engine && typeof engine.clearProbe === 'function') engine.clearProbe();
-        syncThermalProbeReadout();
+        markProbeReadoutDirty();
         if ($('thReadout')) $('thReadout').textContent = IDLE_HINT;
         redraw();
       };
@@ -986,10 +1132,17 @@
     if ($('thContours')) $('thContours').onchange = redraw;
     if ($('thTraces')) $('thTraces').onchange = () => {
       syncScaleRange();
+      markProbeReadoutDirty();
       redraw();
     };
     if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
-      offTheme = Bus.on('theme', redraw);
+      offTheme = Bus.on('theme', () => {
+        if (sectionDrawer && typeof sectionDrawer.invalidateTheme === 'function') {
+          sectionDrawer.invalidateTheme();
+        }
+        markProbeReadoutDirty();
+        redraw();
+      });
     }
 
     return {
@@ -997,6 +1150,9 @@
       sampleBoardTemp,
       sampleBoardStack,
       sectionDrawer,
+      viewer3d,
+      setViewMode,
+      getViewMode: () => viewMode,
       getExportContext() {
         return {
           canvas,
@@ -1015,11 +1171,12 @@
         externalHoverTemp = Number.isFinite(num) ? num : null;
         paintPointer(externalHoverTemp !== null ? externalHoverTemp : NaN);
       },
-      update(board, data, side, items, ref) {
+      update(board, data, side, items, ref, opts) {
         const nextBoard = board || null;
         const boardChanged = scene !== nextBoard;
         scene = nextBoard;
         result = data || null;
+        scrubbing = Boolean(opts && opts.scrubbing);
         const layers = Array.isArray(scene?.layers) ? scene.layers : [];
         const layerCount = layers.length;
         face = (Number.isInteger(side) && side >= 0 && (!layerCount || side < layerCount))
@@ -1059,12 +1216,6 @@
           cachedHm = null;
           cachedHmField = null;
         }
-        if (boardChanged || !field) {
-          if (engine && typeof engine.clearProbe === 'function') {
-            engine.clearProbe();
-          }
-          syncThermalProbeReadout();
-        }
         const scaleEl = $('thScale');
         if (scaleEl) {
           scaleEl.hidden = !field;
@@ -1075,6 +1226,15 @@
         }
         if (field) {
           syncScaleRange();
+        }
+        if (boardChanged || !field) {
+          if (engine && typeof engine.clearProbe === 'function') {
+            engine.clearProbe();
+          }
+          probeReadoutDirty = false;
+          syncThermalProbeReadout();
+        } else {
+          markProbeReadoutDirty();
         }
         if (moveFrame) {
           cancelAnimationFrame(moveFrame);
@@ -1091,8 +1251,20 @@
           cancelAnimationFrame(frame);
           frame = 0;
         }
+        if (viewer3d) {
+          viewer3d.update({
+            result,
+            scaleLow,
+            scaleHigh,
+            colorRamp: overlayRamp,
+            isPointOnBoard: (xMm, yMm) => Boolean(engine && engine.isPointOnBoard(xMm, yMm)),
+          });
+        }
         draw();
       },
-      dispose,
+      dispose() {
+        if (viewer3d) viewer3d.dispose();
+        dispose();
+      },
     };
   }

@@ -13,7 +13,7 @@ from eprjphys.core.ir import BoardGeometry, Component, CopperPolygon, StackupLay
 from eprjphys.core.thermal_ratings import evidence_for, load_thermal_evidence_db
 from eprjphys.solvers import thermal_25d
 from eprjphys.solvers.dc_ir_25d import CachedDCIRModel, LayerCopperSpec, TerminalSpec
-from eprjphys.solvers.mesh_25d import _narrow_trace_cover
+from eprjphys.solvers.mesh_geometry import _narrow_trace_cover
 from eprjphys.solvers.path_heating import local_heating
 from eprjphys.solvers.roi_zoom import solve_roi_refined_ir
 from eprjphys.solvers.thermal_25d import (
@@ -206,8 +206,9 @@ def test_secondary_net_gets_its_own_heat_and_temperature():
 
 
 def test_feedback_rejects_secondary_only_hotspot(monkeypatch):
-    from eprjphys.server import thermal_feedback as fb
     from test_thermal_feedback import trial
+
+    from eprjphys.orchestration import thermal_feedback as fb
 
     board, dc, grid, model, amb = trial.__wrapped__()
     original = model.solve_with_joule

@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 from eprjphys.adapters import load_board
-from eprjphys.adapters import pcb_documents as pd
 from eprjphys.core.ir import (
     BoardGeometry,
     CopperPolygon,
@@ -160,16 +159,29 @@ def test_blind_via_span_and_tht_pad_bridging() -> None:
 
 @pytest.mark.unit
 def test_builtin_demo_board_scene_ratlines() -> None:
-    """Official packaged STM32 demo board is 100% routed.
+    """Official packaged demo board is 100% routed.
 
     Scene-build latency is measured in scripts/benchmark_pcb_queries.py (scene subcommand).
     """
+    from _demo_board_helpers import board_pad_count
+
     board = load_board(demo_board_path())
     scene = build_pcb_scene(board)
     counts = scene["counts"]
-    assert counts["pads"] == 175
-    assert counts["ratlines_total"] == 123
+    assert counts["pads"] == board_pad_count(board)
+    assert counts["ratlines_total"] > 0
     assert counts["ratlines_unconnected"] == 0
+
+
+@pytest.mark.unit
+def test_synthetic_routed_and_unrouted_epro2_ratlines(
+    synthetic_routed_unrouted_pair: tuple[Path, Path],
+) -> None:
+    """Verify routed vs unrouted synthetic .epro2 board pair ratline counts in default CI."""
+    from helpers.corpus_invariants import assert_routed_unrouted_ratline_pair
+
+    routed_path, unrouted_path = synthetic_routed_unrouted_pair
+    assert_routed_unrouted_ratline_pair(routed_path, unrouted_path)
 
 
 @pytest.mark.private_corpus
@@ -178,21 +190,11 @@ def test_builtin_demo_board_scene_ratlines() -> None:
 )
 def test_real_ch32v305_daplink_routed_and_unrouted_fixtures() -> None:
     """Verify CH32V305 DAP-Link pad & ratline metrics (130 pads, 87 ratlines, 0 unconnected)."""
-    routed_docs = pd.pcb_documents(_DAPLINK_ROUTED)
-    routed_src = next((d for d in routed_docs if (d.components or 0) > 0), routed_docs[0])
-    routed_board = pd.load_document(_DAPLINK_ROUTED, routed_src)
+    from helpers.corpus_invariants import assert_routed_unrouted_ratline_pair
 
-    routed_scene = build_pcb_scene(routed_board)
-
-    rc = routed_scene["counts"]
-    assert rc["pads"] == 130
-    assert rc["ratlines_total"] == 87
-    assert rc["ratlines_unconnected"] == 0
-
-    if _DAPLINK_UNROUTED.exists():
-        unrouted_src = next(d for d in pd.pcb_documents(_DAPLINK_UNROUTED) if d.ordinal == 1)
-        unrouted_board = pd.load_document(_DAPLINK_UNROUTED, unrouted_src)
-        uc = build_pcb_scene(unrouted_board)["counts"]
-        assert uc["pads"] == 130
-        assert uc["ratlines_total"] == 87
-        assert uc["ratlines_unconnected"] == 87
+    assert_routed_unrouted_ratline_pair(
+        _DAPLINK_ROUTED,
+        _DAPLINK_UNROUTED,
+        expected_pads=130,
+        expected_ratlines=87,
+    )

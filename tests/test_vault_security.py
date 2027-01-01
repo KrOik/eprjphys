@@ -186,7 +186,7 @@ def test_loopback_bound_host_header_guard(tmp_path):
     server = create_bridge_server(
         host="127.0.0.1", port=0, cache_dir=tmp_path / "cache", quiet=True
     )
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         assert server.is_loopback_bound is True

@@ -4,7 +4,7 @@ IMPORTANT CYTHON RULE: Do NOT use postponed annotations (__future__.annotations)
 so runtime type annotations stay concrete classes after Cython `.pyd` compilation.
 """
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import (
     AliasChoices,
@@ -16,7 +16,7 @@ from pydantic import (
     model_validator,
 )
 
-from eprjphys.core.path_anchoring import path_extra
+from eprjphys.core.path_anchoring import PATH_KIND_PATH_LIST, path_extra
 
 
 class _StrictInputModel(BaseModel):
@@ -103,6 +103,22 @@ class PowerWaveformSpec(_StrictInputModel):
     points: list[list[float]] | None = Field(
         default=None, description="[t_s,scale] knots."
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_frontend_keys(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        out = dict(data)
+        if "type" not in out and "kind" in out:
+            out["type"] = out.pop("kind")
+        if "off_scale" not in out and "idle_scale" in out:
+            out["off_scale"] = out.pop("idle_scale")
+        if "duty" not in out and "duty_cycle" in out:
+            out["duty"] = out.pop("duty_cycle")
+        if out.get("type") == "step" and "t_on_s" not in out and "t_start_s" in out:
+            out["t_on_s"] = out.pop("t_start_s")
+        return out
 
     @model_validator(mode="after")
     def _validate_waveform(self) -> "PowerWaveformSpec":
@@ -193,7 +209,7 @@ class SolidHeatPatchInput(_StrictInputModel):
 class SolidMaterialOverrideInput(_StrictInputModel):
     """Thermal material override for a named 3D solid or STEP/OBJ body."""
 
-    name: str = Field(default="custom", min_length=1, description="Material name.")
+    name: str | None = Field(default="custom", min_length=1, description="Material name.")
     k_w_per_mk: float = Field(gt=0.0, le=5000.0, description="Isotropic k (W/mK).")
     k_xy_w_per_mk: float | None = Field(
         default=None, gt=0.0, le=5000.0, description="In-plane k_xy (W/mK)."
@@ -285,6 +301,75 @@ class AirGapInput(_StrictInputModel):
         return self
 
 
+
+class InterconnectConfigInput(_StrictInputModel):
+    """Strict validated overrides matching `InterconnectConfig` for multi-node interconnect modeling."""
+
+    solder_k_w_per_mk: float | None = Field(
+        default=None, gt=0.0, le=1000.0, description="Solder thermal conductivity (W/m·K)."
+    )
+    solder_standoff_mm: float | None = Field(
+        default=None, gt=0.0, le=10.0, description="Solder joint standoff height (mm)."
+    )
+    stencil_coverage: float | None = Field(
+        default=None, gt=0.0, le=1.0, description="Solder paste stencil coverage fraction (0..1]."
+    )
+    void_fraction: float | None = Field(
+        default=None, ge=0.0, le=1.0, description="Solder void area fraction [0..1]."
+    )
+    via_wick_fraction: float | None = Field(
+        default=None, ge=0.0, le=1.0, description="Uncapped EPAD via solder wicking fraction [0..1]."
+    )
+    min_effective_solder_fraction: float | None = Field(
+        default=None, gt=0.0, le=1.0, description="Minimum effective solder area fraction floor."
+    )
+    leadframe_alloy: Literal["copper", "alloy42"] | None = Field(
+        default=None, description="Leadframe alloy ('copper' or 'alloy42')."
+    )
+    leadframe_k_w_per_mk: float | None = Field(
+        default=None, gt=0.0, le=1000.0, description="Custom leadframe conductivity (W/m·K)."
+    )
+    lead_style: Literal["auto", "gull_wing", "j_lead", "qfn"] | None = Field(
+        default=None, description="Package lead geometry style."
+    )
+    lead_length_mm: float | None = Field(
+        default=None, gt=0.0, le=50.0, description="Effective lead length (mm)."
+    )
+    lead_width_mm: float | None = Field(
+        default=None, gt=0.0, le=50.0, description="Effective lead width (mm)."
+    )
+    lead_thickness_mm: float | None = Field(
+        default=None, gt=0.0, le=10.0, description="Effective lead thickness (mm)."
+    )
+    solder_fillet_rth_c_per_w: float | None = Field(
+        default=None, gt=0.0, le=10000.0, description="Per-pin solder fillet resistance (C/W)."
+    )
+    bga_ball_height_mm: float | None = Field(
+        default=None, gt=0.0, le=10.0, description="BGA collapsed ball height (mm)."
+    )
+    bga_pad_radius_mm: float | None = Field(
+        default=None, gt=0.0, le=10.0, description="BGA pad radius (mm)."
+    )
+    bga_mid_radius_mm: float | None = Field(
+        default=None, gt=0.0, le=10.0, description="BGA ball mid-plane radius (mm)."
+    )
+    bga_die_shadow_ratio: float | None = Field(
+        default=None, gt=0.0, le=1.0, description="BGA die-shadow inner ball ratio (0..1]."
+    )
+    bga_substrate_r_spread_c_per_w: float | None = Field(
+        default=None, ge=0.0, le=10000.0, description="BGA package substrate spreading Rth (C/W)."
+    )
+    r_epad_branch_c_per_w: float | None = Field(
+        default=None, gt=0.0, le=1.0e12, description="Explicit EPAD branch resistance override (C/W)."
+    )
+    r_lead_per_pin_c_per_w: float | None = Field(
+        default=None, gt=0.0, le=1.0e12, description="Explicit per-lead resistance override (C/W)."
+    )
+    r_j_to_leads_internal_c_per_w: float | None = Field(
+        default=None, gt=0.0, le=1.0e12, description="Explicit junction-to-leads internal Rth (C/W)."
+    )
+
+
 class ThermalTrialDeviceSpec(_StrictInputModel):
     """Device heat-source and JEDEC 2R override entry for `eprjphys_power_thermal_solve`."""
 
@@ -317,6 +402,21 @@ class ThermalTrialDeviceSpec(_StrictInputModel):
     )
     theta_jc_c_per_w: float | None = Field(
         default=None, ge=0.001, le=10000.0, description="Rjc (C/W)."
+    )
+    theta_jc_bottom_c_per_w: float | None = Field(
+        default=None, ge=0.001, le=10000.0, description="Rjc bottom (C/W)."
+    )
+    psi_jt_c_per_w: float | None = Field(
+        default=None, ge=0.001, le=10000.0, description="Psi_JT (C/W)."
+    )
+    psi_jb_c_per_w: float | None = Field(
+        default=None, ge=0.001, le=10000.0, description="Psi_JB (C/W)."
+    )
+    interconnect_mode: Literal["auto", "legacy_2r"] | None = Field(
+        default=None, description="Interconnect network mode ('auto' or 'legacy_2r')."
+    )
+    interconnect: InterconnectConfigInput | None = Field(
+        default=None, description="Multi-node solder, leadframe, and BGA interconnect overrides."
     )
     heatsink_rth_c_per_w: float | None = Field(
         default=None, ge=0.001, le=10000.0, description="Heatsink Rth (C/W)."
@@ -358,6 +458,21 @@ class ThermalTrialDeviceSpec(_StrictInputModel):
     )
     junction_capacitance_j_per_k: float | None = Field(
         default=None, ge=0.0, le=1000.0, description="Junction thermal capacitance (J/K)."
+    )
+
+
+class Solid3DTimInput(_StrictInputModel):
+    """Thermal interface material (TIM) between 3D solids and the PCB."""
+
+    thickness_mm: float = Field(default=0.0, ge=0.0, le=50.0, description="TIM thickness (mm).")
+    k_w_per_mk: float = Field(
+        default=3.0, gt=0.0, le=500.0, description="TIM thermal conductivity (W/m·K)."
+    )
+    contact_resistance_k_per_w: float = Field(
+        default=0.0, ge=0.0, le=1000.0, description="Lumped contact resistance (K/W)."
+    )
+    contact_resistance_m2k_per_w: float = Field(
+        default=0.0, ge=0.0, le=10.0, description="Specific contact resistance (m^2·K/W)."
     )
 
 
@@ -441,29 +556,44 @@ class ThermalSolveOptions(_StrictInputModel):
     )
     step_path: str | None = Field(
         default=None,
-        description="Optional STEP 3D assembly file path.",
+        min_length=1,
+        description="Board/assembly 3D STEP file path for 3D solid conduction.",
         json_schema_extra=path_extra(),
     )
     obj_path: str | None = Field(
         default=None,
-        description="Optional Wavefront OBJ 3D assembly file path.",
+        min_length=1,
+        description="Board/assembly Wavefront OBJ file path for 3D solid conduction.",
         json_schema_extra=path_extra(),
     )
-    solid_3d_material_overrides: dict[str, SolidMaterialOverrideInput] | None = Field(
-        default=None, description="Material overrides for STEP/OBJ 3D solids."
+    discover_kicad_models: bool = Field(
+        default=False,
+        description="Discover, transform, and couple KiCad footprint (model ...) STEP/OBJ files.",
+    )
+    kicad_3dmodel_dirs: list[str] | None = Field(
+        default=None,
+        description="Additional search directories for KiCad footprint 3D model files.",
+        json_schema_extra=path_extra(PATH_KIND_PATH_LIST),
+    )
+    solid_3d_material_overrides: dict[str, str | SolidMaterialOverrideInput] | None = Field(
+        default=None,
+        description="Per-solid material preset name or custom thermal properties.",
     )
     solid_3d_tim: ThermalInterfaceInput | None = Field(
-        default=None, description="Default TIM interface for STEP/OBJ 3D solids."
+        default=None,
+        description="Thermal interface material (TIM) between 3D solids and the PCB.",
     )
     max_solid_voxels: int = Field(
-        default=25000, ge=1, le=200000, description="Global 3D voxel DOF budget."
+        default=25000, ge=1, le=200000, description="Global 3D voxel DOF budget.",
     )
 
 
 __all__ = [
     "AirGapInput",
     "ChassisContactInput",
+    "InterconnectConfigInput",
     "PowerWaveformSpec",
+    "Solid3DTimInput",
     "SolidHeatPatchInput",
     "SolidMaterialOverrideInput",
     "ThermalEdgeClampInput",

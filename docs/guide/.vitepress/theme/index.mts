@@ -3,7 +3,6 @@ import { h, onMounted, onBeforeUnmount, watch, nextTick, shallowRef, Teleport } 
 import { useRoute, withBase } from 'vitepress'
 import mediumZoom from 'medium-zoom'
 import { annotateHomeFeatureTerms, installGuideHoverTooltips } from './tooltips.mts'
-import { initPostHog } from './posthog.mts'
 import { DocDemoVideo } from './components/doc_demo_video.mts'
 import './style.css'
 
@@ -63,7 +62,6 @@ export default {
     }
 
     onMounted(() => {
-      initPostHog()
       disposeTooltips = installGuideHoverTooltips()
       refreshPageEnhancements()
     })

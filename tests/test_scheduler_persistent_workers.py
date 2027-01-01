@@ -20,7 +20,7 @@ from eprjphys.server.bridge.common import SolveSemaphore, _KeyLock
 from eprjphys.server.bridge.worker import _LargeBoardWorker
 from eprjphys.server.bridge.worker_analysis import _analyze_cached_board_via_worker
 from eprjphys.server.jobs import JobRejectedError, Scheduler
-from eprjphys.solvers import worker_frame
+from eprjphys.solvers import worker_frame, worker_runner
 from eprjphys.solvers.plugin_contract import board_geometry_to_dict
 from eprjphys.solvers.return_path import scan_board_return_paths
 from eprjphys.solvers.worker_frame import PreparedBoard
@@ -84,6 +84,7 @@ def register_plugins(registry: SolverPluginRegistry) -> None:
 
 def test_persistent_worker_reuses_warm_process_recovers_after_kill_and_reaps_idle(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Warm persistent worker reuses the same PID, survives plugin exceptions, hard-kills
     on timeout/cancel, respawns cleanly on the next solve, and reaps idle workers.
@@ -122,17 +123,23 @@ def test_persistent_worker_reuses_warm_process_recovers_after_kill_and_reaps_idl
 
         # Event-driven cancellation kills a hung persistent worker in << 100 ms and respawns fresh.
         cancel_ev = threading.Event()
+        in_hang_read = threading.Event()
+        orig_read_resp = worker_runner.read_persistent_response
+
+        def _signal_hang_read(*args: Any, **kwargs: Any) -> bytes:
+            in_hang_read.set()
+            return orig_read_resp(*args, **kwargs)
+
         tok = current_cancel.set(cancel_ev)
         try:
-            with ThreadPoolExecutor(max_workers=1) as pool:
+            with monkeypatch.context() as mp, ThreadPoolExecutor(max_workers=1) as pool:
                 import contextvars
 
+                mp.setattr(worker_runner, "read_persistent_response", _signal_hang_read)
                 ctx = contextvars.copy_context()
                 fut = pool.submit(ctx.run, runner.run, "pprobe", "hang", {})
-                deadline = time.monotonic() + 5.0
-                while runner.active_workers < 1 and time.monotonic() < deadline:
-                    time.sleep(0.005)
-                time.sleep(0.05)
+                assert in_hang_read.wait(timeout=5.0)
+                assert runner.active_workers == 1
                 cancel_ev.set()
                 with pytest.raises(SolverWorkerError) as cancel_exc:
                     fut.result(timeout=5.0)
@@ -144,14 +151,23 @@ def test_persistent_worker_reuses_warm_process_recovers_after_kill_and_reaps_idl
         assert runner.idle_workers == 0
 
         # Next healthy call spawns a new persistent worker PID and succeeds cleanly.
+        reaped_ev = threading.Event()
+        orig_reap = runner._reap_if_idle
+
+        def _tracked_reap(expected_gen: int) -> None:
+            try:
+                orig_reap(expected_gen)
+            finally:
+                if runner.idle_workers == 0:
+                    reaped_ev.set()
+
+        monkeypatch.setattr(runner, "_reap_if_idle", _tracked_reap)
         recovered = runner.run("pprobe", "pid", {"tag": "recovered"})
         assert recovered["pid"] != first["pid"]
         assert runner.idle_workers == 1
 
         # Wait past idle_timeout_s (0.35s) -> reaper terminates and clears idle worker.
-        reap_deadline = time.monotonic() + 4.0
-        while runner.idle_workers > 0 and time.monotonic() < reap_deadline:
-            time.sleep(0.05)
+        assert reaped_ev.wait(timeout=4.0)
         assert runner.idle_workers == 0
     finally:
         runner.shutdown()

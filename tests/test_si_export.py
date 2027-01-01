@@ -1,11 +1,11 @@
 import base64
 import io
 import zipfile
-from pathlib import Path
 
 import numpy as np
 import pytest
 
+from _demo_board_helpers import demo_board_path, find_usb_diff_pair
 from eprjphys.adapters import load_board
 from eprjphys.core.intent import PowerIntent, draft_power_intent_from_board
 from eprjphys.core.interface_profiles import GENERIC
@@ -15,13 +15,14 @@ from eprjphys.solvers.si_channel import lane_scattering
 from eprjphys.solvers.si_export import export_bus, touchstone
 from eprjphys.solvers.si_route import build_lane
 
-DEMO = Path(__file__).parents[1] / "src" / "eprjphys" / "demo" / "eprjphys_demo.epro2"
+DEMO = demo_board_path()
 
 
 @pytest.mark.parametrize("version", ["1.1", "2.0"])
 def test_bus_and_spice(version):
     board = load_board(DEMO)
-    lanes = [build_lane(board, ["USB_D+_PA12", "USB_D-_PA11"]), build_lane(board, "USB_D+_PA12")]
+    usb_dp, usb_dm = find_usb_diff_pair(board)
+    lanes = [build_lane(board, [usb_dp, usb_dm]), build_lane(board, usb_dp)]
     f = np.linspace(0, 25e9, 257)
     bundle = export_bus(lanes, [GENERIC] * 2, f, version=version)
     assert max(row["max_error_db"] for row in bundle["fidelity"]) < 0.2
@@ -42,7 +43,9 @@ def test_bus_and_spice(version):
 
 def test_external_through_and_cable():
     f = np.linspace(0, 5e9, 65)
-    lane = build_lane(load_board(DEMO), "USB_D+_PA12")
+    board = load_board(DEMO)
+    usb_dp, _ = find_usb_diff_pair(board)
+    lane = build_lane(board, usb_dp)
     network = touchstone(f, np.tile([[0, 1], [1, 0]], (len(f), 1, 1)), ["a", "b"])
     expected = lane_scattering(f, lane)
     actual = lane_scattering(f, lane, connector_ends=[dict(touchstone=network), dict(loss_db=3)])
@@ -53,10 +56,12 @@ def test_external_through_and_cable():
     ("requested", "expected"), [(None, 45), (50, 50), (75, 75), (75.123456789, 75.123456789)]
 )
 def test_usb_reference_report_matches_touchstone(requested, expected):
-    config = {"nets": ["USB_D+_PA12", "USB_D-_PA11"], "points": 33, "f_max_hz": 1e9}
+    board = load_board(DEMO)
+    usb_dp, usb_dm = find_usb_diff_pair(board)
+    config = {"nets": [usb_dp, usb_dm], "points": 33, "f_max_hz": 1e9}
     if requested is not None:
         config["ref"] = requested
-    result = run_study(load_board(DEMO), PowerIntent(), "netlist", config=config)
+    result = run_study(board, PowerIntent(), "netlist", config=config)
     assert result["reference_impedance_ohm"] == expected
     with zipfile.ZipFile(io.BytesIO(base64.b64decode(result["zip_base64"]))) as archive:
         for name in ("lane1/channel.s4p", "lane1/mixed.s4p"):
@@ -94,27 +99,28 @@ def test_series_resistance_parsing_and_missing_value_fallback():
     assert parse_series_resistance_ohm(mk("R19", ""), default_ohm=33.0) == (33.0, True)
     assert parse_series_resistance_ohm(mk("R19", ""), overrides={"R19": 15.0}) == (15.0, False)
 
-    # End-to-end: insert a blank-value series resistor R19 inline at the H5 endpoint of USB_D+_PA12
-    # (matching DAPLINK's USB_P -> R19 -> USB_P_INT topology) and verify channel + netlist succeed.
+    # End-to-end: insert a blank-value series resistor R19 inline at the far endpoint of the
+    # active USB D+ net and verify channel + netlist succeed.
     from eprjphys.core.ir import NetInfo, Pad, TraceSegment
 
     board = load_board(DEMO)
-    base_lane = build_lane(board, "USB_D+_PA12")
+    usb_dp, _ = find_usb_diff_pair(board)
+    base_lane = build_lane(board, usb_dp)
     end_pt = base_lane.route[-1]["point_mm"]
     end_layer = base_lane.route[-1]["layer"]
     end_ref = base_lane.route[-1]["refdes"]
-    series_net = "USB_D+_SERIES"
+    series_net = f"{usb_dp}_SERIES"
     far_pt = (end_pt[0] + 2.0, end_pt[1])
 
     new_pads = []
     for p in board.pads:
-        if p.net == "USB_D+_PA12" and p.refdes == end_ref:
+        if p.net == usb_dp and p.refdes == end_ref:
             new_pads.append(replace(p, net=series_net, x_mm=far_pt[0], y_mm=far_pt[1]))
         else:
             new_pads.append(p)
     new_pads.extend(
         [
-            Pad("R19", "1", "USB_D+_PA12", end_layer, end_pt[0], end_pt[1], 0.6, 0.6),
+            Pad("R19", "1", usb_dp, end_layer, end_pt[0], end_pt[1], 0.6, 0.6),
             Pad("R19", "2", series_net, end_layer, end_pt[0], end_pt[1], 0.6, 0.6),
         ]
     )
@@ -139,11 +145,11 @@ def test_series_resistance_parsing_and_missing_value_fallback():
         nets=new_nets,
     )
 
-    lane = build_lane(board_missing_r, "USB_D+_PA12")
+    lane = build_lane(board_missing_r, usb_dp)
     assert "assumed_series_resistance:R19=22ohm" in lane.warnings
 
     intent = draft_power_intent_from_board(board_missing_r)
-    ch = run_study(board_missing_r, intent, "channel", {"nets": ["USB_D+_PA12"]})
+    ch = run_study(board_missing_r, intent, "channel", {"nets": [usb_dp]})
     assert len(ch["lanes"]) == 1
     assert "assumed_series_resistance:R19=22ohm" in ch["lanes"][0]["warnings"]
 
@@ -151,7 +157,7 @@ def test_series_resistance_parsing_and_missing_value_fallback():
         board_missing_r,
         intent,
         "netlist",
-        {"nets": ["USB_D+_PA12"], "default_series_resistance_ohm": 33.0},
+        {"nets": [usb_dp], "default_series_resistance_ohm": 33.0},
     )
     assert nl["zip_base64"]
     assert "assumed_series_resistance:R19=33ohm" in nl["warnings"]

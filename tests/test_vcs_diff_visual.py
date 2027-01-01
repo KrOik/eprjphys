@@ -7,6 +7,7 @@ import csv
 import io
 import json
 import re
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
@@ -1662,6 +1663,633 @@ def test_semantic_diff_pour_keepout_spatial_equivalence_and_raw_normalization(
         f"Non-linear matching work: 500 cutouts={calls500} IoU calls, "
         f"2500 cutouts={calls2500} IoU calls"
     )
+
+
+def test_visual_diff_blink_rate_cap_reduced_motion_and_manual_step() -> None:
+    """Standalone HTML diff report caps blink at 2.0 Hz, honors reduced motion, and offers manual A/B flip."""
+    base_snap = _make_base_snapshot()
+    head_snap = copy.deepcopy(base_snap)
+    head_snap["geometry"]["traces"][0]["width_mm"] = 0.35
+    diff = compute_semantic_diff(base_snap, head_snap)
+
+    html_doc = render_visual_diff_html(
+        diff,
+        title="Blink Safety Check",
+        base_label="v1.0",
+        head_label="v1.1",
+    )
+
+    # Offline zero-URL guardrail remains intact
+    assert "http://" not in html_doc.lower()
+    assert "https://" not in html_doc.lower()
+
+    # Slider attributes: 0.5-2.0 Hz range, 0.25 step, 1.0 default, Hz readout
+    assert 'id="blink-speed" type="range" min="0.5" max="2.0" step="0.25" value="1.0"' in html_doc
+    assert '<span id="blink-hz-val">1.0 Hz</span>' in html_doc
+    assert 'max="4.0"' not in html_doc
+
+    # Toggle aria-pressed and manual A/B flip button beside #blink-toggle
+    assert 'id="blink-toggle" class="btn" aria-pressed="true"' in html_doc
+    assert 'id="blink-step" class="btn"' in html_doc
+
+    # Shared safety constants, clamping, reduced-motion, and visibilitychange hooks in embedded JS
+    for token in (
+        "const BLINK_MIN_HZ = 0.5;",
+        "const BLINK_DEFAULT_HZ = 1.0;",
+        "const BLINK_MAX_HZ = 2.0;",
+        "const BLINK_STEP_HZ = 0.25;",
+        "const BLINK_MIN_HALF_CYCLE_MS = 250;",
+        "(prefers-reduced-motion: reduce)",
+        "blinkHalfCycleMs(state.blinkHz)",
+        'addEventListener("visibilitychange"',
+    ):
+        assert token in html_doc
+
+
+@pytest.mark.node
+def test_visual_diff_blink_runtime_cap_and_reduced_motion_in_node() -> None:
+    """Execute embedded standalone viewer JS in Node to verify 2 Hz cap, reduced-motion pause, and A/B step."""
+    import os
+    import shutil
+    import subprocess
+
+    from eprjphys.vcs.visual_diff_assets import _WORKBENCH_JS
+
+    node = shutil.which("node")
+    if not node:
+        return
+
+    base = _make_base_snapshot()
+    head = copy.deepcopy(base)
+    head["geometry"]["traces"][0]["width_mm"] = 0.35
+    diff = compute_semantic_diff(base, head)
+    html_doc = render_visual_diff_html(diff, base_label="v1", head_label="v2")
+    viewer_payload = _extract_embedded_viewer_data(html_doc)
+
+    harness = r"""
+const vm = require("vm");
+const workbenchJs = process.env.WORKBENCH_JS;
+const payload = JSON.parse(process.env.VIEWER_PAYLOAD);
+
+function runScenario(initialReducedMotion) {
+  let nowMs = 1000;
+  let reducedMotion = initialReducedMotion;
+  const mqlListeners = new Set();
+  const docListeners = new Map();
+  const intervals = [];
+  const attrs = new Map();
+
+  const fakeCtx = {
+    save() {}, restore() {}, setLineDash() {}, beginPath() {}, closePath() {},
+    moveTo() {}, lineTo() {}, stroke() {}, fill() {}, fillRect() {}, strokeRect() {},
+    arc() {}, fillText() {}, rect() {}, clip() {}, setTransform() {},
+  };
+  function makeEl(id) {
+    const elAttrs = {};
+    attrs.set(id, elAttrs);
+    const listeners = new Map();
+    return {
+      id,
+      value: "",
+      className: "",
+      textContent: id === "eprjphys-diff-data" ? JSON.stringify(payload) : "",
+      innerHTML: "", style: {}, dataset: {}, width: 800, height: 600,
+      classList: { toggle() {}, add() {}, remove() {} },
+      setAttribute(k, v) { elAttrs[k] = String(v); },
+      getAttribute(k) { return elAttrs[k]; },
+      appendChild() {}, removeChild() {}, click() {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+      getContext: () => fakeCtx,
+      querySelector: () => makeEl(""),
+      querySelectorAll: () => [],
+      addEventListener(ev, fn) {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      _emit(ev, payloadEv) {
+        for (const fn of (listeners.get(ev) || [])) fn(payloadEv || { currentTarget: this, target: this });
+      },
+    };
+  }
+  const els = new Map();
+  const modeBtns = ["overlay", "swipe", "blink", "side-by-side"].map((m) => {
+    const b = makeEl("mode-" + m);
+    b.dataset.mode = m;
+    return b;
+  });
+  const doc = {
+    hidden: false,
+    documentElement: { dataset: { theme: "light" } },
+    body: makeEl("body"),
+    getElementById(id) {
+      if (!els.has(id)) els.set(id, makeEl(id));
+      return els.get(id);
+    },
+    createElement: (tag) => makeEl(tag),
+    createDocumentFragment: () => makeEl("frag"),
+    querySelectorAll: (sel) => (sel === ".mode-btn" ? modeBtns : []),
+    addEventListener(ev, fn) {
+      if (!docListeners.has(ev)) docListeners.set(ev, []);
+      docListeners.get(ev).push(fn);
+    },
+  };
+  const sandbox = {
+    document: doc,
+    window: {
+      devicePixelRatio: 1,
+      addEventListener() {},
+      matchMedia() {
+        return {
+          get matches() { return reducedMotion; },
+          addEventListener(ev, fn) { if (ev === "change") mqlListeners.add(fn); },
+          removeEventListener(ev, fn) { if (ev === "change") mqlListeners.delete(fn); },
+        };
+      },
+    },
+    getComputedStyle: () => ({ getPropertyValue: () => "" }),
+    requestAnimationFrame: () => 1,
+    setInterval: (fn) => { intervals.push(fn); return intervals.length; },
+    setTimeout: (fn) => { fn(); return 1; },
+    performance: { now: () => nowMs },
+    Math, Number, Object, Array, Set, Map, JSON, String, Boolean, isFinite, parseFloat,
+  };
+
+  vm.runInNewContext(workbenchJs, sandbox);
+  const toggleBtn = doc.getElementById("blink-toggle");
+  const stepBtn = doc.getElementById("blink-step");
+  const speedEl = doc.getElementById("blink-speed");
+  const hzValEl = doc.getElementById("blink-hz-val");
+  const sideEl = doc.getElementById("blink-side");
+  const blinkModeBtn = modeBtns[2];
+  const tickBlink = () => { for (const fn of intervals) fn(); };
+
+  return {
+    doc, toggleBtn, stepBtn, speedEl, hzValEl, sideEl, blinkModeBtn, tickBlink,
+    advance(ms) { nowMs += ms; tickBlink(); },
+    setReducedMotion(next) {
+      reducedMotion = Boolean(next);
+      mqlListeners.forEach((fn) => fn({ matches: reducedMotion }));
+    },
+    setHidden(next) {
+      doc.hidden = Boolean(next);
+      for (const fn of (docListeners.get("visibilitychange") || [])) fn({});
+    },
+  };
+}
+
+// 1. Reduced-motion load starts paused, manual A/B flip toggles while paused
+const rm = runScenario(true);
+rm.blinkModeBtn._emit("click");
+if (rm.toggleBtn.textContent !== "播放" || rm.toggleBtn.getAttribute("aria-pressed") !== "false") {
+  throw new Error("Expected paused Play button under reduced motion");
+}
+if (rm.sideEl.textContent !== "B") throw new Error("Expected initial side B");
+rm.advance(2000);
+if (rm.sideEl.textContent !== "B") throw new Error("Paused viewer must not auto-flip");
+rm.stepBtn._emit("click");
+if (rm.sideEl.textContent !== "A" || rm.toggleBtn.getAttribute("aria-pressed") !== "false") {
+  throw new Error("Manual A/B step failed to flip to A while paused");
+}
+rm.stepBtn._emit("click");
+if (rm.sideEl.textContent !== "B" || rm.toggleBtn.getAttribute("aria-pressed") !== "false") {
+  throw new Error("Manual A/B step failed to flip back to B while paused");
+}
+
+// 2. Standard mode clamps > 2.0 Hz input to 2.0 Hz (>= 250ms half-cycle) and pauses on hidden / reduced-motion
+const std = runScenario(false);
+std.blinkModeBtn._emit("click");
+if (std.toggleBtn.textContent !== "暂停" || std.toggleBtn.getAttribute("aria-pressed") !== "true") {
+  throw new Error("Expected active Pause button under standard motion");
+}
+std.speedEl.value = "10.0";
+std.speedEl._emit("input", { target: std.speedEl });
+if (std.speedEl.value !== "2.0" || std.hzValEl.textContent !== "2.0 Hz") {
+  throw new Error("Expected speed slider clamped to 2.0 Hz, got " + std.hzValEl.textContent);
+}
+std.advance(240);
+if (std.sideEl.textContent !== "B") throw new Error("Flipped before 250ms minimum half-cycle");
+std.advance(20);
+if (std.sideEl.textContent !== "A") throw new Error("Did not flip after 260ms >= 250ms");
+
+std.setHidden(true);
+if (std.toggleBtn.textContent !== "播放" || std.toggleBtn.getAttribute("aria-pressed") !== "false") {
+  throw new Error("visibilitychange hidden=true did not pause playback");
+}
+std.setHidden(false);
+std.toggleBtn._emit("click");
+if (std.toggleBtn.getAttribute("aria-pressed") !== "true") throw new Error("Failed to resume playback");
+std.setReducedMotion(true);
+if (std.toggleBtn.textContent !== "播放" || std.toggleBtn.getAttribute("aria-pressed") !== "false") {
+  throw new Error("Runtime prefers-reduced-motion change did not pause playback");
+}
+console.log("BLINK_RUNTIME_OK");
+"""
+    proc = subprocess.run(
+        [node, "-e", harness],
+        env={
+            **os.environ,
+            "WORKBENCH_JS": _WORKBENCH_JS,
+            "VIEWER_PAYLOAD": json.dumps(viewer_payload),
+        },
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Blink runtime harness failed: {proc.stderr}\n{proc.stdout}"
+    assert "BLINK_RUNTIME_OK" in proc.stdout
+
+
+class _VisualDiffA11yParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.h1_count = 0
+        self.h2_count = 0
+        self.h3_count = 0
+        self.elements_by_id: dict[str, tuple[str, dict[str, str | None]]] = {}
+        self.tablists: list[dict[str, str | None]] = []
+        self.tabs: list[dict[str, str | None]] = []
+        self.tabpanels: dict[str, dict[str, str | None]] = {}
+        self.ecn_chips: list[dict[str, str | None]] = []
+        self.bom_chips: list[dict[str, str | None]] = []
+        self._in_ecn_chips = False
+        self._in_bom_chips = False
+        self._chip_div_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = dict(attrs)
+        elem_id = attr_map.get("id")
+        if elem_id:
+            self.elements_by_id[elem_id] = (tag, attr_map)
+        if tag == "h1":
+            self.h1_count += 1
+        elif tag == "h2":
+            self.h2_count += 1
+        elif tag == "h3":
+            self.h3_count += 1
+
+        role = attr_map.get("role")
+        if role == "tablist":
+            self.tablists.append(attr_map)
+        elif role == "tab":
+            self.tabs.append(attr_map)
+        elif role == "tabpanel" and elem_id:
+            self.tabpanels[elem_id] = attr_map
+
+        if tag == "div" and elem_id == "ecn-chips":
+            self._in_ecn_chips = True
+            self._chip_div_depth = 1
+        elif tag == "div" and elem_id == "bom-chips":
+            self._in_bom_chips = True
+            self._chip_div_depth = 1
+        elif tag == "div" and (self._in_ecn_chips or self._in_bom_chips):
+            self._chip_div_depth += 1
+        elif tag == "button" and "chip" in (attr_map.get("class") or "").split():
+            if self._in_ecn_chips:
+                self.ecn_chips.append(attr_map)
+            elif self._in_bom_chips:
+                self.bom_chips.append(attr_map)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "div" and (self._in_ecn_chips or self._in_bom_chips):
+            self._chip_div_depth -= 1
+            if self._chip_div_depth <= 0:
+                self._in_ecn_chips = False
+                self._in_bom_chips = False
+
+
+def _make_sample_visual_diff_for_a11y() -> dict[str, Any]:
+    base = _make_base_snapshot()
+    head = copy.deepcopy(base)
+    head["canonical_sha256"] = "cafebabe" * 8
+    for comp in head["bom"]:
+        if comp["refdes"] == "C12":
+            comp["value"] = "10nF"
+            comp["x_mm"] = 24.4
+        elif comp["refdes"] == "R1":
+            comp["layer"] = "BottomLayer"
+    head["netlist"]["VDD_3V3"].remove("U1.1")
+    head["netlist"]["GND"].append("U1.1")
+    return compute_semantic_diff(base, head)
+
+
+def test_visual_diff_html_wcag22_aria_semantics_and_offline_contract() -> None:
+    from eprjphys.vcs.visual_diff_assets import _WORKBENCH_CSS
+
+    diff = _make_sample_visual_diff_for_a11y()
+    doc = render_visual_diff_html(diff, title="A11y Visual Diff", base_label="rev1", head_label="rev2")
+
+    parser = _VisualDiffA11yParser()
+    parser.feed(doc)
+
+    # Requirement 4: Single <h1>, semantic <h2>/<h3> panel headers, full :focus-visible rules
+    assert parser.h1_count == 1
+    assert parser.h2_count >= 3
+    assert parser.h3_count >= 5
+    for selector in (
+        "button:focus-visible",
+        "input:focus-visible",
+        "textarea:focus-visible",
+        "select:focus-visible",
+        "summary:focus-visible",
+        "[tabindex]:focus-visible",
+        "canvas:focus-visible",
+    ):
+        assert selector in _WORKBENCH_CSS
+    assert ".search-box:focus { border-color: var(--int-focus); outline: none; }" not in _WORKBENCH_CSS
+
+    # Requirement 1: WAI-ARIA tablists, tabs (roving tabindex + aria-selected + aria-controls), and tabpanels
+    assert len(parser.tablists) == 2
+    mode_tab_ids = ["mode-tab-overlay", "mode-tab-swipe", "mode-tab-blink", "mode-tab-side-by-side"]
+    for idx, tab_id in enumerate(mode_tab_ids):
+        tag, attrs = parser.elements_by_id[tab_id]
+        assert tag == "button"
+        assert attrs.get("role") == "tab"
+        assert attrs.get("aria-controls") == "canvas-stage"
+        assert attrs.get("aria-selected") == ("true" if idx == 0 else "false")
+        assert attrs.get("tabindex") == ("0" if idx == 0 else "-1")
+    assert parser.tabpanels["canvas-stage"].get("aria-labelledby") == "mode-tab-overlay"
+
+    drawer_pairs = [
+        ("tab-btn-ecn", "tab-ecn"),
+        ("tab-btn-bom", "tab-bom"),
+        ("tab-btn-netlist", "tab-netlist"),
+        ("tab-btn-physics", "tab-physics"),
+        ("tab-btn-review", "tab-review"),
+    ]
+    for idx, (tab_id, panel_id) in enumerate(drawer_pairs):
+        tag, attrs = parser.elements_by_id[tab_id]
+        assert tag == "button"
+        assert attrs.get("role") == "tab"
+        assert attrs.get("aria-controls") == panel_id
+        assert attrs.get("aria-selected") == ("true" if idx == 0 else "false")
+        assert attrs.get("tabindex") == ("0" if idx == 0 else "-1")
+        assert parser.tabpanels[panel_id].get("role") == "tabpanel"
+        assert parser.tabpanels[panel_id].get("aria-labelledby") == tab_id
+
+    # Requirement 2: aria-pressed / aria-expanded on all 10 toggle control groups
+    expected_pressed = {
+        "btn-theme": "false",
+        "blink-toggle": "true",
+        "btn-grid": "true",
+        "btn-diff-only": "false",
+        "btn-labels": "true",
+        "btn-pin-mode": "false",
+    }
+    for btn_id, expected_val in expected_pressed.items():
+        assert parser.elements_by_id[btn_id][1].get("aria-pressed") == expected_val
+    assert len(parser.ecn_chips) == 5
+    assert [c.get("aria-pressed") for c in parser.ecn_chips] == ["true", "false", "false", "false", "false"]
+    assert len(parser.bom_chips) == 5
+    assert [c.get("aria-pressed") for c in parser.bom_chips] == ["true", "false", "false", "false", "false"]
+    ins_attrs = parser.elements_by_id["btn-toggle-inspector"][1]
+    assert ins_attrs.get("aria-expanded") == "true"
+    assert ins_attrs.get("aria-controls") == "inspector-panel"
+    drw_attrs = parser.elements_by_id["btn-toggle-drawer"][1]
+    assert drw_attrs.get("aria-expanded") == "true"
+    assert drw_attrs.get("aria-controls") == "drawer-body"
+
+    # Requirement 3: Programmatic accessible labels on all 5 form inputs
+    for input_id in ("tree-search", "blink-speed", "pin-composer-input", "ecn-search", "bom-search"):
+        _, attrs = parser.elements_by_id[input_id]
+        assert (attrs.get("aria-label") or "").strip() != ""
+
+    # Requirement 5: Swipe handle slider semantics + single-pointer non-dragging controls
+    _, swipe_attrs = parser.elements_by_id["swipe-handle"]
+    assert swipe_attrs.get("role") == "slider"
+    assert swipe_attrs.get("tabindex") == "0"
+    assert (swipe_attrs.get("aria-label") or "").strip() != ""
+    assert swipe_attrs.get("aria-valuemin") == "3"
+    assert swipe_attrs.get("aria-valuemax") == "97"
+    assert swipe_attrs.get("aria-valuenow") == "50"
+    assert "50%" in (swipe_attrs.get("aria-valuetext") or "")
+    for ctrl_id in ("swipe-left", "swipe-right", "swipe-center", "btn-zoom-out", "btn-zoom-in"):
+        _, ctrl_attrs = parser.elements_by_id[ctrl_id]
+        assert (ctrl_attrs.get("aria-label") or "").strip() != ""
+
+    # Requirement 6: Focusable canvases with role="img" and aria-label
+    for cv_id in ("cv-main", "cv-base", "cv-head"):
+        tag, cv_attrs = parser.elements_by_id[cv_id]
+        assert tag == "canvas"
+        assert cv_attrs.get("role") == "img"
+        assert cv_attrs.get("tabindex") == "0"
+        assert (cv_attrs.get("aria-label") or "").strip() != ""
+
+    # Requirement 7: Polite live status regions on sel/mode/zoom, non-live on coord
+    for status_id in ("status-sel", "status-mode", "status-zoom"):
+        _, st_attrs = parser.elements_by_id[status_id]
+        assert st_attrs.get("role") == "status"
+        assert st_attrs.get("aria-live") == "polite"
+    _, coord_attrs = parser.elements_by_id["status-coord"]
+    assert coord_attrs.get("role") is None
+    assert coord_attrs.get("aria-live") is None
+
+    # Guardrail: 100% offline zero-external-URL contract preserved
+    assert "http://" not in doc.lower()
+    assert "https://" not in doc.lower()
+
+
+@pytest.mark.browser
+def test_visual_diff_keyboard_and_aria_interactions_in_chromium(tmp_path: Path) -> None:
+    chrome = Path("/usr/bin/google-chrome")
+    if not chrome.exists():
+        pytest.skip("google-chrome not installed")
+    playwright = pytest.importorskip("playwright.sync_api")
+
+    diff = _make_sample_visual_diff_for_a11y()
+    html_text = render_visual_diff_html(diff, title="A11y Browser Diff", base_label="rev1", head_label="rev2")
+    out_path = tmp_path / "visual_diff_a11y.html"
+    out_path.write_text(html_text, encoding="utf-8")
+
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch(
+            executable_path=str(chrome),
+            headless=True,
+            args=["--no-sandbox"],
+        )
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        page.goto(out_path.as_uri(), wait_until="load")
+
+        # 1. Mode tablist keyboard navigation (ArrowRight, End, Home, ArrowLeft)
+        overlay_tab = page.locator("#mode-tab-overlay")
+        overlay_tab.focus()
+        page.keyboard.press("ArrowRight")
+        assert page.locator("#mode-tab-swipe").get_attribute("aria-selected") == "true"
+        assert page.locator("#mode-tab-swipe").get_attribute("tabindex") == "0"
+        assert overlay_tab.get_attribute("aria-selected") == "false"
+        assert overlay_tab.get_attribute("tabindex") == "-1"
+        assert page.locator("#canvas-stage").get_attribute("aria-labelledby") == "mode-tab-swipe"
+        assert "SWIPE" in page.locator("#status-mode").inner_text()
+
+        # 2. Swipe slider keyboard controls + single-pointer non-dragging controls
+        swipe_handle = page.locator("#swipe-handle")
+        swipe_handle.focus()
+        page.keyboard.press("ArrowRight")
+        assert swipe_handle.get_attribute("aria-valuenow") == "52"
+        page.keyboard.press("PageUp")
+        assert swipe_handle.get_attribute("aria-valuenow") == "62"
+        page.keyboard.press("PageDown")
+        assert swipe_handle.get_attribute("aria-valuenow") == "52"
+        page.keyboard.press("Home")
+        assert swipe_handle.get_attribute("aria-valuenow") == "3"
+        page.keyboard.press("End")
+        assert swipe_handle.get_attribute("aria-valuenow") == "97"
+        page.locator("#swipe-center").click()
+        assert swipe_handle.get_attribute("aria-valuenow") == "50"
+        page.locator("#swipe-left").click()
+        assert swipe_handle.get_attribute("aria-valuenow") == "45"
+        page.locator("#swipe-right").click()
+        assert swipe_handle.get_attribute("aria-valuenow") == "50"
+
+        # Navigate mode tablist to Blink and toggle blink playback aria-pressed
+        page.locator("#mode-tab-swipe").focus()
+        page.keyboard.press("ArrowRight")
+        assert page.locator("#mode-tab-blink").get_attribute("aria-selected") == "true"
+        blink_btn = page.locator("#blink-toggle")
+        assert blink_btn.get_attribute("aria-pressed") == "true"
+        blink_btn.click()
+        assert blink_btn.get_attribute("aria-pressed") == "false"
+
+        # End -> Side-by-Side, Home -> Overlay
+        page.locator("#mode-tab-blink").focus()
+        page.keyboard.press("End")
+        assert page.locator("#mode-tab-side-by-side").get_attribute("aria-selected") == "true"
+        page.keyboard.press("Home")
+        assert overlay_tab.get_attribute("aria-selected") == "true"
+
+        # 3. Drawer tablist keyboard navigation
+        ecn_tab = page.locator("#tab-btn-ecn")
+        ecn_tab.focus()
+        page.keyboard.press("ArrowRight")
+        assert page.locator("#tab-btn-bom").get_attribute("aria-selected") == "true"
+        assert "active" in (page.locator("#tab-bom").get_attribute("class") or "")
+        page.keyboard.press("End")
+        assert page.locator("#tab-btn-review").get_attribute("aria-selected") == "true"
+        page.keyboard.press("Home")
+        assert ecn_tab.get_attribute("aria-selected") == "true"
+
+        # 4. Toggle buttons aria-pressed / aria-expanded synchronization
+        for btn_id in ("btn-grid", "btn-diff-only", "btn-labels", "btn-theme"):
+            btn = page.locator(f"#{btn_id}")
+            before = btn.get_attribute("aria-pressed")
+            btn.click()
+            assert btn.get_attribute("aria-pressed") == ("false" if before == "true" else "true")
+            btn.click()
+            assert btn.get_attribute("aria-pressed") == before
+
+        ins_btn = page.locator("#btn-toggle-inspector")
+        assert ins_btn.get_attribute("aria-expanded") == "true"
+        ins_btn.click()
+        assert ins_btn.get_attribute("aria-expanded") == "false"
+        ins_btn.click()
+        assert ins_btn.get_attribute("aria-expanded") == "true"
+
+        drw_btn = page.locator("#btn-toggle-drawer")
+        assert drw_btn.get_attribute("aria-expanded") == "true"
+        drw_btn.click()
+        assert drw_btn.get_attribute("aria-expanded") == "false"
+        drw_btn.click()
+        assert drw_btn.get_attribute("aria-expanded") == "true"
+
+        ecn_high = page.locator("#ecn-chips .chip[data-sev='high']")
+        ecn_high.click()
+        assert ecn_high.get_attribute("aria-pressed") == "true"
+        assert page.locator("#ecn-chips .chip[data-sev='all']").get_attribute("aria-pressed") == "false"
+        page.locator("#ecn-chips .chip[data-sev='all']").click()
+
+        # 5. Canvas keyboard pan, zoom, reset + single-pointer zoom buttons
+        cv_main = page.locator("#cv-main")
+        cv_main.focus()
+        zoom_before = page.locator("#status-zoom").inner_text()
+        page.keyboard.press("+")
+        zoom_after_plus = page.locator("#status-zoom").inner_text()
+        assert zoom_after_plus != zoom_before
+        assert zoom_after_plus.replace("缩放 ", "") in (cv_main.get_attribute("aria-label") or "")
+        page.keyboard.press("-")
+        assert page.locator("#status-zoom").inner_text() != zoom_after_plus
+        page.keyboard.press("ArrowRight")
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("0")
+        assert page.locator("#status-zoom").inner_text() == zoom_before
+
+        page.locator("#btn-zoom-in").click()
+        assert page.locator("#status-zoom").inner_text() != zoom_before
+        page.locator("#btn-zoom-out").click()
+
+        # 6. Pin mode via keyboard + Escape to close pin composer
+        pin_btn = page.locator("#btn-pin-mode")
+        pin_btn.click()
+        assert pin_btn.get_attribute("aria-pressed") == "true"
+        cv_main.focus()
+        page.keyboard.press("Enter")
+        assert "visible" in (page.locator("#pin-composer").get_attribute("class") or "")
+        page.keyboard.press("Escape")
+        assert "visible" not in (page.locator("#pin-composer").get_attribute("class") or "")
+        pin_btn.click()
+        assert pin_btn.get_attribute("aria-pressed") == "false"
+
+        # 7. ECN and BOM table rows keyboard activation
+        ecn_rows = page.locator("#ecn-tbody tr.clickable")
+        assert ecn_rows.count() > 0
+        target_row = ecn_rows.last
+        assert target_row.get_attribute("tabindex") == "0"
+        target_row.focus()
+        page.keyboard.press("Enter")
+        assert "已选" in page.locator("#status-sel").inner_text()
+
+        page.locator("#tab-btn-bom").click()
+        bom_rows = page.locator("#bom-tbody tr.clickable")
+        assert bom_rows.count() > 0
+        assert bom_rows.first.get_attribute("tabindex") == "0"
+        bom_rows.first.focus()
+        page.keyboard.press("Space")
+
+        # 8. Visible focus indicator in both light and dark themes (keyboard modality)
+        for theme in ("light", "dark"):
+            if theme == "dark":
+                page.locator("#btn-theme").focus()
+                page.keyboard.press("Enter")
+            for selector in ("#tree-search", "#cv-main", "#mode-tab-overlay"):
+                page.locator(selector).focus()
+                outline_style = page.evaluate("getComputedStyle(document.activeElement).outlineStyle")
+                outline_width = page.evaluate("getComputedStyle(document.activeElement).outlineWidth")
+                assert outline_style != "none", f"Missing focus outline on {selector} in {theme}"
+                assert outline_width != "0px", f"Zero focus outline width on {selector} in {theme}"
+
+        # 9. Automated WCAG 2.2 DOM audit (zero violations)
+        audit = page.evaluate(
+            """() => {
+              const violations = [];
+              if (document.querySelectorAll('h1').length !== 1) violations.push('h1-count');
+              document.querySelectorAll('input, textarea, select').forEach(el => {
+                const labelled = Boolean(
+                  (el.getAttribute('aria-label') || '').trim() ||
+                  (el.getAttribute('aria-labelledby') || '').trim() ||
+                  el.closest('label') ||
+                  (el.id && document.querySelector('label[for="' + el.id + '"]'))
+                );
+                if (!labelled) violations.push('unlabelled-input:' + (el.id || el.name || el.type));
+              });
+              document.querySelectorAll('canvas').forEach(cv => {
+                const okRole = cv.getAttribute('role') === 'img';
+                const okLabel = (cv.getAttribute('aria-label') || '').trim().length > 0;
+                if (!okRole || cv.tabIndex < 0 || !okLabel) {
+                  violations.push('canvas-a11y:' + cv.id);
+                }
+              });
+              document.querySelectorAll('[role="tablist"]').forEach(tl => {
+                const tabs = tl.querySelectorAll('[role="tab"]');
+                if (!tabs.length) violations.push('empty-tablist');
+                const selected = Array.from(tabs).filter(t => t.getAttribute('aria-selected') === 'true');
+                if (selected.length !== 1) violations.push('tablist-selected-count');
+              });
+              return violations;
+            }"""
+        )
+        assert audit == [], f"Accessibility audit violations: {audit}"
+
+        browser.close()
+
 
 
 
