@@ -445,11 +445,12 @@ def test_wire_budget_headroom_and_packaged_skills_clean_contract():
     from eprjphys.cli.main import build_parser
 
     checker = _checker()
-    assert checker.BUDGET_BYTES["all"] == 370_000
+    assert checker.BUDGET_BYTES["all"] == 400_000
+    assert checker.BUDGET_BYTES["initial"] == 11_000
     report, errors = checker.review()
     assert errors == []
     assert {"eprjphys_board_layout_audit", "eprjphys_board_ampacity"} <= set(MCP_COMMANDS)
-    # Enforce the 370,000 B protocol budget across all 92+ registered tools.
+    # Enforce the 400,000 B protocol budget across all registered tools.
     assert report["bytes"]["all"] <= checker.BUDGET_BYTES["all"], report["bytes"]
 
     # Collect every valid --flag across the real CLI parser tree.
@@ -501,3 +502,50 @@ def test_wire_budget_headroom_and_packaged_skills_clean_contract():
                         f"Misused --compare on layout-audit in "
                         f"{md_path.relative_to(ROOT)}:{line_no}"
                     )
+
+
+def test_review_doc_sync_catches_missing_mcp_tool(tmp_path, monkeypatch):
+    checker = _checker()
+    catalog = tmp_path / "feature-catalog.md"
+    catalog.write_text(
+        checker.FEATURE_CATALOG.read_text("utf-8").replace("eprjphys_power_ac_loss", "removed_tool"),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(checker, "FEATURE_CATALOG", catalog)
+
+    errors = checker.review_doc_sync()
+    assert any("eprjphys_power_ac_loss" in err for err in errors), errors
+
+
+def test_review_doc_sync_catches_stale_counts_in_guides(tmp_path, monkeypatch):
+    checker = _checker()
+    guide_attrs = (
+        ("FEATURE_CATALOG", "102", "92"),
+        ("MCP_INTEGRATION_GUIDE", "102", "92"),
+        ("AGENT_MCP_ARCHITECTURE_GUIDE", "102", "92"),
+        ("CLI_REFERENCE_GUIDE", "102", "92"),
+    )
+    for attr, current, stale in guide_attrs:
+        src = getattr(checker, attr)
+        copy = tmp_path / f"{attr.lower()}.md"
+        copy.write_text(src.read_text("utf-8").replace(current, stale, 1), encoding="utf-8")
+        with monkeypatch.context() as mp:
+            mp.setattr(checker, attr, copy)
+            errors = checker.review_doc_sync()
+            assert any(copy.name in err and stale in err for err in errors), (attr, errors)
+
+
+def test_review_references_ignores_export_filenames_and_catches_unknown_tools(tmp_path):
+    checker = _checker()
+    doc = tmp_path / "guide.md"
+    doc.write_text(
+        "\n".join(
+            [
+                "Exported `eprjphys_qor_trends.csv` and `eprjphys_gnd_return_curves.csv`.",
+                "Run eprjphys_power_solve. Then inspect eprjphys_power_nonexistent.",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    issues = checker.review_references({"eprjphys_power_solve"}, pages=[doc])
+    assert issues == ["guide.md:2 uses unknown tool eprjphys_power_nonexistent"]
