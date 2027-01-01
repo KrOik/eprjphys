@@ -207,10 +207,64 @@ def _validate_non_overlapping(conductors: Sequence[ConductorRect2D]) -> None:
                 )
 
 
+def _merge_intervals(
+    intervals: Sequence[tuple[float, float]],
+    tol: float = 1.0e-9,
+) -> list[tuple[float, float]]:
+    """Normalize and merge overlapping or touching 1D intervals."""
+    cleaned: list[tuple[float, float]] = []
+    for a, b in intervals:
+        lo, hi = (float(a), float(b)) if a <= b else (float(b), float(a))
+        if hi - lo > tol:
+            cleaned.append((lo, hi))
+    if not cleaned:
+        return []
+    cleaned.sort()
+    merged: list[tuple[float, float]] = [cleaned[0]]
+    for lo, hi in cleaned[1:]:
+        prev_lo, prev_hi = merged[-1]
+        if lo <= prev_hi + tol:
+            merged[-1] = (prev_lo, max(prev_hi, hi))
+        else:
+            merged.append((lo, hi))
+    return merged
+
+
+def _subtract_intervals(
+    base_intervals: Sequence[tuple[float, float]],
+    cutouts: Sequence[tuple[float, float]],
+    tol: float = 1.0e-9,
+) -> list[tuple[float, float]]:
+    """Subtract 1D cutout intervals from base intervals, returning disjoint positive segments."""
+    segments = _merge_intervals(base_intervals, tol=tol)
+    cuts = _merge_intervals(cutouts, tol=tol)
+    if not segments or not cuts:
+        return segments
+    out: list[tuple[float, float]] = []
+    for seg_lo, seg_hi in segments:
+        cur_lo = seg_lo
+        for cut_lo, cut_hi in cuts:
+            if cut_hi <= cur_lo + tol:
+                continue
+            if cut_lo >= seg_hi - tol:
+                break
+            if cut_lo > cur_lo + tol:
+                out.append((cur_lo, cut_lo))
+            cur_lo = max(cur_lo, cut_hi)
+            if cur_lo >= seg_hi - tol:
+                break
+        if seg_hi > cur_lo + tol:
+            out.append((cur_lo, seg_hi))
+    return out
+
+
 def stack_from_cross_section_2d(
     xs: CrossSection2D,
     *,
     currents_a: Sequence[complex] | None = None,
+    include_reference_planes: bool = True,
+    plane_thickness_mm: float | None = None,
+    plane_width_mm: float | None = None,
     temp_c: float = 25.0,
     roughness: str = "smooth",
     roughness_model: str = "huray",
@@ -221,35 +275,171 @@ def stack_from_cross_section_2d(
     element_order: Literal[1, 2] = 2,
     max_dofs: int = 60_000,
 ) -> CrossSectionACStack:
-    """Convert an electrostatic ``CrossSection2D`` into a ``CrossSectionACStack``."""
-    raw = xs.conductors()
-    n = len(raw)
-    if currents_a is None:
-        if n == 1:
-            exc: tuple[complex, ...] = (1.0 + 0.0j,)
-        elif n == 2:
-            exc = (1.0 + 0.0j, -1.0 + 0.0j)
-        else:
-            exc = tuple(1.0 + 0.0j for _ in range(n))
-    else:
-        if len(currents_a) != n:
-            raise ValueError(f"Expected {n} excitation currents, got {len(currents_a)}.")
-        exc = tuple(complex(v) for v in currents_a)
+    """Convert an electrostatic ``CrossSection2D`` into a ``CrossSectionACStack``.
 
-    conductors: list[ConductorRect2D] = []
+    When ``include_reference_planes`` is True (default), finite-thickness lower and
+    upper reference planes (segmented around ``slots_mm`` / ``upper_slots_mm``) and
+    coplanar ground pours (``coplanar_mm``) are emitted as return conductors with
+    balanced default return currents.
+    """
+    raw = xs.conductors()
+    n_sig = len(raw)
+
+    if plane_thickness_mm is not None and (
+        isinstance(plane_thickness_mm, bool)
+        or not math.isfinite(float(plane_thickness_mm))
+        or float(plane_thickness_mm) <= 0.0
+    ):
+        raise ValueError(
+            f"plane_thickness_mm must be finite and > 0, got {plane_thickness_mm!r}."
+        )
+    if plane_width_mm is not None and (
+        isinstance(plane_width_mm, bool)
+        or not math.isfinite(float(plane_width_mm))
+        or float(plane_width_mm) <= 0.0
+    ):
+        raise ValueError(f"plane_width_mm must be finite and > 0, got {plane_width_mm!r}.")
+
+    sig_specs: list[tuple[float, float, float, float, str, float]] = []
     for idx, (x_lo, x_hi, z_lo) in enumerate(raw):
         t_mm = float(xs.thickness(idx))
         if t_mm <= 0.0:
             raise ValueError(f"Conductor {idx} thickness must be > 0 mm for AC loss solve.")
+        sig_specs.append(
+            (
+                float(x_lo),
+                float(x_hi),
+                float(z_lo),
+                float(z_lo) + t_mm,
+                f"trace_{idx + 1}",
+                float(xs.undercut_mm),
+            )
+        )
+
+    ref_specs: list[tuple[float, float, float, float, str]] = []
+    if include_reference_planes:
+        t_plane = float(xs.t_mm) if plane_thickness_mm is None else float(plane_thickness_mm)
+        if t_plane <= 0.0:
+            raise ValueError("Reference plane thickness must be > 0 mm for AC loss solve.")
+
+        sig_x_min = min(s[0] for s in sig_specs)
+        sig_x_max = max(s[1] for s in sig_specs)
+        sig_center = 0.5 * (sig_x_min + sig_x_max)
+        sig_span = sig_x_max - sig_x_min
+        h_ref = max(float(xs.h_mm), float(xs.upper_h_mm or 0.0), 0.05)
+
+        if plane_width_mm is not None:
+            plane_x_lo = sig_center - 0.5 * float(plane_width_mm)
+            plane_x_hi = sig_center + 0.5 * float(plane_width_mm)
+        else:
+            margin = max(20.0 * h_ref, 6.0 * sig_span, 3.0)
+            plane_x_lo = sig_x_min - margin
+            plane_x_hi = sig_x_max + margin
+            for slot_list in (xs.slots_mm, xs.upper_slots_mm):
+                for a, b in slot_list:
+                    plane_x_lo = min(plane_x_lo, min(float(a), float(b)) - h_ref)
+                    plane_x_hi = max(plane_x_hi, max(float(a), float(b)) + h_ref)
+
+        def _overlapping_signal_x(z_lo_mm: float, z_hi_mm: float) -> list[tuple[float, float]]:
+            return [
+                (sx0, sx1)
+                for sx0, sx1, sz0, sz1, _, _ in sig_specs
+                if min(z_hi_mm, sz1) - max(z_lo_mm, sz0) > 1.0e-9
+            ]
+
+        # Lower reference plane: top surface at z = -xs.h_mm
+        if not xs.absent_lower_reference and float(xs.h_mm) > 0.0:
+            z_hi = -float(xs.h_mm)
+            z_lo = z_hi - t_plane
+            cutouts = list(xs.slots_mm) + _overlapping_signal_x(z_lo, z_hi)
+            segs = _subtract_intervals([(plane_x_lo, plane_x_hi)], cutouts)
+            for idx, (s_lo, s_hi) in enumerate(segs):
+                name = "gnd_lower" if len(segs) == 1 else f"gnd_lower_{idx + 1}"
+                ref_specs.append((s_lo, s_hi, z_lo, z_hi, name))
+
+        # Upper reference plane: bottom surface at z = xs.t_mm + xs.upper_h_mm
+        if (
+            xs.upper_h_mm is not None
+            and float(xs.upper_h_mm) > 0.0
+            and not xs.absent_upper_reference
+        ):
+            z_lo = float(xs.t_mm) + float(xs.upper_h_mm)
+            z_hi = z_lo + t_plane
+            cutouts = list(xs.upper_slots_mm) + _overlapping_signal_x(z_lo, z_hi)
+            segs = _subtract_intervals([(plane_x_lo, plane_x_hi)], cutouts)
+            for idx, (s_lo, s_hi) in enumerate(segs):
+                name = "gnd_upper" if len(segs) == 1 else f"gnd_upper_{idx + 1}"
+                ref_specs.append((s_lo, s_hi, z_lo, z_hi, name))
+
+        # Coplanar ground pours: z in [0.0, xs.t_mm]
+        if xs.coplanar_mm and float(xs.t_mm) > 0.0:
+            z_lo = 0.0
+            z_hi = float(xs.t_mm)
+            segs = _subtract_intervals(xs.coplanar_mm, _overlapping_signal_x(z_lo, z_hi))
+            for idx, (s_lo, s_hi) in enumerate(segs):
+                name = f"gnd_coplanar_{idx + 1}"
+                ref_specs.append((s_lo, s_hi, z_lo, z_hi, name))
+
+    n_ref = len(ref_specs)
+    n_total = n_sig + n_ref
+
+    def _balanced_ref_currents(sig_currents: Sequence[complex]) -> tuple[complex, ...]:
+        if n_ref == 0:
+            return ()
+        net_sig = sum(sig_currents, 0.0 + 0.0j)
+        if abs(net_sig) <= 1.0e-15:
+            return tuple(0.0 + 0.0j for _ in range(n_ref))
+        areas = [(x1 - x0) * (z1 - z0) for x0, x1, z0, z1, _ in ref_specs]
+        total_area = sum(areas)
+        if total_area <= 0.0:
+            return tuple(-net_sig / n_ref for _ in range(n_ref))
+        return tuple(-net_sig * (a / total_area) for a in areas)
+
+    if currents_a is None:
+        if n_sig == 1:
+            sig_exc: tuple[complex, ...] = (1.0 + 0.0j,)
+        elif n_sig == 2:
+            sig_exc = (1.0 + 0.0j, -1.0 + 0.0j)
+        else:
+            sig_exc = tuple(1.0 + 0.0j for _ in range(n_sig))
+        exc = sig_exc + _balanced_ref_currents(sig_exc)
+    else:
+        if len(currents_a) == n_total:
+            exc = tuple(complex(v) for v in currents_a)
+        elif len(currents_a) == n_sig and n_ref > 0:
+            sig_exc = tuple(complex(v) for v in currents_a)
+            exc = sig_exc + _balanced_ref_currents(sig_exc)
+        else:
+            expected_msg = (
+                f"{n_total} (or {n_sig} signal-only)" if n_ref > 0 else f"{n_sig}"
+            )
+            raise ValueError(
+                f"Expected {expected_msg} excitation currents, got {len(currents_a)}."
+            )
+
+    conductors: list[ConductorRect2D] = []
+    for idx, (x_lo, x_hi, z_lo, z_hi, name, undercut) in enumerate(sig_specs):
         conductors.append(
             ConductorRect2D(
-                x_min_mm=float(x_lo),
-                x_max_mm=float(x_hi),
-                z_min_mm=float(z_lo),
-                z_max_mm=float(z_lo) + t_mm,
-                name=f"trace_{idx + 1}",
-                undercut_mm=float(xs.undercut_mm),
+                x_min_mm=x_lo,
+                x_max_mm=x_hi,
+                z_min_mm=z_lo,
+                z_max_mm=z_hi,
+                name=name,
+                undercut_mm=undercut,
                 current_a=exc[idx],
+            )
+        )
+    for r_idx, (x_lo, x_hi, z_lo, z_hi, name) in enumerate(ref_specs):
+        conductors.append(
+            ConductorRect2D(
+                x_min_mm=x_lo,
+                x_max_mm=x_hi,
+                z_min_mm=z_lo,
+                z_max_mm=z_hi,
+                name=name,
+                undercut_mm=0.0,
+                current_a=exc[n_sig + r_idx],
             )
         )
     return CrossSectionACStack(
@@ -277,6 +467,8 @@ class ACLossConductorMetrics:
     l_eff_h_per_m: float
     f_r: float
     power_loss_w_per_m: float
+    roughness_k_r: float = 0.0
+    roughness_k_x: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -288,6 +480,8 @@ class ACLossConductorMetrics:
             "l_eff_h_per_m": float(self.l_eff_h_per_m),
             "f_r": float(self.f_r),
             "power_loss_w_per_m": float(self.power_loss_w_per_m),
+            "roughness_k_r": float(self.roughness_k_r),
+            "roughness_k_x": float(self.roughness_k_x),
         }
 
 
@@ -337,6 +531,9 @@ class ACLossFrequencyResult:
     roughness_k_r: float
     roughness_k_x: float
     field_jz: ACLossFieldMap | None = None
+    min_dx_over_delta: float = 0.0
+    skin_resolved: bool = True
+    mesh_clamped: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -359,6 +556,9 @@ class ACLossFrequencyResult:
             "mesh_triangles": int(self.mesh_triangles),
             "roughness_k_r": float(self.roughness_k_r),
             "roughness_k_x": float(self.roughness_k_x),
+            "min_dx_over_delta": float(self.min_dx_over_delta),
+            "skin_resolved": bool(self.skin_resolved),
+            "mesh_clamped": bool(self.mesh_clamped),
         }
         if self.field_jz is not None:
             payload["field_jz"] = self.field_jz.to_dict()
@@ -418,6 +618,39 @@ class ACLossResult:
 # ---------------------------------------------------------------------------
 
 
+def _adaptive_growth_factor(
+    h_start: float,
+    half_span: float,
+    max_half_steps: int,
+    base_growth: float,
+) -> float:
+    """Compute minimum geometric growth >= base_growth so max_half_steps cover half_span."""
+    g_min = max(float(base_growth), 1.01)
+    if max_half_steps <= 1 or h_start <= 0.0:
+        return g_min
+    ratio = half_span / h_start
+    if ratio <= max_half_steps:
+        return g_min
+
+    def _geom_sum(g: float) -> float:
+        return (g**max_half_steps - 1.0) / (g - 1.0)
+
+    if _geom_sum(g_min) >= ratio:
+        return g_min
+
+    g_lo = g_min
+    g_hi = max(2.5, g_min * 1.5)
+    while g_hi < 10.0 and _geom_sum(g_hi) < ratio:
+        g_hi = min(g_hi * 1.5, 10.0)
+    for _ in range(24):
+        g_mid = 0.5 * (g_lo + g_hi)
+        if _geom_sum(g_mid) >= ratio:
+            g_hi = g_mid
+        else:
+            g_lo = g_mid
+    return g_hi
+
+
 def _graded_interval(
     lo: float,
     hi: float,
@@ -428,13 +661,22 @@ def _graded_interval(
     min_cells: int = 1,
     max_cells: int = 64,
 ) -> np.ndarray:
-    """Generate deterministic 1D nodes on ``[lo, hi]`` with endpoint step targets."""
+    """Generate deterministic 1D nodes on ``[lo, hi]`` with endpoint step targets.
+
+    Prioritizes boundary cells at or below ``h_lo`` / ``h_hi`` using adaptive
+    geometric growth in the interior rather than clamping endpoints to
+    ``span / max_cells``.
+    """
     span = hi - lo
     if span <= 1.0e-12:
         return np.array([lo, hi], dtype=float)
 
-    h_lo = min(max(h_lo, span / max_cells), span / max(min_cells, 1))
-    h_hi = min(max(h_hi, span / max_cells), span / max(min_cells, 1))
+    max_cells = max(int(max_cells), 2)
+    h_lo = min(max(float(h_lo), 1.0e-12 * span), span / max(min_cells, 1))
+    h_hi = min(max(float(h_hi), 1.0e-12 * span), span / max(min_cells, 1))
+
+    max_half_steps = max(1, (max_cells - 2) // 2)
+    g_eff = _adaptive_growth_factor(min(h_lo, h_hi), 0.5 * span, max_half_steps, growth)
 
     # Build inward from both ends until they meet near the middle.
     left_pts = [lo]
@@ -450,11 +692,11 @@ def _graded_interval(
         if sl <= sr:
             x_l = x_l + sl
             left_pts.append(x_l)
-            sl = min(sl * growth, rem * 0.5)
+            sl = min(sl * g_eff, rem * 0.5)
         else:
             x_r = x_r - sr
             right_pts.append(x_r)
-            sr = min(sr * growth, rem * 0.5)
+            sr = min(sr * g_eff, rem * 0.5)
 
     if x_r - x_l > 0.75 * max(sl, sr) and len(left_pts) + len(right_pts) < max_cells:
         left_pts.append(0.5 * (x_l + x_r))
@@ -548,6 +790,8 @@ def _build_axis_nodes(
         n_x = max(2, int(round(3 * refinement_scale)))
         return np.linspace(c_min, c_max, n_x + 1)
 
+    air_max_cells = max(4, int(round(18 * min(refinement_scale, 1.0))))
+
     # Left/bottom air region
     if boundary_mode == "dowell_1d" and axis == "z":
         # Zero-H symmetry plane directly below the lowest conductor with small buffer.
@@ -561,20 +805,31 @@ def _build_axis_nodes(
         pad = air_margin_factor * max(c_span, max(all_dims))
         first_span = knots[1] - knots[0] if len(knots) > 1 else c_span
         h_edge_lo = min(h_skin, first_span / max(min_skin_layers, 2))
-        pieces.append(_expand_outward(c_min, c_min - pad, h_edge_lo, growth=1.42, max_cells=18))
+        pieces.append(
+            _expand_outward(c_min, c_min - pad, h_edge_lo, growth=1.42, max_cells=air_max_cells)
+        )
 
     # Interior intervals between conductor edges
+    eff_skin_layers = max(1, int(round(min_skin_layers * min(refinement_scale, 1.0))))
+    metal_max_cells = max(12, int(round(96 * refinement_scale)))
+    gap_max_cells = max(6, int(round(28 * refinement_scale)))
     for a, b in zip(knots[:-1], knots[1:], strict=True):
         seg = b - a
         in_metal = _is_metal_interval(a, b)
         if in_metal:
-            h_target = min(h_skin, seg / max(min_skin_layers, 2))
-            min_cells = max(min_skin_layers, int(math.ceil(2 * refinement_scale)))
+            h_target = min(h_skin, seg / max(eff_skin_layers, 2))
+            min_cells = max(eff_skin_layers, int(math.ceil(2 * refinement_scale)))
             if math.isfinite(delta_mm) and seg > 2.0 * delta_mm:
-                # Ensure at least min_skin_layers within each boundary's skin depth
-                min_cells = max(min_cells, 2 * min_skin_layers)
+                # Ensure at least eff_skin_layers within each boundary's skin depth
+                min_cells = max(min_cells, 2 * eff_skin_layers)
             pts = _graded_interval(
-                a, b, h_target, h_target, growth=1.28, min_cells=min_cells, max_cells=48
+                a,
+                b,
+                h_target,
+                h_target,
+                growth=1.28,
+                min_cells=min_cells,
+                max_cells=metal_max_cells,
             )
         else:
             # Air/dielectric gap between conductors
@@ -586,7 +841,7 @@ def _build_axis_nodes(
                 h_gap,
                 growth=1.32,
                 min_cells=max(2, int(round(2 * refinement_scale))),
-                max_cells=28,
+                max_cells=gap_max_cells,
             )
         pieces.append(pts)
 
@@ -601,7 +856,9 @@ def _build_axis_nodes(
         pad = air_margin_factor * max(c_span, max(all_dims))
         last_span = knots[-1] - knots[-2] if len(knots) > 1 else c_span
         h_edge_hi = min(h_skin, last_span / max(min_skin_layers, 2))
-        pieces.append(_expand_outward(c_max, c_max + pad, h_edge_hi, growth=1.42, max_cells=18))
+        pieces.append(
+            _expand_outward(c_max, c_max + pad, h_edge_hi, growth=1.42, max_cells=air_max_cells)
+        )
 
     merged = np.concatenate([pieces[0], *[p[1:] for p in pieces[1:]]])
     return merged
@@ -683,18 +940,49 @@ def _warp_trapezoids_mm(
     return pts
 
 
+def _boundary_dx_over_delta(
+    x_mm: np.ndarray,
+    z_mm: np.ndarray,
+    conductors: Sequence[ConductorRect2D],
+    delta_per_cond_mm: Sequence[float],
+    boundary_mode: Literal["open", "dowell_1d"],
+) -> float:
+    """Compute worst-case conductor boundary cell size relative to local skin depth."""
+    worst_ratio = 0.0
+    for cond, delta_k in zip(conductors, delta_per_cond_mm, strict=True):
+        if not math.isfinite(delta_k) or delta_k <= 0.0:
+            continue
+        face_steps: list[float] = []
+        if boundary_mode != "dowell_1d":
+            ix_lo = int(np.argmin(np.abs(x_mm - cond.x_min_mm)))
+            ix_hi = int(np.argmin(np.abs(x_mm - cond.x_max_mm)))
+            if ix_hi > ix_lo:
+                face_steps.append(float(x_mm[ix_lo + 1] - x_mm[ix_lo]))
+                face_steps.append(float(x_mm[ix_hi] - x_mm[ix_hi - 1]))
+        iz_lo = int(np.argmin(np.abs(z_mm - cond.z_min_mm)))
+        iz_hi = int(np.argmin(np.abs(z_mm - cond.z_max_mm)))
+        if iz_hi > iz_lo:
+            face_steps.append(float(z_mm[iz_lo + 1] - z_mm[iz_lo]))
+            face_steps.append(float(z_mm[iz_hi] - z_mm[iz_hi - 1]))
+        for step in face_steps:
+            worst_ratio = max(worst_ratio, step / delta_k)
+    return float(worst_ratio)
+
+
 def _build_conforming_mesh(
     stack: CrossSectionACStack,
     delta_mm: float,
     *,
     refinement_scale: float = 1.0,
-) -> tuple[Any, np.ndarray]:
-    """Construct a conforming scikit-fem ``MeshTri`` (in metres) and per-triangle conductor IDs."""
+    delta_per_cond_mm: Sequence[float] | None = None,
+) -> tuple[Any, np.ndarray, float, bool, bool]:
+    """Construct a conforming scikit-fem ``MeshTri`` (in metres) and mesh diagnostics."""
     _, _, _, _, _, mesh_tri_cls, _, _ = _import_skfem()
 
     # Enforce bounded DOF guardrail by reducing refinement_scale if needed.
     scale = float(refinement_scale)
-    for _ in range(6):
+    mesh_clamped = False
+    for _ in range(10):
         x_mm = _build_axis_nodes(
             stack.conductors,
             "x",
@@ -715,9 +1003,27 @@ def _build_conforming_mesh(
         )
         n_v = x_mm.size * z_mm.size
         est_dofs = n_v if stack.element_order == 1 else (2 * x_mm.size - 1) * (2 * z_mm.size - 1)
-        if est_dofs <= stack.max_dofs or scale <= 0.4:
+        if est_dofs <= stack.max_dofs:
             break
-        scale *= math.sqrt(stack.max_dofs / est_dofs) * 0.92
+        mesh_clamped = True
+        if scale <= 0.05:
+            break
+        scale = max(0.05, scale * math.sqrt(stack.max_dofs / est_dofs) * 0.92)
+
+    deltas_k = (
+        tuple(float(d) for d in delta_per_cond_mm)
+        if delta_per_cond_mm is not None
+        else tuple(float(delta_mm) for _ in stack.conductors)
+    )
+    min_dx_over_delta = _boundary_dx_over_delta(
+        x_mm, z_mm, stack.conductors, deltas_k, stack.boundary_mode
+    )
+    if not math.isfinite(delta_mm) or delta_mm <= 0.0:
+        min_dx_over_delta = 0.0
+        skin_resolved = True
+    else:
+        target_ratio = 1.05 / float(stack.min_skin_layers)
+        skin_resolved = min_dx_over_delta <= target_ratio
 
     mesh_ref = mesh_tri_cls.init_tensor(x_mm, z_mm)
     # Classify triangles on the unwarped reference grid (exact because edges are knots).
@@ -731,7 +1037,7 @@ def _build_conforming_mesh(
 
     p_mm = _warp_trapezoids_mm(mesh_ref.p, stack.conductors)
     mesh_m = mesh_tri_cls(p_mm * _MM_TO_M, mesh_ref.t)
-    return mesh_m, tri_cond
+    return mesh_m, tri_cond, min_dx_over_delta, skin_resolved, mesh_clamped
 
 
 # ---------------------------------------------------------------------------
@@ -796,17 +1102,29 @@ def _solve_single_frequency(
 
     if freq_hz <= 0.0:
         delta_m = math.inf
+        delta_per_cond_mm = tuple(math.inf for _ in range(n_cond))
     else:
         # Use minimum resistivity (highest conductivity) for conservative skin depth.
         delta_m = math.sqrt(ref_rho / (math.pi * freq_hz * MU_0))
         if all(c.sigma_s_per_m is None for c in stack.conductors):
             delta_m = skin_depth_m(freq_hz, stack.temp_c)
+            delta_per_cond_mm = tuple(delta_m * 1.0e3 for _ in range(n_cond))
+        else:
+            delta_per_cond_mm = tuple(
+                math.sqrt(float(rhos[k]) / (math.pi * freq_hz * MU_0)) * 1.0e3
+                for k in range(n_cond)
+            )
 
     delta_mm = delta_m * 1.0e3 if math.isfinite(delta_m) else math.inf
     max_t_m = max(c.thickness_mm * _MM_TO_M for c in stack.conductors)
     is_dc_limit = (freq_hz <= 0.0) or (max_t_m / max(delta_m, 1.0e-18) < _DC_RATIO_THRESHOLD)
 
-    mesh, tri_cond = _build_conforming_mesh(stack, delta_mm, refinement_scale=refinement_scale)
+    mesh, tri_cond, min_dx_over_delta, skin_resolved, mesh_clamped = _build_conforming_mesh(
+        stack,
+        delta_mm,
+        refinement_scale=refinement_scale,
+        delta_per_cond_mm=delta_per_cond_mm,
+    )
     element = elem_p1() if stack.element_order == 1 else elem_p2()
     basis = basis_cls(mesh, element)
     n_dofs = int(basis.N)
@@ -901,18 +1219,55 @@ def _solve_single_frequency(
     else:
         poynting_residual = 0.0
 
-    # Optional surface roughness impedance scaling (causal, passive, reciprocal, zero at DC).
-    k_r, k_x = _roughness_excess_factors(
-        freq_hz, ref_rho, stack.roughness, stack.roughness_model, stack.rq_um
-    )
-    if k_r > 0.0 or k_x > 0.0:
-        r_mat = (1.0 + k_r) * r_smooth
-        l_mat = l_smooth + (k_x / omega) * r_smooth if omega > 0.0 else l_smooth
+    # Per-conductor surface roughness excess scaling (causal, passive, reciprocal, zero at DC).
+    # Applied only to the AC skin-effect excess R_excess = R_smooth - diag(R_dc) so low-frequency
+    # resistance and inductance converge smoothly to the exact DC limit.
+    k_r_vec = np.zeros(n_cond, dtype=float)
+    k_x_vec = np.zeros(n_cond, dtype=float)
+    for k in range(n_cond):
+        kr_k, kx_k = _roughness_excess_factors(
+            freq_hz, float(rhos[k]), stack.roughness, stack.roughness_model, stack.rq_um
+        )
+        k_r_vec[k] = kr_k
+        k_x_vec[k] = kx_k
+
+    r_excess_raw = r_smooth - np.diag(r_dc_vec)
+    r_excess_sym = 0.5 * (r_excess_raw + r_excess_raw.T)
+
+    if np.any(k_r_vec > 0.0) or np.any(k_x_vec > 0.0):
+        # Project any tiny negative numerical roundoff eigenvalues to 0 so congruence is strictly PSD.
+        eigvals, eigvecs = np.linalg.eigh(r_excess_sym)
+        r_excess_psd = (eigvecs * np.maximum(eigvals, 0.0)) @ eigvecs.T
+        r_excess_psd = 0.5 * (r_excess_psd + r_excess_psd.T)
+
+        d_r = np.sqrt(np.maximum(k_r_vec, 0.0))
+        d_x = np.sqrt(np.maximum(k_x_vec, 0.0))
+        delta_r = (d_r[:, None] * r_excess_psd) * d_r[None, :]
+        r_mat = r_smooth + delta_r
+        if omega > 0.0:
+            delta_l = ((d_x[:, None] * r_excess_psd) * d_x[None, :]) / omega
+            l_mat = l_smooth + delta_l
+        else:
+            l_mat = l_smooth
         z_mat = r_mat + 1.0j * omega * l_mat
     else:
         r_mat = r_smooth
         l_mat = l_smooth
         z_mat = z_smooth
+
+    # Scalar summary roughness factors (excess-power weighted average, fallback to mean).
+    i_sq = np.abs(currents) ** 2
+    if np.any(i_sq > 1.0e-30):
+        weights = np.maximum(np.diag(r_excess_sym), 0.0) * i_sq
+    else:
+        weights = np.maximum(np.diag(r_excess_sym), 0.0)
+    w_sum = float(np.sum(weights))
+    if w_sum > 1.0e-30:
+        k_r = float(np.dot(weights, k_r_vec) / w_sum)
+        k_x = float(np.dot(weights, k_x_vec) / w_sum)
+    else:
+        k_r = float(np.mean(k_r_vec))
+        k_x = float(np.mean(k_x_vec))
 
     e_z = z_mat @ currents
 
@@ -960,6 +1315,8 @@ def _solve_single_frequency(
                 l_eff_h_per_m=float(l_eff_k),
                 f_r=float(f_r_k),
                 power_loss_w_per_m=float(p_k),
+                roughness_k_r=float(k_r_vec[k]),
+                roughness_k_x=float(k_x_vec[k]),
             )
         )
 
@@ -1020,6 +1377,9 @@ def _solve_single_frequency(
         roughness_k_r=float(k_r),
         roughness_k_x=float(k_x),
         field_jz=field_map,
+        min_dx_over_delta=float(min_dx_over_delta),
+        skin_resolved=bool(skin_resolved),
+        mesh_clamped=bool(mesh_clamped),
     )
 
 
@@ -1095,7 +1455,7 @@ def solve_cross_section_ac_loss(
         raise ValueError(f"refinement_scale must be finite and > 0, got {refinement_scale!r}.")
 
     n_cond = len(stack.conductors)
-    if currents_a is not None:
+    if currents_a is not None and isinstance(section, CrossSectionACStack):
         if len(currents_a) != n_cond:
             raise ValueError(f"Expected {n_cond} excitation currents, got {len(currents_a)}.")
         exc = np.array([complex(v) for v in currents_a], dtype=np.complex128)
