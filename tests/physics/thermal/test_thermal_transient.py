@@ -597,6 +597,7 @@ def test_array_initial_temp_initializes_solids_3d_and_voxel_network() -> None:
         solids=(box_v1,),
         refdes="V1",
         power_w=0.0,
+        is_powered=True,
         material_overrides={"v1_box": SolidMaterialProps("al", k_w_per_mk=200.0, rho_cp_j_per_m3k=2.4e6)},
         target_voxel_mm=2.0,
     )

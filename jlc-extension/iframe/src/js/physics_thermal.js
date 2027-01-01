@@ -1300,6 +1300,13 @@
           (Number.isFinite(result.face_convection_heat_w)?line('板面对流',watt(result.face_convection_heat_w)):'')+
           (Number.isFinite(result.face_radiation_heat_w)?line('板面辐射',watt(result.face_radiation_heat_w)):'')+
           line('封装顶部',watt(result.top_package_heat_w))+
+          ((result.solid_results && Object.keys(result.solid_results).length > 0) ||
+            (Number.isFinite(result.solid_convection_heat_w) && Math.abs(result.solid_convection_heat_w) > 0) ||
+            (Number.isFinite(result.solid_radiation_heat_w) && Math.abs(result.solid_radiation_heat_w) > 0)
+            ? line('3D 实体对流/辐射',watt((Number(result.solid_convection_heat_w)||0)+(Number(result.solid_radiation_heat_w)||0)))
+            : '')+
+          ((Number.isFinite(result.solid_fixed_bc_heat_w) && Math.abs(result.solid_fixed_bc_heat_w) > 0)
+            ? line('3D 实体定温边界',watt(result.solid_fixed_bc_heat_w)) : '')+
           line('板边',edge===false?'关闭':watt(result.edge_heat_w))+
           line('端子',terminal===false?'关闭':watt(result.board_sink_heat_w))+
           ((Number.isFinite(result.chassis_heat_w) && (Math.abs(result.chassis_heat_w) > 0 || (req?.chassis_contacts?.length > 0)))
@@ -1323,6 +1330,16 @@
           line('温度场用时',fmt(lastSolveElapsedMs/1000,2)+' s')+
           line('所选 / 最细',pitchText(result.dx_mm)+' / '+pitchText(result.mesh_reference_mm))+
           line('末两档最大温差',deltaTemp(result.mesh_delta_c))+
+          (result.solid_results && Object.keys(result.solid_results).length > 0
+            ? Object.values(result.solid_results).map(sr => {
+                const qSolid = (Number(sr.convection_heat_w)||0) + (Number(sr.radiation_heat_w)||0) + (Number(sr.fixed_bc_heat_w)||0);
+                return line('3D · ' + esc(sr.name || sr.refdes || 'solid'),
+                  temp(sr.peak_temp_c) + ' (均 ' + temp(sr.mean_temp_c) + ' · ' + watt(qSolid) + ')');
+              }).join('')
+            : '')+
+          (Array.isArray(result.solid_3d_warnings) && result.solid_3d_warnings.length > 0
+            ? result.solid_3d_warnings.map(w => '<small class="th-warn">' + esc(w) + '</small>').join('')
+            : '')+
           raHtml;
       }
       const s=state.analysis?.summary;
@@ -2534,6 +2551,17 @@
         for (const k of ['theta_ja_c_per_w','theta_jb_c_per_w','theta_jc_c_per_w','theta_jc_bottom_c_per_w',
           'psi_jt_c_per_w','psi_jb_c_per_w','heatsink_rth_c_per_w','tj_max_c']) {
           if (s[k] != null && Number.isFinite(Number(s[k])) && Number(s[k]) > 0) out[k] = Number(s[k]);
+        }
+        if (!s.heatsink_rth_manual && Number(s.heatsink_fin_height_mm) > 0) {
+          for (const k of [
+            'heatsink_fin_height_mm',
+            'heatsink_fin_density_per_cm',
+            'heatsink_conductivity_w_per_mk',
+            'heatsink_base_thickness_mm',
+            'heatsink_fin_thickness_mm',
+          ]) {
+            if (s[k] != null && Number.isFinite(Number(s[k])) && Number(s[k]) > 0) out[k] = Number(s[k]);
+          }
         }
         if (s.interconnect_mode === 'auto' || s.interconnect_mode === 'legacy_2r') {
           out.interconnect_mode = s.interconnect_mode;
