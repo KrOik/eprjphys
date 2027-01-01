@@ -7,6 +7,11 @@ import math
 import numpy as np
 import pytest
 
+from eprjphys.solvers.thermal_3d_voxel import (
+    RHO_CP_ALUMINUM_J_PER_M3K,
+    SolidHeatPatch,
+    ThermalSolid3DSpec,
+)
 from eprjphys.solvers.thermal_25d import (
     CachedThermalModel,
     HeatSourceSpec,
@@ -317,3 +322,78 @@ def test_piecewise_uniform_time_grid_structure() -> None:
     dts = np.diff(t)
     unique_segments = 1 + int(np.sum(~np.isclose(dts[1:], dts[:-1], rtol=0.01)))
     assert unique_segments <= 6
+
+
+def test_transient_solids_3d_heat_patches_with_device_waveforms_power_accounting() -> None:
+    """Case A: solids_3d heat_patches + device_waveforms avoids UnboundLocalError and conserves energy."""
+    dx_mm = 4.0
+    xs = np.arange(2.0, 16.0, dx_mm, dtype=np.float64)
+    ys = np.arange(2.0, 16.0, dx_mm, dtype=np.float64)
+    layers = [ThermalLayerSpec("TopLayer", 35e-6, 0.5, z_mm=0.0)]
+    mats = ThermalMaterialProps(
+        h_conv_top_w_per_m2k=15.0,
+        h_conv_bottom_w_per_m2k=15.0,
+        include_radiation=False,
+        use_temp_dependent_convection=False,
+    )
+    hs = [HeatSourceSpec("U1", "TopLayer", (8.0, 8.0, 4.0, 4.0), power_w=1.5)]
+    patch_power_w = 3.0
+    solid_spec = ThermalSolid3DSpec(
+        name="heatsink_slab",
+        box_mm=(0.0, 0.0, 0.0, 16.0, 16.0, 4.0),
+        k_w_per_mk=200.0,
+        rho_cp_j_per_m3k=RHO_CP_ALUMINUM_J_PER_M3K,
+        adiabatic_faces=frozenset({"x_min", "x_max", "y_min", "y_max", "z_min"}),
+        fixed_temp_faces={"z_max": 25.0},
+        heat_patches=(
+            SolidHeatPatch(
+                name="patch_src",
+                power_w=patch_power_w,
+                box_mm=(4.0, 4.0, 0.0, 12.0, 12.0, 1.0),
+                face="z_min",
+            ),
+        ),
+        voxel_size_mm=(4.0, 4.0, 2.0),
+    )
+    model = CachedThermalModel.from_specs(
+        layers,
+        xs,
+        ys,
+        dx_mm,
+        dx_mm,
+        heat_sources=hs,
+        ambient_temp_c=25.0,
+        materials=mats,
+        solids_3d=(solid_spec,),
+    )
+    global_scale = 0.5
+    tr = model.solve_transient(
+        duration_s=1.0,
+        n_steps=5,
+        time_grid_mode="uniform",
+        power_scale=global_scale,
+        device_waveforms={"U1": {"type": "step", "t_on_s": 0.2, "on_scale": 2.0}},
+        record_snapshots=True,
+    )
+    expected_patch_w = patch_power_w * global_scale  # 1.5 W
+    # At t=0: step waveform for U1 is off (0.0 W), solid patch is active (1.5 W).
+    assert tr.device_powers_w["U1"][0] == pytest.approx(0.0, abs=1e-12)
+    assert tr.total_power_w[0] == pytest.approx(expected_patch_w, rel=1e-9)
+
+    assert len(tr.snapshots) == 5
+    for k, snap in enumerate(tr.snapshots, start=1):
+        t_k = float(tr.times_s[k])
+        expected_u1_w = 0.0 if t_k <= 0.2 + 1e-12 else 1.5 * global_scale * 2.0
+        expected_total_w = expected_u1_w + expected_patch_w
+
+        assert snap.solid_results["heatsink_slab"].power_in_w == pytest.approx(
+            expected_patch_w, rel=1e-9
+        )
+        assert tr.device_powers_w["U1"][k] == pytest.approx(expected_u1_w, rel=1e-9)
+        assert tr.total_power_w[k] == pytest.approx(expected_total_w, rel=1e-9)
+        assert snap.total_power_w == pytest.approx(expected_total_w, rel=1e-9)
+        tol_k = max(1.0e-7, 1.0e-4 * float(tr.total_power_w[k]))
+        assert tr.heat_balance_error_w[k] <= tol_k, (
+            f"Step {k} (t={t_k}s): err={tr.heat_balance_error_w[k]} > tol={tol_k}"
+        )
+
