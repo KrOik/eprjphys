@@ -182,6 +182,55 @@ def test_report_non_finite_si_values_render_na() -> None:
     assert "nan" not in doc.split('id="si-impedance-panel"')[1].split("</section>")[0].lower()
 
 
+def test_report_si_topology_labels_and_empty_subtable_tools() -> None:
+    expected_labels = [
+        ("microstrip", "微带线"),
+        ("coated_microstrip", "涂覆微带线"),
+        ("stripline", "带状线"),
+        ("asymmetric_stripline", "非对称带状线"),
+        ("cpwg", "共面波导 (CPWG)"),
+        ("embedded_cpwg", "嵌入式共面波导"),
+        ("CUSTOM_TOPO<script>", "CUSTOM_TOPO&lt;script&gt;"),
+    ]
+    se_rows = [
+        ImpedanceTableRow(
+            net=f"NET_{i}",
+            layer="TopLayer",
+            topology=topo,
+            width_mm=0.2,
+            z0_ohm=50.0,
+            target_z0_ohm=50.0,
+            deviation_pct=0.0,
+            length_mm=10.0,
+            delay_ps=60.0,
+            passed=True,
+        )
+        for i, (topo, _) in enumerate(expected_labels)
+    ]
+    doc_se_only = render_interactive_html_report(
+        HtmlReportData(board_name="si_topo", impedance_rows=se_rows, diff_pair_rows=[])
+    )
+    si_section = doc_se_only.split('id="si-impedance-panel"', 1)[1].split("</section>", 1)[0]
+    for raw_topo, label in expected_labels:
+        assert f"<td>{label}</td>" in si_section
+        if raw_topo != "CUSTOM_TOPO<script>":
+            assert f"<td>{raw_topo}</td>" not in si_section
+    assert "<script>" not in si_section
+    assert 'data-filter-table="si-impedance-table"' in si_section
+    assert 'data-filter-table="si-diffpair-table"' not in si_section
+
+    dp_only = render_interactive_html_report(
+        HtmlReportData(
+            board_name="si_dp_only",
+            impedance_rows=[],
+            diff_pair_rows=_si_report_data().diff_pair_rows,
+        )
+    )
+    dp_section = dp_only.split('id="si-impedance-panel"', 1)[1].split("</section>", 1)[0]
+    assert 'data-filter-table="si-impedance-table"' not in dp_section
+    assert 'data-filter-table="si-diffpair-table"' in dp_section
+
+
 def test_report_backward_compatible_without_v03_fields() -> None:
     doc = render_interactive_html_report(HtmlReportData(board_name="legacy"))
     assert 'id="si-impedance-panel"' not in doc
