@@ -37,10 +37,6 @@ def _resolve_canvas_asset(filename: str) -> Path:
     return Path(__file__).resolve().parents[3] / "jlc-extension/iframe/src/js" / filename
 
 
-def engine_path() -> Path:
-    return _resolve_canvas_asset("pcb_canvas_engine.js")
-
-
 def engine_script_paths() -> tuple[Path, ...]:
     return tuple(_resolve_canvas_asset(name) for name in _CANVAS_ENGINE_FILES)
 
