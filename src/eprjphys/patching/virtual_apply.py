@@ -27,7 +27,7 @@ from eprjphys.core.ir import (
 )
 from eprjphys.core.net_classification import are_same_assigned_net, is_ground_like_net
 from eprjphys.core.passive_fields import matches_capacitor_site
-from eprjphys.patching.corridor import Scene, _on_layer
+from eprjphys.patching.corridor import Scene, on_layer
 from eprjphys.patching.gate import invalidated_models_for_patch
 from eprjphys.patching.line_edits import is_line_plan, parse_routes, same_line
 from eprjphys.patching.models import AdditivePatch, PatchKind, widening_disabled
@@ -182,7 +182,7 @@ def _is_repourable_polygon(board: BoardGeometry, poly: CopperPolygon) -> bool:
     if (ni is not None and ni.is_ground) or is_ground_like_net(poly.net):
         return True
     return any(
-        pr.net == poly.net and (_on_layer(pr.layer, poly.layer) or _on_layer(poly.layer, pr.layer))
+        pr.net == poly.net and (on_layer(pr.layer, poly.layer) or on_layer(poly.layer, pr.layer))
         for pr in board.pours
     )
 
@@ -246,7 +246,7 @@ def _repour_foreign_polygons(
                 if (
                     _is_repourable_polygon(board, poly)
                     and not are_same_assigned_net(poly.net, cut_net)
-                    and (_on_layer(cut_layer, poly.layer) or _on_layer(poly.layer, cut_layer))
+                    and (on_layer(cut_layer, poly.layer) or on_layer(poly.layer, cut_layer))
                 ):
                     nxt.extend(_subtract_polygon_from_copper(poly, part))
                 else:
@@ -788,7 +788,7 @@ def _apply_add_keepout_region(board: BoardGeometry, patch: AdditivePatch) -> str
     # Subtract keepout polygon from matching copper polygons on target layers.
     next_polygons: list[CopperPolygon] = []
     for poly in board.polygons:
-        if any(_on_layer(ly, poly.layer) or _on_layer(poly.layer, ly) for ly in layers):
+        if any(on_layer(ly, poly.layer) or on_layer(poly.layer, ly) for ly in layers):
             next_polygons.extend(_subtract_polygon_from_copper(poly, cutout))
         else:
             next_polygons.append(poly)
