@@ -817,7 +817,7 @@ def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
     </div>
   </div>
   <h3>补丁执行台账</h3>
-  <div class="table-wrap">
+  <div class="table-wrap" tabindex="0" role="region" aria-label="补丁执行台账表格">
     <table>
       <thead>
         <tr>
@@ -867,7 +867,7 @@ def _render_hotspot_table(hotspots: Sequence[HotspotEntry]) -> str:
     return f"""<section class="panel" id="hotspots-panel">
   <h2><span class="tier-tag">明细</span> 电热与回流路径热点排行</h2>
   {tools}
-  <div class="table-wrap">
+  <div class="table-wrap" tabindex="0" role="region" aria-label="电热与回流路径热点排行表格">
     <table id="hotspots-table">
       <thead>
         <tr>
@@ -960,7 +960,7 @@ def _render_device_junction_table(rows_in: Sequence[DeviceJunctionTableRow]) -> 
     <label class="meta"><input type="checkbox" data-fail-only /> 仅看超温 / 低裕量</label>
     <span class="meta" data-filter-count>{len(sorted_rows)} / {len(sorted_rows)} 行</span>
   </div>
-  <div class="table-wrap">
+  <div class="table-wrap" tabindex="0" role="region" aria-label="器件结温分析表格">
     <table id="device-junction-table">
       <thead>
         <tr>
@@ -1022,7 +1022,7 @@ def _render_via_table(vias: Sequence[ViaTableRow]) -> str:
     return f"""<section class="panel" id="via-table-panel">
   <h2><span class="tier-tag">明细</span> 过载过孔评估</h2>
   {tools}
-  <div class="table-wrap">
+  <div class="table-wrap" tabindex="0" role="region" aria-label="过载过孔评估表格">
     <table id="via-assessment-table">
       <thead>
         <tr>
@@ -1255,7 +1255,7 @@ def _render_si_section(
     <label class="meta"><input type="checkbox" data-fail-only /> 仅看超差项</label>
     <span class="meta" data-filter-count>{se_n} / {se_n} 行</span>
   </div>
-  <div class="table-wrap">
+  <div class="table-wrap" tabindex="0" role="region" aria-label="单端阻抗 Z0 表格">
     <table class="si-sortable" id="si-impedance-table">
       <thead>
         <tr>{se_headers}</tr>
@@ -1274,7 +1274,7 @@ def _render_si_section(
     <label class="meta"><input type="checkbox" data-fail-only /> 仅看超差项</label>
     <span class="meta" data-filter-count>{dp_n} / {dp_n} 行</span>
   </div>
-  <div class="table-wrap">
+  <div class="table-wrap" tabindex="0" role="region" aria-label="差分对 Zdiff 与等长偏差表格">
     <table class="si-sortable" id="si-diffpair-table">
       <thead>
         <tr>{dp_headers}</tr>
