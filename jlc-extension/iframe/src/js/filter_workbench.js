@@ -1064,7 +1064,7 @@
         r3: { valId: 'fltCustomR3Val', unitId: 'fltCustomR3Unit', label: 'R3', allowZero: false },
         c3: { valId: 'fltCustomC3Val', unitId: 'fltCustomC3Unit', label: 'C3', allowZero: false },
         l: { valId: 'fltCustomLVal', unitId: 'fltCustomLUnit', label: '电感 L', allowZero: false },
-        rLoad: { valId: 'fltCustomRLoadVal', unitId: 'fltCustomRLoadUnit', label: '负载 R_load', allowZero: true },
+        rLoad: { valId: 'fltCustomRLoadVal', unitId: 'fltCustomRLoadUnit', label: '负载电阻', allowZero: true },
       };
       const params = {};
       const fields = topo.fields || [];

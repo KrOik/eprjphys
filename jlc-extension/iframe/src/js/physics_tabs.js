@@ -2108,7 +2108,7 @@
         '<div class="patch-apply-confirm-text"><strong>即将修改当前 PCB：</strong>' +
         (confirmViaCount > 0 ? '放置 ' + confirmViaCount + ' 个过孔；' : '') +
         (confirmWidenCount > 0 ? '加宽 ' + confirmWidenCount + ' 段走线；' : '') +
-        '并重建全板铺铜，前后各运行一次原生 DRC（新增错误自动回滚，支持 Ctrl+Z 撤销）。</div>' +
+        '并重建全板铺铜，前后各运行一次原生 DRC（新增错误自动回滚，建议先保存或备份当前 PCB，支持 Ctrl+Z 撤销）。</div>' +
         '<span class="pane-head-actions">' +
         '<button id="btnConfirmApplyTransaction" class="btn btn-xs btn-amber" type="button">确认修改</button>' +
         '<button id="btnCancelApplyTransaction" class="btn btn-xs btn-ghost" type="button">取消</button>' +
@@ -2127,9 +2127,9 @@
       '<button id="btnWhatIf" class="btn" type="button"' + (state.txRunning || state.whatIfRunning || previewCount === 0 ? ' disabled' : '') +
       ' title="' + GLOSSARY.preview + '">先试算</button>' +
       '<button id="btnApplyTransaction" class="btn btn-amber" type="button"' + (progress || state.txRunning || state.boardDirty || nativeCount === 0 || pendingConfirm ? ' disabled' : '') +
-      ' title="' + (state.boardDirty ? '画布已变更，请先点击「同步并检查」后再应用修改' : progress ? '请先完成本次检查，确认最终建议后再修改 PCB' :
+      ' title="' + (state.boardDirty ? '画布已变更，同步并检查后可应用修改' : progress ? '完成本次检查并确认最终建议后可修改 PCB' :
         '在 PCB 中应用勾选的过孔/走线修改并执行原生 DRC 校验（支持 Ctrl+Z 撤销）') +
-        '">应用所选修改（DRC 校验）…</button>' +
+        '">应用所选修改…</button>' +
       '<button id="btnExportComparisonHtmlTop" class="btn btn-xs" type="button"' + (!state.boardToken || state.exportingReport ? ' disabled' : '') +
       ' title="导出零外链单文件交互式离线对比报告">导出离线报告</button>' +
       '</span>' +

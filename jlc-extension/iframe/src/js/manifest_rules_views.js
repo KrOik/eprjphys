@@ -173,7 +173,7 @@
           '<option value="' + esc(String(name)) + '"></option>',
         ).join('');
         pane.innerHTML = '<datalist id="mfBranches">' + branchOptions + '</datalist>' +
-          renderStatusHeader(ctx, '分支保护', '在版本管理中指定需要通过签核的分支。') + table +
+          renderStatusHeader(ctx, '发布分支要求', '在版本管理中指定需要通过签核的分支。') + table +
           '<tr><td><label for="mfProjDefBranch">默认分支</label></td><td><input type="text" class="jlc-mf-input-wide" id="mfProjDefBranch" list="mfBranches" value="' + esc(p.default_branch || 'main') + '" /></td></tr>' +
         '</tbody></table>' +
         '<div class="jlc-rules-sec-title">受保护分支（支持通配符，如 release/*）</div>' +
@@ -284,7 +284,7 @@
       }).join('');
 
       pane.innerHTML =
-        renderStatusHeader(ctx, '检查方案', '勾选本方案要运行的检查。发现阻断问题时，版本管理可据此拦截合并。语义对比需要基线版本。') +
+        renderStatusHeader(ctx, '检查方案', '勾选本方案要运行的检查。发现阻断问题时，版本管理会提示阻断发布。语义对比需要基线版本。') +
         '<div class="jlc-mf-pill-bar">' +
           pillsHtml +
           '<button type="button" class="jlc-rules-btn jlc-rules-btn-secondary" id="btnMfAddTarget">+ 新建方案</button>' +

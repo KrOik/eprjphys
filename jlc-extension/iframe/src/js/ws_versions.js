@@ -473,7 +473,7 @@
               ? '<label class="check-wrap"><input type="checkbox" id="chkWsvReleaseLockOnCommit"' + (v.releaseLockOnCommit ? ' checked' : '') + ' /><span>提交后释放锁</span></label>'
               : '') +
             '<button type="button" class="btn btn-xs" id="btnWsvSubmitCommit"' + (commitDisabled ? ' disabled' : '') + (conflictTitle || ' title="使用当前输入的提交说明保存版本 (Git Commit)"') + '>' +
-              (v.commitBusy ? '提交中…' : '立即提交') +
+              (v.commitBusy ? '提交中…' : '保存快照') +
             '</button>' +
           '</div>' +
           '<button type="button" class="btn btn-xs btn-ghost" id="btnWsvToggleCommitComposer" aria-expanded="' + String(!commitComposerCollapsed) + '" title="' + (commitComposerCollapsed ? '展开提交说明输入栏' : '收起提交说明输入栏') + '">' +
@@ -943,7 +943,7 @@
         '</dl>' +
         '<div class="eds-ins-actions">' +
           '<button type="button" class="btn btn-xs" id="btnWsvInsCommitFromWorkdir"' + (isConflict ? ' disabled title="板卡已被其他协作者锁定"' : ' title="跳转至提交说明输入框保存版本 (Git Commit)"') + '>填写提交说明</button>' +
-          (headSha ? '<button type="button" class="btn btn-xs" id="btnWsvInsCompareWorkdir">与 HEAD 对比</button>' : '') +
+          (headSha ? '<button type="button" class="btn btn-xs" id="btnWsvInsCompareWorkdir">与当前修改对比</button>' : '') +
         '</div>';
       return EDS.InspectorSection('当前版本状态', bodyHtml);
     }
@@ -1202,7 +1202,7 @@
         if (!ctx.project.connected && !pcbReady) {
           panel.innerHTML = EDS.EmptyState({
             title: '尚未连接硬件工程',
-            description: '同步当前 PCB、打开本地工程或体验内置示例板后，即可使用 Git 提交版本、查看提交记录并管理发布版本。',
+            description: '同步当前 PCB、打开本地工程或体验内置示例板后，即可保存版本快照、查看修改历史并管理发布版本。',
             actionHtml: EDS.BoardLoadActions({ autoAnalyze: false }),
           });
           EDS.bindBoardLoadActions(panel, { autoAnalyze: false });

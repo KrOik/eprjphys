@@ -1025,7 +1025,7 @@
     const incomparable = netMismatch || modeMismatch;
     const reason = netMismatch
       ? ('网络不一致（基准 ' + baseNet + ' ≠ 当前 ' + curNet + '）')
-      : (modeMismatch ? '试算模式不一致（归一化试算 ≠ 定电流求解）' : '');
+      : (modeMismatch ? '试算模式不一致（1 A 试算 ≠ 定电流求解）' : '');
     const bs = base.summary || {};
     return {
       baseline: base,
@@ -1050,7 +1050,7 @@
       parts.push(fmtNum(inp.voltageV, 2) + ' V');
     }
     if (inp.isNormalized) {
-      parts.push('归一化试算');
+      parts.push('1 A 试算');
     } else if (inp.currentA != null && Number.isFinite(Number(inp.currentA))) {
       parts.push(fmtNum(inp.currentA, 2) + ' A');
     }
@@ -1062,7 +1062,7 @@
       '基准网络: ' + (inp.net || '—'),
       '叠层预设: ' + (baseline.stackupLabel || '自动识别'),
       '电压: ' + (inp.voltageV != null ? fmtNum(inp.voltageV, 2) + ' V' : '—'),
-      '电流: ' + (inp.isNormalized ? '归一化试算' : (inp.currentA != null ? fmtNum(inp.currentA, 2) + ' A' : '—')),
+      '电流: ' + (inp.isNormalized ? '1 A 试算' : (inp.currentA != null ? fmtNum(inp.currentA, 2) + ' A' : '—')),
       '环境温度: ' + (inp.ambientTempC != null ? fmtNum(inp.ambientTempC, 1) + ' °C' : '25 °C'),
       '地回路: ' + (inp.includeLoopGnd ? '含地回路压降' : '不含地回路'),
       '温升耦合: ' + (inp.coupled ? '开启' : '未开启'),

@@ -116,7 +116,7 @@
         const shaPart = vcsSha ? (' @' + String(vcsSha).slice(0, 7)) : '';
         return br + shaPart + (dirty ? '*' : '');
       }
-      return 'HEAD (未提交)';
+      return '当前未保存修改';
     }
 
     function formatConditionsChip(cond) {

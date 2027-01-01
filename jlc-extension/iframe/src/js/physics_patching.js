@@ -2103,7 +2103,7 @@
       ? EpProvenance.pillHtml({ source: 'interface_profile', basis: '根据板上检测到的 ' + hint.sourceLabel + ' 推算转折频率与 λ/20 地孔间距' })
       : '';
     bar.innerHTML =
-      '<span>智能频率提示：<strong>' + escapeHtml(String(hint.fMaxMhz)) + ' MHz</strong> · 上升沿 <strong>' + escapeHtml(String(hint.riseNs)) + ' ns</strong>' +
+      '<span>建议关注频段：<strong>' + escapeHtml(String(hint.fMaxMhz)) + ' MHz</strong> · 上升沿 <strong>' + escapeHtml(String(hint.riseNs)) + ' ns</strong>' +
       (hint.lambda20Mm ? (' · λ/20 ≈ ' + escapeHtml(String(hint.lambda20Mm)) + ' mm') : '') + '</span> ' +
       provPill + ' ' +
       '<button type="button" class="btn btn-xs" id="btnStitchApplyHint">填入建议</button>';
@@ -2276,7 +2276,7 @@
       const previous = field.value;
       field.replaceChildren(new Option('常规物理场',''));
       report.maps.forEach((m,i)=>field.add(new Option(
-        (m.kind==='return_distance_mm'?'回流测地距离':'铺铜缝合覆盖')+' · '+m.net+' / '+m.layer, i)));
+        (m.kind==='return_distance_mm'?'回流路径距离':'铺铜缝合覆盖')+' · '+m.net+' / '+m.layer, i)));
       if (report.maps.length) {
         field.value = report.maps[previous] ? previous : '0';
         d.AppStore.patchCanvas({ activeLayer: report.maps[field.value].layer });

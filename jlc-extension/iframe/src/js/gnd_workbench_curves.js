@@ -216,11 +216,11 @@
           });
         }
       }
-      const g2Title = '组2 · 端口自阻抗 |Z11(f)| 与跨端转移阻抗 |Z21(f)| 谐振谱';
+      const g2Title = '组2 · 端口自阻抗与跨端转移阻抗 谐振谱';
       const card2 = !visible('group2') ? '' :
         '<article class="gnd-curve-card">' +
           '<div class="gnd-curve-head">' +
-            '<span class="gnd-curve-title" title="' + escapeHtml(g2Title) + '">组2 · ' + EDS.TermText('z11', '端口自阻抗 |Z11(f)|') + ' 与' + EDS.TermText('z21', '跨端转移阻抗 |Z21(f)|') + ' 谐振谱</span>' +
+            '<span class="gnd-curve-title" title="' + escapeHtml(g2Title) + '">组2 · ' + EDS.TermText('z11', '端口自阻抗') + ' 与' + EDS.TermText('z21', '跨端转移阻抗') + ' 谐振谱</span>' +
             '<div class="gnd-curve-actions">' +
               '<button type="button" class="btn btn-xs" data-focus-view="' + (gndState.viewMode === 'group2' ? 'grid' : 'group2') + '" title="' + (gndState.viewMode === 'group2' ? '返回四组联动视图' : '放大查看组2曲线') + '">' + (gndState.viewMode === 'group2' ? '还原' : '放大') + '</button>' +
             '</div>' +

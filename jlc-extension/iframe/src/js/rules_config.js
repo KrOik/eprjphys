@@ -64,7 +64,7 @@
     preset: 'standard_1oz',
     unit: 'mm',
     rulerUnit: 'mm',
-    activeProfileName: 'copperThickness1oz',
+    activeProfileName: '常规 1oz',
     topologyStyle: TopologyStyles.normalize(),
     canvasControls: normalizeCanvasControls(),
     // 1. 物理阈值：压降与电流密度
@@ -170,7 +170,7 @@
   const DESIGN_RULE_PRESETS = {
     standard_1oz: Object.assign({}, DEFAULT_DESIGN_RULES, {
       preset: 'standard_1oz',
-      activeProfileName: 'copperThickness1oz',
+      activeProfileName: '常规 1oz',
     }),
     high_current_2oz: Object.assign({}, DEFAULT_DESIGN_RULES, {
       preset: 'high_current_2oz',
@@ -561,7 +561,7 @@
           items: [
             { id: 'mf_targets', label: '检查方案', tab: 'signoff' },
             { id: 'mf_project', label: '工程信息', tab: 'signoff' },
-            { id: 'mf_branch', label: '分支保护', tab: 'signoff' },
+            { id: 'mf_branch', label: '发布分支要求', tab: 'signoff' },
             { id: 'mf_source', label: '电源文件', tab: 'signoff' },
           ],
         },
@@ -1008,7 +1008,7 @@
           label: '名称:',
           labelClass: 'jlc-rules-form-label',
           className: 'jlc-rules-name-input',
-          value: d.activeProfileName || 'copperThickness1oz',
+          value: d.activeProfileName || '常规 1oz',
         }) +
         '<button id="btnRulesMarkDefault" type="button" class="jlc-rules-btn jlc-rules-btn-secondary">默认</button>' +
         (hasEda() && eda.pcb_Drc && typeof eda.pcb_Drc.getCurrentRuleConfiguration === 'function'

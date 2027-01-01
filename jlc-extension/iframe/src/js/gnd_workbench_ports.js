@@ -490,9 +490,9 @@
                 '<option value="unit_ac" title="单位扫频 (平谱)"' + (a.waveform === 'unit_ac' ? ' selected' : '') + '>单位扫频 (平谱)</option>' +
                 '<option value="single_tone" title="单频正弦"' + (a.waveform === 'single_tone' ? ' selected' : '') + '>单频正弦</option>' +
               '</select></label>' +
-              '<label class="gnd-mini-field"><span>I_pk(A)</span><input type="number" step="any" min="0" required class="gnd-agg-ipk" data-idx="' + idx + '" value="' + esc(a.current_peak_a) + '" /></label>' +
-              '<label class="gnd-mini-field"><span>f_sw(MHz)</span><input type="number" step="any" min="0" required class="gnd-agg-fsw" data-idx="' + idx + '" value="' + esc(a.fundamental_mhz) + '" /></label>' +
-              '<label class="gnd-mini-field"><span>t_r(ns)</span><input type="number" step="any" min="0" required class="gnd-agg-tr" data-idx="' + idx + '" value="' + esc(a.rise_time_ns) + '" /></label>' +
+              '<label class="gnd-mini-field"><span>峰值电流 (A)</span><input type="number" step="any" min="0" required class="gnd-agg-ipk" data-idx="' + idx + '" value="' + esc(a.current_peak_a) + '" /></label>' +
+              '<label class="gnd-mini-field"><span>开关频率 (MHz)</span><input type="number" step="any" min="0" required class="gnd-agg-fsw" data-idx="' + idx + '" value="' + esc(a.fundamental_mhz) + '" /></label>' +
+              '<label class="gnd-mini-field"><span>上升时间 (ns)</span><input type="number" step="any" min="0" required class="gnd-agg-tr" data-idx="' + idx + '" value="' + esc(a.rise_time_ns) + '" /></label>' +
             '</div>' +
           '</div>';
         }).join('');

@@ -331,11 +331,13 @@
     switchRightTab('rails');
     AppStore.refresh();
     if ($('btnScanRails')) $('btnScanRails').disabled = true;
-    showBanner(
-      '正在一键扫描全板电源轨（按压降超标 / 温升 / 过孔负载排序）' +
-      (guard.performanceMode ? '（性能模式 · 全量求解）' : '') + '...',
-      'info'
-    );
+    if (typeof Router === 'undefined' || Router.current() === 'physics') {
+      showBanner(
+        '正在扫描全部电源轨（按压降超标 / 温升 / 过孔负载排序）' +
+        (guard.performanceMode ? '（性能模式 · 全量求解）' : '') + '...',
+        'info'
+      );
+    }
     try {
       await ProgressiveRunner.run({
         endpoint: '/api/v1/scan-rails', payload: req, guard, signal: run.controller.signal,
@@ -714,32 +716,32 @@
       (viaPatches.length > 0 && !eda.pcb_PrimitiveVia) ||
       !eda.pcb_PrimitivePour
     ) {
-      showBanner('当前环境缺少嘉立创 EDA 原生改板接口（仅在嘉立创 EDA 专业版 PCB 窗口中可执行一键改板）。', 'warn');
+      showBanner('当前环境不支持原生改板写入（请在嘉立创 EDA 专业版 PCB 窗口中执行）。', 'warn');
       return;
     }
     if (widenPatches.length > 0 && viaPatches.length === 0 && !hasRoutedLinePatches && !hasTraceApi()) {
-      showBanner('当前嘉立创 EDA 版本未提供 pcb_PrimitiveLine 走线接口，无法自动加宽走线，请按建议手动修改线宽。', 'warn');
+      showBanner('当前嘉立创 EDA 版本暂不支持自动加宽走线，请按建议手动修改线宽。', 'warn');
       return;
     }
     if (hasRoutedLinePatches && viaPatches.length === 0 && widenPatches.length === 0) {
       if (shovePatches.length > 0 && (!hasTraceApi() || !hasTraceCreateApi())) {
-        showBanner('当前嘉立创 EDA 版本缺少 pcb_PrimitiveLine 读写接口，无法自动执行偏心让位加宽。', 'warn');
+        showBanner('当前嘉立创 EDA 版本暂不支持自动执行偏心让位加宽。', 'warn');
         return;
       }
       if (shovePatches.some((p) => patchHasChamfers(p)) && !hasFillApi()) {
-        showBanner('当前嘉立创 EDA 版本缺少 pcb_PrimitiveFill / pcb_MathPolygon 实心铜区接口，无法写入焊盘边界泪滴铺铜。', 'warn');
+        showBanner('当前嘉立创 EDA 版本暂不支持自动写入焊盘边界泪滴铺铜。', 'warn');
         return;
       }
       if (teardropPatches.length > 0 && !hasFillApi()) {
-        showBanner('当前嘉立创 EDA 版本缺少 pcb_PrimitiveFill / pcb_MathPolygon 实心铜区接口，无法写入泪滴铺铜。', 'warn');
+        showBanner('当前嘉立创 EDA 版本暂不支持自动写入泪滴铺铜。', 'warn');
         return;
       }
       if (strapPatches.length > 0 && !hasTraceCreateApi()) {
-        showBanner('当前嘉立创 EDA 版本缺少 pcb_PrimitiveLine 创建接口，无法自动执行局部咽喉补铜。', 'warn');
+        showBanner('当前嘉立创 EDA 版本暂不支持自动执行局部咽喉补铜。', 'warn');
         return;
       }
       if (meanderPatches.length > 0 && (!hasTraceApi() || !hasTraceCreateApi())) {
-        showBanner('当前嘉立创 EDA 版本缺少 pcb_PrimitiveLine 读写接口，无法自动执行等长蛇形绕线。', 'warn');
+        showBanner('当前嘉立创 EDA 版本暂不支持自动执行等长蛇形绕线。', 'warn');
         return;
       }
     }

@@ -15,7 +15,7 @@
       lc: { id: 'lc', label: '二阶 LC 低通', order: 2, fields: ['l', 'c1', 'rLoad', 'r1'] },
       pi_clc: { id: 'pi_clc', label: 'π 型 CLC 电源 EMI 滤波', order: 3, fields: ['c1', 'l', 'c2', 'rLoad', 'r1'] },
       pi_crc: { id: 'pi_crc', label: 'π 型 CRC 电源滤波', order: 2, fields: ['c1', 'r1', 'c2', 'rLoad'] },
-      twin_t: { id: 'twin_t', label: '双 T 陷波滤波（Notch）', order: 2, fields: ['r1', 'c1'] },
+      twin_t: { id: 'twin_t', label: '双 T 陷波滤波', order: 2, fields: ['r1', 'c1'] },
       rl_lp: { id: 'rl_lp', label: '磁珠 / RL + 电容滤波', order: 2, fields: ['l', 'r1', 'c1', 'rLoad'] },
     };
 
@@ -2051,7 +2051,7 @@
         'TVS 接地引脚就近打 1–2 个低感过孔直连完整 GND 平面，避免细长地走线抬高残余钳位电压。',
         isPowerPort
           ? '电源入口顺序：接口 → 保险丝/PTC → TVS → 滤波电容 → 后端电路；大电流回路走宽铜皮。'
-          : '高速差分线（USB / HDMI / 以太网）优先选用直通型封装（DFN2510），减少打孔与分支 stub。',
+          : '高速差分线（USB / HDMI / 以太网）优先选用直通型封装（DFN2510），减少打孔与分支短桩 (Stub)。',
       ];
       if (portType === 'battery_pack') {
         layoutTips.push('锂电池负极 B- 禁止直接短接板卡系统 GND，须经锂电保护芯片与保护开关管或电流采样后再接系统地。');
