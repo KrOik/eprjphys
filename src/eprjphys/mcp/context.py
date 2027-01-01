@@ -11,12 +11,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from mcp.server.subscriptions import InMemorySubscriptionBus, ListenHandler
 from mcp.types import ToolAnnotations
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from eprjphys.core.envelope import canonical_json_fingerprint
 from eprjphys.mcp.artifacts import ArtifactResourceStore
+from eprjphys.mcp.constants import CLIENT_BINDING_EXPLICIT_ID_CLAIM
 from eprjphys.mcp.handle_store import HandleRecord, HandleStore
 from eprjphys.naming import PCB_PROFILE as PCB_PROBES_PROFILE
 from eprjphys.naming import STANDARD_PROFILE
@@ -200,6 +202,26 @@ class McpMetricsRegistry:
 _CONNECTION_STATE_KEY: str = "eprjphys_mcp_session_state"
 
 
+def _verified_http_client_binding(request: Any) -> str | None:
+    """Return the verified SHA-256 client binding when an explicit client ID was supplied."""
+    if request is None:
+        return None
+    scope = getattr(request, "scope", None)
+    user = scope.get("user") if isinstance(scope, Mapping) else getattr(request, "user", None)
+    if not isinstance(user, AuthenticatedUser):
+        return None
+    token = getattr(user, "access_token", None)
+    if token is None:
+        return None
+    claims = getattr(token, "claims", None)
+    if not isinstance(claims, Mapping) or claims.get(CLIENT_BINDING_EXPLICIT_ID_CLAIM) is not True:
+        return None
+    client_id = getattr(token, "client_id", None)
+    if isinstance(client_id, str) and client_id.strip():
+        return client_id.strip()
+    return None
+
+
 @dataclass(slots=True)
 class McpRuntimeContext:
     """Server-scoped dependency container (zero global mutable singletons)."""
@@ -257,6 +279,9 @@ class McpRuntimeContext:
             stream = getattr(request_ctx, "lifespan_context", None)
             if isinstance(stream, McpSessionState):
                 return stream
+            binding = _verified_http_client_binding(getattr(request_ctx, "request", None))
+            if binding is not None:
+                return self._get_or_create_named_session(binding)
 
         session = getattr(request_ctx, "session", request_ctx)
         connection = getattr(session, "_connection", None) or getattr(

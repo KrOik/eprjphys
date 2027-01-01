@@ -141,6 +141,8 @@ class BridgeServer(ThreadingHTTPServer):
         mcp_host_factory: Callable[..., Any] | None = None,
         enable_unsafe: bool = False,
         dynamic_toolsets: bool = True,
+        allowed_workspace_roots: Sequence[Path | str] | None = None,
+        allowed_repo_roots: Sequence[Path | str] | None = None,
     ) -> None:
         server_address = (str(host[0]), int(host[1])) if isinstance(host, tuple) else (str(host), int(port))
 
@@ -160,6 +162,31 @@ class BridgeServer(ThreadingHTTPServer):
         )
         self.cache_ttl_seconds = resolve_cache_ttl_seconds(self.is_loopback_bound)
         self.cache_dir = Path(cache_dir) if cache_dir is not None else None
+        raw_allowed_roots = (
+            (allowed_workspace_roots,)
+            if isinstance(allowed_workspace_roots, (str, Path))
+            else tuple(allowed_workspace_roots or ())
+        )
+        self.allowed_workspace_roots: tuple[Path, ...] = tuple(
+            Path(root).expanduser().resolve() for root in raw_allowed_roots
+        )
+        if allowed_repo_roots is None:
+            self.allowed_repo_roots: tuple[Path, ...] = ()
+        elif isinstance(allowed_repo_roots, (str, Path)):
+            cleaned_root = str(allowed_repo_roots).strip()
+            self.allowed_repo_roots = (
+                (Path(cleaned_root).expanduser().resolve(),) if cleaned_root else ()
+            )
+        else:
+            normalized_roots: list[Path] = []
+            for raw_root in allowed_repo_roots:
+                cleaned_root = str(raw_root).strip()
+                if not cleaned_root:
+                    continue
+                resolved_root = Path(cleaned_root).expanduser().resolve()
+                if resolved_root not in normalized_roots:
+                    normalized_roots.append(resolved_root)
+            self.allowed_repo_roots = tuple(normalized_roots)
         self._workspace_ttl = _ttl_seconds("EPRJPHYS_WORKSPACE_TTL_HOURS")
         self._next_prune = time.monotonic() + 600
         _prune_expired_managed_workspaces(self._workspace_ttl)
@@ -786,6 +813,8 @@ def create_bridge_server(
     solver_runner: TerminableSolverRunner | None = None,
     enable_worker_isolation: bool = False,
     telemetry_tracker: TelemetryTracker | None = None,
+    allowed_workspace_roots: Sequence[Path | str] | None = None,
+    allowed_repo_roots: Sequence[Path | str] | None = None,
 ) -> BridgeServer:
     """Instantiate a configured `BridgeServer` (pass `port=0` for an ephemeral test port)."""
     return BridgeServer(
@@ -796,6 +825,7 @@ def create_bridge_server(
         mcp_host_factory=mcp_host_factory,
         enable_unsafe=enable_unsafe,
         dynamic_toolsets=dynamic_toolsets,
+        allowed_workspace_roots=allowed_workspace_roots,
         ota_root=ota_root,
         ota_catalog_store=ota_catalog_store,
         ota_sync_client=ota_sync_client,
@@ -812,6 +842,7 @@ def create_bridge_server(
         max_body_bytes=max_body_bytes,
         quiet=quiet,
         telemetry_tracker=telemetry_tracker,
+        allowed_repo_roots=allowed_repo_roots,
     )
 
 
@@ -837,6 +868,8 @@ def run_bridge_server(
     solver_runner: TerminableSolverRunner | None = None,
     enable_worker_isolation: bool = False,
     telemetry_tracker: TelemetryTracker | None = None,
+    allowed_workspace_roots: Sequence[Path | str] | None = None,
+    allowed_repo_roots: Sequence[Path | str] | None = None,
 ) -> int:
     """Start the local HTTP bridge server and block until interrupted (Ctrl+C)."""
     from eprjphys import __version__
@@ -880,6 +913,8 @@ def run_bridge_server(
         solver_runner=solver_runner,
         enable_worker_isolation=enable_worker_isolation,
         telemetry_tracker=telemetry_tracker,
+        allowed_workspace_roots=allowed_workspace_roots,
+        allowed_repo_roots=allowed_repo_roots,
     )
     bound_host, bound_port = server.server_address[:2]
     if ":" in bound_host:
