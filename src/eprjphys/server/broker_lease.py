@@ -16,6 +16,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from eprjphys.core.primitives import normalize_optional_str as _normalize_optional_str
+
 PeerRole = Literal["active", "standby"]
 
 DEFAULT_CLIENT_TTL_SECONDS: float = 120.0
@@ -60,13 +62,6 @@ def routing_context(
         yield target
     finally:
         _CURRENT_ROUTING_TARGET.reset(token)
-
-
-def _normalize_optional_str(value: str | None) -> str | None:
-    if value is None:
-        return None
-    stripped = str(value).strip()
-    return stripped if stripped else None
 
 
 class LeaseRoutingError(RuntimeError):
