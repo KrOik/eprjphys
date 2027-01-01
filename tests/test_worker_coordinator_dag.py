@@ -6,7 +6,6 @@ import json
 import os
 import sys
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -34,6 +33,7 @@ from eprjphys.server.coordinator import (
     RequestCoordinator,
     detect_upstream_pressure,
 )
+from eprjphys.solvers import worker_runner
 from eprjphys.solvers.plugin_contract import (
     PluginActionError,
     PluginError,
@@ -308,7 +308,10 @@ def test_worker_runner_hard_kills_hung_infinite_loop_on_timeout(tmp_path: Path) 
     assert runner.active_workers == 0
 
 
-def test_worker_runner_concurrency_cap_and_release_after_exit(tmp_path: Path) -> None:
+def test_worker_runner_concurrency_cap_and_release_after_exit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     mod_name, extra_env = _write_test_plugin_module(tmp_path)
     runner = TerminableSolverRunner(
         max_workers=2,
@@ -317,34 +320,45 @@ def test_worker_runner_concurrency_cap_and_release_after_exit(tmp_path: Path) ->
         default_timeout_ms=10_000,
     )
 
-    started_barrier = threading.Event()
+    both_active = threading.Event()
+    reads_lock = threading.Lock()
+    active_reads = 0
+    orig_read_resp = worker_runner.read_persistent_response
+
+    def _signal_read(*args: Any, **kwargs: Any) -> bytes:
+        nonlocal active_reads
+        with reads_lock:
+            active_reads += 1
+            if active_reads == 2:
+                both_active.set()
+        return orig_read_resp(*args, **kwargs)
+
     results: list[Any] = []
     errors: list[BaseException] = []
 
     def _run_slow() -> None:
-        started_barrier.set()
         try:
             results.append(runner.run("probe", "sleep", {"seconds": 0.6}, timeout_ms=5_000))
         except BaseException as exc:
             errors.append(exc)
 
-    t1 = threading.Thread(target=_run_slow)
-    t2 = threading.Thread(target=_run_slow)
-    t1.start()
-    t2.start()
+    with monkeypatch.context() as mp:
+        mp.setattr(worker_runner, "read_persistent_response", _signal_read)
+        t1 = threading.Thread(target=_run_slow)
+        t2 = threading.Thread(target=_run_slow)
+        t1.start()
+        t2.start()
 
-    # Wait until both worker slots are actively occupied.
-    deadline = time.monotonic() + 3.0
-    while runner.active_workers < 2 and time.monotonic() < deadline:
-        time.sleep(0.02)
-    assert runner.active_workers == 2
+        # Wait until both worker slots are actively occupied.
+        assert both_active.wait(timeout=5.0)
+        assert runner.active_workers == 2
 
-    with pytest.raises(SolverWorkerError) as busy_exc:
-        runner.run("probe", "echo", {"msg": "third"}, timeout_ms=5_000)
-    assert busy_exc.value.error_code == "SOLVER_WORKER_BUSY"
+        with pytest.raises(SolverWorkerError) as busy_exc:
+            runner.run("probe", "echo", {"msg": "third"}, timeout_ms=5_000)
+        assert busy_exc.value.error_code == "SOLVER_WORKER_BUSY"
 
-    t1.join(timeout=10.0)
-    t2.join(timeout=10.0)
+        t1.join(timeout=10.0)
+        t2.join(timeout=10.0)
     assert not errors
     assert len(results) == 2
     assert runner.active_workers == 0
@@ -486,55 +500,99 @@ def test_coordinator_bounded_fifo_cache_and_ttl() -> None:
 
 def test_coordinator_serial_pacing_completion_to_start_and_queue_limits() -> None:
     # Verify completion-to-start spacing holds serial gate until fn finishes.
+    fake_now = [100.0]
+    b_queued = threading.Event()
+    b_pace_checked = threading.Event()
+
+    def _pacing_clock() -> float:
+        if len(coord._queue) == 2:
+            b_queued.set()
+        if fake_now[0] == 100.15:
+            b_pace_checked.set()
+        return fake_now[0]
+
     coord = RequestCoordinator(
         interval_ms=80,
         completion_to_start=True,
         max_pending=8,
         queue_timeout_ms=5_000,
+        clock=_pacing_clock,
     )
     events: list[tuple[str, str, float]] = []
-
     a_started = threading.Event()
+    a_release = threading.Event()
+    b_started = threading.Event()
 
-    def _work(label: str, dur: float) -> dict[str, str]:
-        events.append((label, "start", time.monotonic()))
-        if label == "a":
-            a_started.set()
-        time.sleep(dur)
-        events.append((label, "end", time.monotonic()))
-        return {"label": label}
+    def _work_a() -> dict[str, str]:
+        events.append(("a", "start", fake_now[0]))
+        a_started.set()
+        assert a_release.wait(timeout=5.0)
+        events.append(("a", "end", fake_now[0]))
+        return {"label": "a"}
+
+    def _work_b() -> dict[str, str]:
+        events.append(("b", "start", fake_now[0]))
+        b_started.set()
+        events.append(("b", "end", fake_now[0]))
+        return {"label": "b"}
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        f1 = pool.submit(coord.execute, "a", lambda: _work("a", 0.08), use_cache=False)
+        f1 = pool.submit(coord.execute, "a", _work_a, use_cache=False)
         assert a_started.wait(timeout=5.0)
-        f2 = pool.submit(coord.execute, "b", lambda: _work("b", 0.02), use_cache=False)
+        f2 = pool.submit(coord.execute, "b", _work_b, use_cache=False)
+        assert b_queued.wait(timeout=5.0)
+
+        with coord._queue_cond:
+            fake_now[0] = 100.08
+        a_release.set()
         assert f1.result(timeout=5.0) == {"label": "a"}
+
+        # Before interval_ms (80ms) elapses after a_end, b must remain gated.
+        with coord._queue_cond:
+            fake_now[0] = 100.15
+            coord._queue_cond.notify_all()
+        assert b_pace_checked.wait(timeout=5.0)
+        assert not b_started.is_set()
+
+        # Once the full 80ms completion-to-start interval elapses, b starts immediately.
+        with coord._queue_cond:
+            fake_now[0] = 100.16
+            coord._queue_cond.notify_all()
         assert f2.result(timeout=5.0) == {"label": "b"}
 
     a_end = next(ts for lbl, kind, ts in events if lbl == "a" and kind == "end")
     b_start = next(ts for lbl, kind, ts in events if lbl == "b" and kind == "start")
-    assert b_start - a_end >= 0.06
+    assert b_start - a_end == pytest.approx(0.08)
 
     # Verify max_pending (QUEUE_FULL) and queue_timeout_ms (QUEUE_TIMEOUT).
+    small_now = [200.0]
+    p2_queued = threading.Event()
+
+    def _small_clock() -> float:
+        if len(small_coord._queue) == 2:
+            p2_queued.set()
+        return small_now[0]
+
     small_coord = RequestCoordinator(
         interval_ms=0,
         completion_to_start=True,
         max_pending=2,
         queue_timeout_ms=120,
+        clock=_small_clock,
     )
     gate = threading.Event()
     entered = threading.Event()
 
     def _blocker() -> dict[str, bool]:
         entered.set()
-        gate.wait(timeout=5.0)
+        assert gate.wait(timeout=5.0)
         return {"done": True}
 
     t1 = threading.Thread(
         target=lambda: small_coord.execute("p1", _blocker, use_cache=False),
     )
     t1.start()
-    assert entered.wait(timeout=2.0)
+    assert entered.wait(timeout=5.0)
 
     q_err: list[CoordinatorError] = []
 
@@ -547,21 +605,23 @@ def test_coordinator_serial_pacing_completion_to_start_and_queue_limits() -> Non
     t2 = threading.Thread(target=_waiter)
     t2.start()
 
-    deadline = time.monotonic() + 2.0
-    while small_coord.pending_count < 2 and time.monotonic() < deadline:
-        time.sleep(0.01)
+    assert p2_queued.wait(timeout=5.0)
     assert small_coord.pending_count == 2
 
     with pytest.raises(CoordinatorError) as full_exc:
         small_coord.execute("p3", lambda: {"done": True}, use_cache=False)
     assert full_exc.value.error_code == "QUEUE_FULL"
 
-    t2.join(timeout=3.0)
+    with small_coord._queue_cond:
+        small_now[0] += 0.2
+        small_coord._queue_cond.notify_all()
+
+    t2.join(timeout=5.0)
     assert len(q_err) == 1
     assert q_err[0].error_code == "QUEUE_TIMEOUT"
 
     gate.set()
-    t1.join(timeout=3.0)
+    t1.join(timeout=5.0)
     assert small_coord.pending_count == 0
 
 

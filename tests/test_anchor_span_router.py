@@ -1233,3 +1233,166 @@ def test_existing_route_blocks_second_additive_writer():
     assert duplicate.status == "blocked" and not duplicate.patches
     assert duplicate.search["attempts"] == 1
     assert duplicate.search["stop_reason"] == "existing_route_conflict"
+
+
+def test_anchor_router_uses_shared_gnd_via_predicate():
+    from eprjphys.patching import anchor_router, gnd_via_relocation
+
+    assert not hasattr(anchor_router, "_is_standalone_gnd_via")
+    assert anchor_router.is_standalone_gnd_via is gnd_via_relocation.is_standalone_gnd_via
+
+
+def test_anchor_gnd_via_relocation_rejects_tht_pad_via():
+    from shapely.geometry import LineString
+
+    from eprjphys.patching import anchor_router
+    from eprjphys.patching.gnd_via_relocation import is_standalone_gnd_via
+
+    tht_via = Via(
+        net="GND",
+        x_mm=15.0,
+        y_mm=20.0,
+        drill_mm=0.8,
+        pad_mm=1.4,
+        start_layer="TopLayer",
+        end_layer="BottomLayer",
+        is_tht_pad=True,
+    )
+    board = _make_4layer_board()
+    board.vias.append(tht_via)
+    assert is_standalone_gnd_via(board, tht_via) is False
+
+    patches = anchor_router._try_relocate_blocking_gnd_vias(
+        board,
+        "TopLayer",
+        LineString([(10.0, 20.0), (20.0, 20.0)]),
+        env_half_mm=0.4,
+        clearance_mm=0.15,
+        patch_counter=[0],
+    )
+    assert patches == []
+
+
+def test_anchor_gnd_via_relocation_ignores_placeholder_pad():
+    from shapely.geometry import LineString
+
+    from eprjphys.patching import anchor_router
+    from eprjphys.patching.gnd_via_relocation import is_standalone_gnd_via
+
+    stitch_via = Via(
+        net="GND",
+        x_mm=15.0,
+        y_mm=20.0,
+        drill_mm=0.3,
+        pad_mm=0.6,
+        start_layer="TopLayer",
+        end_layer="BottomLayer",
+    )
+    placeholder_pad = Pad(
+        refdes="J_MOUNT",
+        pin="1",
+        net="GND",
+        layer="TopLayer",
+        x_mm=15.1,
+        y_mm=20.1,
+        width_mm=1.2,
+        height_mm=1.2,
+        is_placeholder=True,
+    )
+    board = _make_4layer_board()
+    board.pads.append(placeholder_pad)
+    board.vias.append(stitch_via)
+    assert is_standalone_gnd_via(board, stitch_via) is True
+
+    patches = anchor_router._try_relocate_blocking_gnd_vias(
+        board,
+        "TopLayer",
+        LineString([(10.0, 20.0), (20.0, 20.0)]),
+        env_half_mm=0.4,
+        clearance_mm=0.15,
+        patch_counter=[0],
+    )
+    assert len(patches) == 1
+    assert patches[0].kind == PatchKind.MOVE_STITCHING_VIA
+    assert patches[0].params["action"] == "move"
+
+
+def test_anchor_gnd_via_relocation_rejects_exact_noncircular_pad_proximity():
+    from shapely.geometry import LineString
+
+    from eprjphys.patching import anchor_router
+    from eprjphys.patching.gnd_via_relocation import is_standalone_gnd_via
+
+    # Center-to-center distance is 1.4 mm (>= 0.85 mm), while the elongated rectangular pad
+    # extends +/- 1.2 mm in X so the exact pad edge is only 0.20 mm (< 0.35 mm) from the via.
+    stitch_via = Via(
+        net="GND",
+        x_mm=15.0,
+        y_mm=20.0,
+        drill_mm=0.3,
+        pad_mm=0.6,
+        start_layer="TopLayer",
+        end_layer="BottomLayer",
+    )
+    rect_pad = Pad(
+        refdes="SH1",
+        pin="1",
+        net="GND",
+        layer="TopLayer",
+        x_mm=16.4,
+        y_mm=20.0,
+        width_mm=2.4,
+        height_mm=0.4,
+    )
+    board = _make_4layer_board()
+    board.pads.append(rect_pad)
+    board.vias.append(stitch_via)
+    assert is_standalone_gnd_via(board, stitch_via) is False
+
+    patches = anchor_router._try_relocate_blocking_gnd_vias(
+        board,
+        "TopLayer",
+        LineString([(10.0, 20.0), (20.0, 20.0)]),
+        env_half_mm=0.4,
+        clearance_mm=0.15,
+        patch_counter=[0],
+    )
+    assert patches == []
+
+
+def test_anchor_gnd_via_relocation_rejects_mid_segment_gnd_trace():
+    from shapely.geometry import LineString
+
+    from eprjphys.patching import anchor_router
+    from eprjphys.patching.gnd_via_relocation import is_standalone_gnd_via
+
+    stitch_via = Via(
+        net="GND",
+        x_mm=15.0,
+        y_mm=20.0,
+        drill_mm=0.3,
+        pad_mm=0.6,
+        start_layer="TopLayer",
+        end_layer="BottomLayer",
+    )
+    gnd_trace = TraceSegment(
+        net="GND",
+        layer="TopLayer",
+        start_mm=(15.0, 10.0),
+        end_mm=(15.0, 30.0),
+        width_mm=0.25,
+    )
+    board = _make_4layer_board()
+    board.traces.append(gnd_trace)
+    board.vias.append(stitch_via)
+    assert is_standalone_gnd_via(board, stitch_via) is False
+
+    patches = anchor_router._try_relocate_blocking_gnd_vias(
+        board,
+        "TopLayer",
+        LineString([(10.0, 20.0), (20.0, 20.0)]),
+        env_half_mm=0.4,
+        clearance_mm=0.15,
+        patch_counter=[0],
+    )
+    assert patches == []

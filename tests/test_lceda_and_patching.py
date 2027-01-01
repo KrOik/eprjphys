@@ -3069,3 +3069,113 @@ def test_patch_writer_multi_patch_rollback_clears_session_state_for_next_patch(
     assert b"v_good_02" in final_bytes
     assert adapter.session_id is None
 
+
+def test_apply_patch_timeout_fences_adapter_without_blind_undo(tmp_path: Path) -> None:
+    epcb2 = tmp_path / "single_timeout.epcb2"
+    original_bytes = b'{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"single-to-1"}|\n'
+    epcb2.write_bytes(original_bytes)
+    orig_sha = compute_sha256(original_bytes)
+
+    p1 = AdditivePatch(
+        patch_id="p_to_1",
+        kind=PatchKind.ADD_STITCHING_VIA,
+        net="GND",
+        layer="TopLayer",
+        params={"x_mm": 10.0, "y_mm": 10.0, "drill_mm": 0.25, "pad_mm": 0.5},
+    )
+    p2 = AdditivePatch(
+        patch_id="p_to_2",
+        kind=PatchKind.ADD_STITCHING_VIA,
+        net="GND",
+        layer="TopLayer",
+        params={"x_mm": 15.0, "y_mm": 15.0, "drill_mm": 0.25, "pad_mm": 0.5},
+    )
+
+    class _TimeoutInvokeClient:
+        def __init__(self) -> None:
+            self.invoked: list[str] = []
+
+        def invoke(
+            self,
+            sid: str,
+            method: str,
+            *,
+            args: Any = None,
+            code: str | None = None,
+        ) -> Any:
+            self.invoked.append(method)
+            if method.startswith("patch:"):
+                epcb2.write_bytes(original_bytes + b'{"type":"VIA","id":"partial"}|\n')
+                raise LcedaCliTimeoutError("RPC timed out mid-flight")
+            return type("Resp", (), {"ok": True, "value": True})()
+
+        def rebuild_copper_pours(self, sid: str) -> int:
+            return 0
+
+        def save_document(self, sid: str) -> bool:
+            return True
+
+        def validate_format(self, path: Path) -> Any:
+            return type("Val", (), {"ok": True, "error_count": 0, "problems": []})()
+
+    client = _TimeoutInvokeClient()
+    adapter = LcedaCliAdapter(client, epcb2_path=epcb2, session_id="live-timeout-1")
+
+    with pytest.raises(LcedaCliTimeoutError, match="timed out"):
+        adapter.apply_patch(p1)
+
+    # Must NOT run blind global undo on an unconfirmed mid-flight write
+    assert LCEDA_API_METHODS["doc_undo_last_command_group"] not in client.invoked
+    assert adapter._uncertain is True
+    assert p1.patch_id not in adapter._snapshots
+    assert compute_sha256(epcb2.read_bytes()) == orig_sha
+
+    # Subsequent writes are fenced and never invoke the client
+    calls_before = len(client.invoked)
+    with pytest.raises(LcedaValidationError, match="Reconcile"):
+        adapter.apply_patch(p2)
+    with pytest.raises(LcedaValidationError, match="Reconcile"):
+        adapter.rollback_patch(p2)
+    with pytest.raises(LcedaValidationError, match="Reconcile"):
+        adapter.apply_batch_patches_with_prune([p2])
+    assert adapter.apply_patch_transactionally(p2).status == "uncertain"
+    assert len(client.invoked) == calls_before
+
+
+def test_apply_patch_pre_dispatch_failure_does_not_fence_adapter(tmp_path: Path) -> None:
+    epcb2 = tmp_path / "single_pre_fail.epcb2"
+    original_bytes = b'{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"single-pre-1"}|\n'
+    epcb2.write_bytes(original_bytes)
+
+    bad_patch = AdditivePatch(
+        patch_id="p_pre_bad",
+        kind=PatchKind.ADD_STITCHING_VIA,
+        net="GND",
+        layer="TopLayer",
+        params={},  # Missing x_mm/y_mm -> fails in _build_patch_invoke_script before invoke
+    )
+
+    class _PreFailClient:
+        def __init__(self) -> None:
+            self.invoked: list[str] = []
+
+        def invoke(
+            self,
+            sid: str,
+            method: str,
+            *,
+            args: Any = None,
+            code: str | None = None,
+        ) -> Any:
+            self.invoked.append(method)
+            return type("Resp", (), {"ok": True, "value": True})()
+
+    client = _PreFailClient()
+    adapter = LcedaCliAdapter(client, epcb2_path=epcb2, session_id="live-pre-1")
+
+    with pytest.raises(KeyError):
+        adapter.apply_patch(bad_patch)
+
+    assert adapter._uncertain is False
+    assert client.invoked == []
+    assert bad_patch.patch_id not in adapter._snapshots

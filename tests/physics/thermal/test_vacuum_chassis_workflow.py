@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from eprjphys.cli.physics import _thermal_cli_options
-from eprjphys.core.intent import ThermalEnvironmentIntent
+from eprjphys.core.intent import PowerIntent, ThermalEnvironmentIntent
 from eprjphys.core.ir import (
     BoardGeometry,
     BoardOutline,
@@ -19,6 +19,7 @@ from eprjphys.core.ir import (
     Pad,
     StackupLayer,
     ThermalEdgeClamp,
+    TraceSegment,
 )
 from eprjphys.demo import demo_board_path
 from eprjphys.mcp.schemas.gate_inputs import ThermalEnvironment
@@ -30,6 +31,8 @@ from eprjphys.services.power_service import (
     run_power_thermal_solve,
 )
 from eprjphys.solvers.mesh_25d import BoardDiscretization
+from eprjphys.solvers.operator_cache import CachedDiscretization
+from eprjphys.solvers.thermal_3d_voxel import ThermalInterfaceSpec, ThermalSolid3DSpec
 from eprjphys.solvers.thermal_25d import (
     CELSIUS_TO_KELVIN,
     STEFAN_BOLTZMANN,
@@ -39,6 +42,7 @@ from eprjphys.solvers.thermal_25d import (
     ThermalLayerSpec,
     build_thermal_material_props,
     extract_board_end_heat_sinks,
+    solve_coupled_electro_thermal_from_board,
     solve_thermal_25d,
 )
 from eprjphys.solvers.thermal_runtime import initial_board_rise
@@ -788,3 +792,571 @@ def test_end_to_end_demo_board_vacuum_and_chassis_solve():
     ) == pytest.approx(res["total_thermal_power_w"], rel=1e-6)
     assert res["heat_balance_ok"] is True
     assert res["heat_balance_error_w"] < 1e-6
+
+
+# ---------------------------------------------------------------------------
+# 6. Chassis occlusion, thermal cache keys, and M-matrix skip guard regressions
+# ---------------------------------------------------------------------------
+
+
+def test_chassis_contact_occludes_convection_radiation_and_respects_layers():
+    """Full-bottom cold plate eliminates phantom bottom convection/radiation without negative areas."""
+    l_mm = 40.0
+    dx = 4.0
+    nx = int(round(l_mm / dx))
+    x = np.arange(nx, dtype=np.float64) * dx + 0.5 * dx
+    y = x.copy()
+    area_m2 = (l_mm * 1e-3) ** 2
+    power_w = 2.0
+    t_amb_c = 25.0
+    # h_contact = 25 W/(m^2*K) -> R_tim = 0.04 m^2*K/W -> dT = 2.0 / (25 * 0.0016) = 50.0 K -> T_bot = 75.00 C
+    r_tim = 0.04
+
+    layers_2 = [
+        ThermalLayerSpec(name="TopLayer", copper_thickness_m=35e-6, copper_fill=1.0),
+        ThermalLayerSpec(name="BottomLayer", copper_thickness_m=35e-6, copper_fill=1.0),
+    ]
+    mats_conv = build_thermal_material_props(
+        ambient_temp_c=t_amb_c,
+        convection="constant",
+        h_conv_top_w_per_m2k=0.0,
+        h_conv_bottom_w_per_m2k=5.0,
+        radiation=False,
+    )
+    full_bottom_tim = ChassisContactSpec(
+        name="cold_plate_bottom",
+        region=(0.5 * l_mm, 0.5 * l_mm, l_mm, l_mm),
+        sink_temp_c=t_amb_c,
+        layer="BottomLayer",
+        r_tim_m2k_per_w=r_tim,
+    )
+    joule = np.zeros((2, nx, nx), dtype=np.float64)
+    joule[1, :, :] = power_w / (nx * nx)
+
+    res = solve_thermal_25d(
+        layers=layers_2,
+        x_coords_mm=x,
+        y_coords_mm=y,
+        dx_mm=dx,
+        dy_mm=dx,
+        joule_power_map_w=joule,
+        ambient_temp_c=t_amb_c,
+        materials=mats_conv,
+        chassis_contacts=(full_bottom_tim,),
+    )
+    assert res.face_convection_heat_w == pytest.approx(0.0, abs=1e-12)
+    assert res.chassis_heat_w == pytest.approx(power_w, rel=1e-6)
+    assert float(np.mean(res.temperature_c[1])) == pytest.approx(75.0, abs=1e-6)
+    assert res.heat_balance_error_w < 1e-9
+
+    # Lumped conductance_w_per_k contact must also occlude its footprint area
+    full_bottom_lumped = ChassisContactSpec(
+        name="cold_plate_lumped",
+        region=(0.5 * l_mm, 0.5 * l_mm, l_mm, l_mm),
+        sink_temp_c=t_amb_c,
+        layer="BottomLayer",
+        conductance_w_per_k=power_w / 50.0,
+    )
+    res_lumped = solve_thermal_25d(
+        layers=layers_2,
+        x_coords_mm=x,
+        y_coords_mm=y,
+        dx_mm=dx,
+        dy_mm=dx,
+        joule_power_map_w=joule,
+        ambient_temp_c=t_amb_c,
+        materials=mats_conv,
+        chassis_contacts=(full_bottom_lumped,),
+    )
+    assert res_lumped.face_convection_heat_w == pytest.approx(0.0, abs=1e-12)
+    assert float(np.mean(res_lumped.temperature_c[1])) == pytest.approx(75.0, abs=1e-6)
+
+    # Overlapping contacts on both faces with convection + radiation must clamp exposed area at 0.0
+    mats_rad = build_thermal_material_props(
+        ambient_temp_c=t_amb_c,
+        convection="constant",
+        h_conv_top_w_per_m2k=5.0,
+        h_conv_bottom_w_per_m2k=5.0,
+        radiation=True,
+        emissivity=0.9,
+    )
+    overlap_contacts = (
+        full_bottom_tim,
+        ChassisContactSpec(
+            name="cold_plate_bottom_overlap",
+            region=(0.5 * l_mm, 0.5 * l_mm, l_mm, l_mm),
+            sink_temp_c=t_amb_c,
+            layer="BottomLayer",
+            r_tim_m2k_per_w=r_tim,
+        ),
+        ChassisContactSpec(
+            name="cold_plate_top",
+            region=(0.5 * l_mm, 0.5 * l_mm, l_mm, l_mm),
+            sink_temp_c=t_amb_c,
+            layer="TopLayer",
+            r_tim_m2k_per_w=r_tim,
+        ),
+    )
+    model_overlap = CachedThermalModel.from_specs(
+        layers=layers_2,
+        x_coords_mm=x,
+        y_coords_mm=y,
+        dx_mm=dx,
+        dy_mm=dx,
+        ambient_temp_c=t_amb_c,
+        materials=mats_rad,
+        chassis_contacts=overlap_contacts,
+    )
+    assert model_overlap.top_prim_area_m2 is not None
+    assert model_overlap.bot_prim_area_m2 is not None
+    assert float(np.min(model_overlap.top_prim_area_m2)) == 0.0
+    assert float(np.max(model_overlap.top_prim_area_m2)) == 0.0
+    assert float(np.min(model_overlap.bot_prim_area_m2)) == 0.0
+    assert float(np.max(model_overlap.bot_prim_area_m2)) == 0.0
+    res_overlap = model_overlap.solve_with_joule(joule_power_map_w=joule)
+    assert res_overlap.face_convection_heat_w == pytest.approx(0.0, abs=1e-12)
+    assert res_overlap.face_radiation_heat_w == pytest.approx(0.0, abs=1e-12)
+    assert res_overlap.chassis_heat_w == pytest.approx(power_w, rel=1e-6)
+
+    # Inner-layer-only contact must NOT occlude top or bottom exposed face areas
+    layers_3 = [
+        ThermalLayerSpec(name="TopLayer", copper_thickness_m=35e-6, copper_fill=1.0),
+        ThermalLayerSpec(name="Inner1", copper_thickness_m=35e-6, copper_fill=1.0),
+        ThermalLayerSpec(name="BottomLayer", copper_thickness_m=35e-6, copper_fill=1.0),
+    ]
+    inner_contact = ChassisContactSpec(
+        name="inner_thermal_plane",
+        region=(0.5 * l_mm, 0.5 * l_mm, l_mm, l_mm),
+        sink_temp_c=t_amb_c,
+        layer="Inner1",
+        r_tim_m2k_per_w=r_tim,
+    )
+    model_inner = CachedThermalModel.from_specs(
+        layers=layers_3,
+        x_coords_mm=x,
+        y_coords_mm=y,
+        dx_mm=dx,
+        dy_mm=dx,
+        ambient_temp_c=t_amb_c,
+        materials=mats_rad,
+        chassis_contacts=(inner_contact,),
+    )
+    assert model_inner.top_prim_area_m2 is not None
+    assert model_inner.bot_prim_area_m2 is not None
+    assert float(model_inner.top_prim_area_m2.sum()) == pytest.approx(area_m2, rel=1e-12)
+    assert float(model_inner.bot_prim_area_m2.sum()) == pytest.approx(area_m2, rel=1e-12)
+
+
+def _make_coupled_regression_board() -> BoardGeometry:
+    """Minimal 2-layer board with a clean power rail for coupled thermal cache & guard tests."""
+    return BoardGeometry(
+        name="coupled_cache_guard_board",
+        outline=BoardOutline(exterior_mm=((0.0, 0.0), (20.0, 0.0), (20.0, 10.0), (0.0, 10.0))),
+        stackup=[
+            StackupLayer(name="TopLayer", index=1, kind="copper", thickness_m=35e-6),
+            StackupLayer(name="Core", index=2, kind="dielectric", thickness_m=1.5e-3),
+            StackupLayer(name="BottomLayer", index=3, kind="copper", thickness_m=35e-6),
+        ],
+        components=[
+            Component(
+                refdes="U1", component_id="c1", value="SRC", footprint="PAD",
+                layer="TopLayer", x_mm=2.0, y_mm=5.0,
+            ),
+            Component(
+                refdes="U2", component_id="c2", value="SNK", footprint="PAD",
+                layer="TopLayer", x_mm=18.0, y_mm=5.0,
+            ),
+        ],
+        pads=[
+            Pad(
+                refdes="U1", pin="1", net="VCC", layer="TopLayer",
+                x_mm=2.0, y_mm=5.0, width_mm=2.0, height_mm=2.0,
+            ),
+            Pad(
+                refdes="U2", pin="1", net="VCC", layer="TopLayer",
+                x_mm=18.0, y_mm=5.0, width_mm=2.0, height_mm=2.0,
+            ),
+        ],
+        traces=[
+            TraceSegment(
+                net="VCC", layer="TopLayer", start_mm=(2.0, 5.0), end_mm=(18.0, 5.0), width_mm=2.0,
+            ),
+        ],
+    )
+
+
+def test_coupled_thermal_cache_keys_chassis_contacts_and_edge_clamp_layers():
+    """Shared CachedDiscretization cache distinguishes chassis_contacts and edge_clamps[].layers."""
+    board = _make_coupled_regression_board()
+    grid = CachedDiscretization(board, 2.0, 50_000)
+
+    def _run_coupled(env: ThermalEnvironmentIntent):
+        intent = PowerIntent(thermal_env=env)
+        return solve_coupled_electro_thermal_from_board(
+            board=board,
+            net="VCC",
+            source_refs=("U1",),
+            sink_refs=("U2",),
+            v_source=5.0,
+            total_current_a=3.0,
+            intent=intent,
+            ambient_temp_c=25.0,
+            dx_mm=2.0,
+            dy_mm=2.0,
+            discretization=grid,
+            use_cache=True,
+            include_connector_sinks=False,
+            edge_cooling=False,
+        )
+
+    # 1. Sweep chassis_contacts on the same cached BoardDiscretization
+    res_none = _run_coupled(
+        ThermalEnvironmentIntent(
+            convection="constant",
+            h_conv_top_w_per_m2k=10.0,
+            h_conv_bottom_w_per_m2k=10.0,
+            radiation=False,
+            edge_cooling=False,
+        )
+    )
+    poly_list = [[2.0, 2.0], [18.0, 2.0], [18.0, 8.0], [2.0, 8.0]]
+    res_cold = _run_coupled(
+        ThermalEnvironmentIntent(
+            convection="constant",
+            h_conv_top_w_per_m2k=10.0,
+            h_conv_bottom_w_per_m2k=10.0,
+            radiation=False,
+            edge_cooling=False,
+            chassis_contacts=[
+                {
+                    "name": "cold_plate",
+                    "layer": "BottomLayer",
+                    "polygon_mm": poly_list,
+                    "r_tim_m2k_per_w": 1.0e-3,
+                    "sink_temp_c": 10.0,
+                }
+            ],
+        )
+    )
+    res_hot = _run_coupled(
+        ThermalEnvironmentIntent(
+            convection="constant",
+            h_conv_top_w_per_m2k=10.0,
+            h_conv_bottom_w_per_m2k=10.0,
+            radiation=False,
+            edge_cooling=False,
+            chassis_contacts=[
+                {
+                    "name": "cold_plate",
+                    "layer": "BottomLayer",
+                    "polygon_mm": poly_list,
+                    "r_tim_m2k_per_w": 1.0e-3,
+                    "sink_temp_c": 50.0,
+                }
+            ],
+        )
+    )
+    assert res_cold.thermal_result.mean_temp_c < res_none.thermal_result.mean_temp_c - 5.0
+    assert res_hot.thermal_result.mean_temp_c > res_none.thermal_result.mean_temp_c + 10.0
+    assert res_cold.thermal_result.chassis_heat_w > 0.0
+
+    # Equivalent tuple polygon region should reuse the cached thermal model (LRU hit, no rebuild)
+    cached_model_ids_before = {id(entry[0]) for entry in grid._thermal_models.values()}
+    assert len(cached_model_ids_before) == 2
+    res_cold_repeat = _run_coupled(
+        ThermalEnvironmentIntent(
+            convection="constant",
+            h_conv_top_w_per_m2k=10.0,
+            h_conv_bottom_w_per_m2k=10.0,
+            radiation=False,
+            edge_cooling=False,
+            chassis_contacts=[
+                {
+                    "name": "cold_plate",
+                    "layer": "BottomLayer",
+                    "polygon_mm": tuple(tuple(pt) for pt in poly_list),
+                    "r_tim_m2k_per_w": 1.0e-3,
+                    "sink_temp_c": 10.0,
+                }
+            ],
+        )
+    )
+    cached_model_ids_after = {id(entry[0]) for entry in grid._thermal_models.values()}
+    assert cached_model_ids_after == cached_model_ids_before
+    assert res_cold_repeat.thermal_result.mean_temp_c == pytest.approx(
+        res_cold.thermal_result.mean_temp_c, abs=1e-9
+    )
+
+    # 2. Sweep edge_clamps[].layers on the same cached BoardDiscretization
+    res_clamp_top = _run_coupled(
+        ThermalEnvironmentIntent(
+            convection="vacuum",
+            radiation=False,
+            edge_cooling=False,
+            edge_clamps=[
+                {
+                    "start_mm": [0.5, 0.0],
+                    "end_mm": [0.5, 10.0],
+                    "strip_width_mm": 1.5,
+                    "temperature_c": 15.0,
+                    "layers": ["TopLayer"],
+                }
+            ],
+        )
+    )
+    res_clamp_bot = _run_coupled(
+        ThermalEnvironmentIntent(
+            convection="vacuum",
+            radiation=False,
+            edge_cooling=False,
+            edge_clamps=[
+                {
+                    "start_mm": [0.5, 0.0],
+                    "end_mm": [0.5, 10.0],
+                    "strip_width_mm": 1.5,
+                    "temperature_c": 15.0,
+                    "layers": ["BottomLayer"],
+                }
+            ],
+        )
+    )
+    # Clamping only TopLayer vs only BottomLayer must produce distinct layer temperatures
+    top_diff = float(
+        np.max(
+            np.abs(
+                res_clamp_top.thermal_result.temperature_c[0]
+                - res_clamp_bot.thermal_result.temperature_c[0]
+            )
+        )
+    )
+    bot_diff = float(
+        np.max(
+            np.abs(
+                res_clamp_top.thermal_result.temperature_c[1]
+                - res_clamp_bot.thermal_result.temperature_c[1]
+            )
+        )
+    )
+    assert top_diff > 0.1
+    assert bot_diff > 0.1
+
+
+def test_large_grid_m_matrix_skip_guard_blocks_non_ambient_chassis_and_radiation_sinks(monkeypatch):
+    """M-matrix skip guard must not skip thermal re-solves with non-ambient chassis or radiation sinks."""
+    board = _make_coupled_regression_board()
+    orig_from_specs = CachedThermalModel.from_specs
+    orig_solve_with_joule = CachedThermalModel.solve_with_joule
+    solve_calls = 0
+
+    def _patched_from_specs(*args, **kwargs):
+        model = orig_from_specs(*args, **kwargs)
+        # Force the large-grid skip guard threshold (n_grid >= 50_000) without a slow mesh
+        model.n_grid = 50_000
+        return model
+
+    def _counting_solve_with_joule(self, *args, **kwargs):
+        nonlocal solve_calls
+        solve_calls += 1
+        return orig_solve_with_joule(self, *args, **kwargs)
+
+    monkeypatch.setattr(CachedThermalModel, "from_specs", _patched_from_specs)
+    monkeypatch.setattr(CachedThermalModel, "solve_with_joule", _counting_solve_with_joule)
+
+    def _run(env: ThermalEnvironmentIntent):
+        nonlocal solve_calls
+        solve_calls = 0
+        res = solve_coupled_electro_thermal_from_board(
+            board=board,
+            net="VCC",
+            source_refs=("U1",),
+            sink_refs=("U2",),
+            v_source=5.0,
+            total_current_a=1.0,
+            intent=PowerIntent(thermal_env=env),
+            ambient_temp_c=25.0,
+            dx_mm=2.0,
+            dy_mm=2.0,
+            tol_c=5.0e-2,
+            use_cache=True,
+            include_connector_sinks=False,
+            edge_cooling=False,
+        )
+        return res, solve_calls
+
+    # Control: ambient sinks allow the large-grid skip guard to skip step >= 2
+    res_ambient, calls_ambient = _run(
+        ThermalEnvironmentIntent(
+            convection="constant",
+            h_conv_top_w_per_m2k=15.0,
+            h_conv_bottom_w_per_m2k=15.0,
+            radiation=False,
+            edge_cooling=False,
+        )
+    )
+    assert res_ambient.iterations >= 2
+    assert calls_ambient < res_ambient.iterations
+
+    # Non-ambient chassis contact must block the skip guard
+    res_chassis, calls_chassis = _run(
+        ThermalEnvironmentIntent(
+            convection="constant",
+            h_conv_top_w_per_m2k=15.0,
+            h_conv_bottom_w_per_m2k=15.0,
+            radiation=False,
+            edge_cooling=False,
+            chassis_contacts=[
+                {
+                    "name": "cold_plate",
+                    "layer": "BottomLayer",
+                    "rect_mm": [10.0, 5.0, 16.0, 8.0],
+                    "r_tim_m2k_per_w": 5.0e-3,
+                    "sink_temp_c": 10.0,
+                }
+            ],
+        )
+    )
+    assert res_chassis.iterations >= 2
+    assert calls_chassis == res_chassis.iterations
+
+    # Non-ambient radiation_sink_temp_c must block the skip guard
+    res_rad, calls_rad = _run(
+        ThermalEnvironmentIntent(
+            convection="constant",
+            h_conv_top_w_per_m2k=15.0,
+            h_conv_bottom_w_per_m2k=15.0,
+            radiation=True,
+            emissivity=0.85,
+            radiation_sink_temp_c=-100.0,
+            edge_cooling=False,
+        )
+    )
+    assert res_rad.iterations >= 2
+    assert calls_rad == res_rad.iterations
+
+
+@pytest.mark.parametrize("t_rad_c", [80.0, -40.0, 25.0])
+def test_vacuum_zero_power_solids_3d_radiation_equilibrium(t_rad_c: float):
+    """Zero-power coupled 3D solid + PCB in vacuum must equilibrate to T_rad (zeroth law)."""
+    dx = 4.0
+    nx = 5
+    x = np.arange(nx, dtype=np.float64) * dx + 0.5 * dx
+    y = x.copy()
+    t_amb_c = 25.0
+
+    layers = [
+        ThermalLayerSpec(name="TopLayer", copper_thickness_m=35e-6, copper_fill=1.0, z_mm=0.0),
+        ThermalLayerSpec(name="BottomLayer", copper_thickness_m=35e-6, copper_fill=1.0, z_mm=-1.6),
+    ]
+    mats = build_thermal_material_props(
+        ambient_temp_c=t_amb_c,
+        convection="vacuum",
+        radiation=True,
+        emissivity=0.85,
+        radiation_sink_temp_c=t_rad_c,
+    )
+    solid = ThermalSolid3DSpec(
+        name="plastic_housing",
+        box_mm=(4.0, 4.0, 0.0, 16.0, 16.0, 4.0),
+        k_w_per_mk=0.25,
+        rho_cp_j_per_m3k=1.5e6,
+        emissivity=0.85,
+        attach_layer="TopLayer",
+        interface=ThermalInterfaceSpec(t_tim_m=0.2e-3, k_tim_w_per_mk=1.5, r_c1_m2k_per_w=1.0e-5),
+        voxel_size_mm=(4.0, 4.0, 2.0),
+    )
+
+    res = solve_thermal_25d(
+        layers=layers,
+        x_coords_mm=x,
+        y_coords_mm=y,
+        dx_mm=dx,
+        dy_mm=dx,
+        ambient_temp_c=t_amb_c,
+        materials=mats,
+        solids_3d=(solid,),
+        rad_tol_c=1e-6,
+    )
+
+    assert res.boundary_converged
+    assert abs(res.peak_temp_c - t_rad_c) < 1e-3
+    assert abs(res.mean_temp_c - t_rad_c) < 1e-3
+    s_res = res.solid_results["plastic_housing"]
+    assert abs(s_res.peak_temp_c - t_rad_c) < 1e-3
+    assert abs(s_res.mean_temp_c - t_rad_c) < 1e-3
+    assert abs(s_res.min_temp_c - t_rad_c) < 1e-3
+    assert res.solid_convection_heat_w == pytest.approx(0.0, abs=1e-12)
+    assert res.heat_balance_error_w < 1e-9
+
+
+def test_solids_3d_ambient_radiation_sink_parity():
+    """Explicit T_rad == T_amb (d_rad == 0) matches default radiation_sink_temp_c=None."""
+    dx = 4.0
+    nx = 5
+    x = np.arange(nx, dtype=np.float64) * dx + 0.5 * dx
+    y = x.copy()
+    t_amb_c = 25.0
+
+    layers = [
+        ThermalLayerSpec(name="TopLayer", copper_thickness_m=35e-6, copper_fill=1.0, z_mm=0.0),
+        ThermalLayerSpec(name="BottomLayer", copper_thickness_m=35e-6, copper_fill=1.0, z_mm=-1.6),
+    ]
+    solid = ThermalSolid3DSpec(
+        name="al_block",
+        box_mm=(4.0, 4.0, 0.0, 16.0, 16.0, 4.0),
+        k_w_per_mk=120.0,
+        rho_cp_j_per_m3k=2.4e6,
+        emissivity=0.85,
+        attach_layer="TopLayer",
+        interface=ThermalInterfaceSpec(t_tim_m=0.2e-3, k_tim_w_per_mk=3.0, r_c1_m2k_per_w=1.0e-5),
+        voxel_size_mm=(4.0, 4.0, 2.0),
+    )
+    joule = np.full((2, nx, nx), 1.0 / (2 * nx * nx), dtype=np.float64)
+
+    mats_default = build_thermal_material_props(
+        ambient_temp_c=t_amb_c,
+        convection="horizontal",
+        radiation=True,
+        emissivity=0.85,
+        radiation_sink_temp_c=None,
+    )
+    mats_explicit = build_thermal_material_props(
+        ambient_temp_c=t_amb_c,
+        convection="horizontal",
+        radiation=True,
+        emissivity=0.85,
+        radiation_sink_temp_c=t_amb_c,
+    )
+    res_default = solve_thermal_25d(
+        layers=layers,
+        x_coords_mm=x,
+        y_coords_mm=y,
+        dx_mm=dx,
+        dy_mm=dx,
+        joule_power_map_w=joule,
+        ambient_temp_c=t_amb_c,
+        materials=mats_default,
+        solids_3d=(solid,),
+        rad_tol_c=1e-6,
+    )
+    res_explicit = solve_thermal_25d(
+        layers=layers,
+        x_coords_mm=x,
+        y_coords_mm=y,
+        dx_mm=dx,
+        dy_mm=dx,
+        joule_power_map_w=joule,
+        ambient_temp_c=t_amb_c,
+        materials=mats_explicit,
+        solids_3d=(solid,),
+        rad_tol_c=1e-6,
+    )
+
+    assert res_default.boundary_converged and res_explicit.boundary_converged
+    assert res_explicit.peak_temp_c == pytest.approx(res_default.peak_temp_c, abs=1e-9)
+    assert res_explicit.solid_results["al_block"].mean_temp_c == pytest.approx(
+        res_default.solid_results["al_block"].mean_temp_c, abs=1e-9
+    )
+    assert res_explicit.solid_radiation_heat_w == pytest.approx(
+        res_default.solid_radiation_heat_w, abs=1e-9
+    )
+    assert res_explicit.heat_balance_error_w < 1e-6
