@@ -663,3 +663,308 @@ Promise.all(['pass','drop','locked'].map(run)).catch(e=>{console.error(e);proces
 """
     )
     subprocess.run([node, "-e", harness], input=json.dumps(args), text=True, check=True, timeout=20)
+
+
+def _pad_via_board_and_patch(*, with_crossing_gnd: bool = False):
+    from eprjphys.patching.models import AdditivePatch
+
+    board = BoardGeometry(
+        name="pad-via-check",
+        stackup=[
+            StackupLayer("Top", 0, "copper", 35e-6),
+            StackupLayer("Core", 1, "dielectric", 0.8e-3),
+            StackupLayer("Bot", 2, "copper", 35e-6),
+        ],
+        nets={
+            "VCC": NetInfo("VCC", is_power=True),
+            "GND": NetInfo("GND", is_ground=True),
+        },
+        outline=BoardOutline(rect),
+        pads=[Pad("U1", "1", "VCC", "Top", 4.0, 5.0, 0.6, 0.6)],
+        traces=[
+            TraceSegment("GND", "Top", (14.0, 2.0), (18.0, 2.0), 0.3),
+        ],
+    )
+    if with_crossing_gnd:
+        board.traces.append(TraceSegment("GND", "Top", (5.0, 3.0), (5.0, 7.0), 0.25))
+    patch = AdditivePatch(
+        patch_id="pad-via-1",
+        kind=PatchKind.ADD_PAD_VIA,
+        net="VCC",
+        layer="Top->Bot",
+        params={
+            "x_mm": 6.0,
+            "y_mm": 5.0,
+            "pad_mm": 0.6,
+            "drill_mm": 0.3,
+            "start_layer": "Top",
+            "end_layer": "Bot",
+            "stub_layer": "Top",
+            "stub_width_mm": 0.3,
+            "stub_points_mm": [(4.0, 5.0), (6.0, 5.0)],
+        },
+    )
+    return board, patch
+
+
+def test_gap1a_verify_patch_clearance_rejects_pad_via_stub_crossing_foreign_trace():
+    from eprjphys.patching.generator import PatchConstraints, verify_patch_clearance
+
+    clear_board, patch = _pad_via_board_and_patch(with_crossing_gnd=False)
+    assert verify_patch_clearance(clear_board, patch, PatchConstraints(clearance_mm=0.15)) == (
+        True,
+        "ok",
+    )
+
+    blocked_board, patch = _pad_via_board_and_patch(with_crossing_gnd=True)
+    ok, reason = verify_patch_clearance(blocked_board, patch, PatchConstraints(clearance_mm=0.15))
+    assert not ok
+    assert "foreign_copper_clearance" in reason
+
+    bad_stub = replace(patch, params={**patch.params, "stub_points_mm": None})
+    assert verify_patch_clearance(clear_board, bad_stub, PatchConstraints(clearance_mm=0.15)) == (
+        False,
+        "invalid_stub",
+    )
+
+
+def test_gap1b_joint_transaction_rejects_dropped_or_mismatched_pad_via_stub():
+    from eprjphys.patching.generator import PatchConstraints
+    from eprjphys.patching.joint_transaction import transact
+
+    board, patch = _pad_via_board_and_patch(with_crossing_gnd=False)
+
+    class StubDropAdapter:
+        def __init__(self, src: BoardGeometry, *, drop_stub: bool = False, wrong_width: bool = False):
+            self.state = deepcopy(src)
+            self.drop_stub = drop_stub
+            self.wrong_width = wrong_width
+
+        def run_drc(self):
+            return DrcReport(passed=True)
+
+        def apply_patch(self, p):
+            if self.drop_stub:
+                self.state.vias.append(
+                    Via(
+                        p.net,
+                        p.params["x_mm"],
+                        p.params["y_mm"],
+                        p.params["drill_mm"],
+                        p.params["pad_mm"],
+                        p.params["start_layer"],
+                        p.params["end_layer"],
+                    )
+                )
+            else:
+                self.state, _ = apply_patches_to_geometry(self.state, [p])
+                if self.wrong_width:
+                    self.state.traces[-1] = replace(self.state.traces[-1], width_mm=0.2)
+
+        def rollback_patch(self, p):
+            self.state = deepcopy(board)
+
+    # Dropped stub must fail readback and never commit.
+    drop_adapter = StubDropAdapter(board, drop_stub=True)
+    drop_gate = PatchGate(drop_adapter, target_id="gap1b-drop")
+    res_drop, _ = transact(
+        board, [patch], PatchConstraints(), gate=drop_gate, read_board=lambda: deepcopy(drop_adapter.state)
+    )
+    assert res_drop["status"] != "committed"
+    assert res_drop["native_readback"] != "pass"
+    assert drop_gate.guard.is_isolated("gap1b-drop")
+
+    # Wrong stub width must also fail readback.
+    width_adapter = StubDropAdapter(board, wrong_width=True)
+    width_gate = PatchGate(width_adapter, target_id="gap1b-width")
+    res_width, _ = transact(
+        board, [patch], PatchConstraints(), gate=width_gate, read_board=lambda: deepcopy(width_adapter.state)
+    )
+    assert res_width["status"] != "committed"
+    assert res_width["native_readback"] != "pass"
+    assert width_gate.guard.is_isolated("gap1b-width")
+
+    # Complete via + stub write passes readback and commits cleanly.
+    ok_adapter = StubDropAdapter(board)
+    ok_gate = PatchGate(ok_adapter, target_id="gap1b-ok")
+    res_ok, _ = transact(
+        board, [patch], PatchConstraints(), gate=ok_gate, read_board=lambda: deepcopy(ok_adapter.state)
+    )
+    assert res_ok["status"] == "committed"
+    assert res_ok["native_readback"] == "pass"
+
+
+def test_gap2a_find_trace_index_rejects_distant_fallback_and_accepts_bounded_probe(
+    enable_trace_widening,
+):
+    from eprjphys.patching.models import AdditivePatch
+    from eprjphys.patching.virtual_apply import find_trace_index
+
+    traces = [TraceSegment("VCC", "Top", (0.0, 0.0), (5.0, 0.0), 0.3)]
+    assert (
+        find_trace_index(
+            traces, "VCC", "Top", {"start_mm": (120.0, 120.0), "end_mm": (125.0, 120.0)}
+        )
+        is None
+    )
+    assert find_trace_index(traces, "VCC", "Top", {"x_mm": 2.5, "y_mm": 0.1}) == 0
+    assert find_trace_index(traces, "VCC", "Top", {"x_mm": 2.5, "y_mm": 1.0}) is None
+
+    board = coupon()
+    board.traces = list(traces)
+    far_widen = AdditivePatch(
+        "widen-far",
+        PatchKind.WIDEN_TRACE,
+        "VCC",
+        "Top",
+        {"start_mm": (120.0, 120.0), "end_mm": (125.0, 120.0), "target_width_mm": 0.6},
+    )
+    trial, summary = apply_patches_to_geometry(board, [far_widen])
+    assert summary.skipped_patches == (("widen-far", "trace_not_found"),)
+    assert trial.traces[0].width_mm == 0.3
+
+
+def test_gap2b_apply_add_via_rejects_overlapping_foreign_via_and_checks_layer_span():
+    from eprjphys.patching.models import AdditivePatch
+
+    board = coupon()
+    board.nets["GND"] = NetInfo("GND", is_ground=True)
+    board.vias = [Via("GND", 5.0, 5.0, 0.3, 0.6, "Top", "Bot")]
+
+    same_pos_foreign = AdditivePatch(
+        "vcc-short",
+        PatchKind.ADD_CURRENT_VIA,
+        "VCC",
+        "Top->Bot",
+        {"x_mm": 5.0, "y_mm": 5.0, "pad_mm": 0.6, "drill_mm": 0.3},
+    )
+    overlap_foreign = AdditivePatch(
+        "vcc-overlap",
+        PatchKind.ADD_CURRENT_VIA,
+        "VCC",
+        "Top->Bot",
+        {"x_mm": 5.4, "y_mm": 5.0, "pad_mm": 0.6, "drill_mm": 0.3},
+    )
+    same_net_dup = AdditivePatch(
+        "gnd-dup",
+        PatchKind.ADD_CURRENT_VIA,
+        "GND",
+        "Top->Bot",
+        {"x_mm": 5.0, "y_mm": 5.0, "pad_mm": 0.6, "drill_mm": 0.3},
+    )
+    trial, summary = apply_patches_to_geometry(
+        board, [same_pos_foreign, overlap_foreign, same_net_dup]
+    )
+    assert summary.skipped_patches == (
+        ("vcc-short", "foreign_via_conflict"),
+        ("vcc-overlap", "foreign_via_conflict"),
+        ("gnd-dup", "duplicate_via"),
+    )
+    assert len(trial.vias) == 1
+
+    # Disjoint blind/buried layer spans at the same XY do not physically overlap.
+    board4 = BoardGeometry(
+        name="4layer",
+        stackup=[
+            StackupLayer("Top", 0, "copper", 35e-6),
+            StackupLayer("In1", 1, "copper", 35e-6),
+            StackupLayer("In2", 2, "copper", 35e-6),
+            StackupLayer("Bot", 3, "copper", 35e-6),
+        ],
+        nets={"VCC": NetInfo("VCC", is_power=True), "GND": NetInfo("GND", is_ground=True)},
+        outline=BoardOutline(rect),
+        vias=[Via("GND", 5.0, 5.0, 0.2, 0.4, "Top", "In1")],
+    )
+    disjoint = AdditivePatch(
+        "vcc-buried",
+        PatchKind.ADD_CURRENT_VIA,
+        "VCC",
+        "In2->Bot",
+        {
+            "x_mm": 5.0,
+            "y_mm": 5.0,
+            "pad_mm": 0.4,
+            "drill_mm": 0.2,
+            "start_layer": "In2",
+            "end_layer": "Bot",
+        },
+    )
+    trial4, summary4 = apply_patches_to_geometry(board4, [disjoint])
+    assert not summary4.skipped_patches
+    assert len(trial4.vias) == 2
+
+
+def test_gap3_rollback_and_commit_detect_non_target_collateral_tampering():
+    from eprjphys.patching.generator import PatchConstraints
+    from eprjphys.patching.joint_transaction import transact
+    from eprjphys.patching.models import AdditivePatch
+
+    board = BoardGeometry(
+        name="collateral-check",
+        stackup=[
+            StackupLayer("Top", 0, "copper", 35e-6),
+            StackupLayer("Core", 1, "dielectric", 0.8e-3),
+            StackupLayer("Bot", 2, "copper", 35e-6),
+        ],
+        nets={"VCC": NetInfo("VCC", is_power=True), "GND": NetInfo("GND", is_ground=True)},
+        outline=BoardOutline(rect),
+        traces=[TraceSegment("GND", "Top", (12.0, 2.0), (18.0, 2.0), 0.3)],
+    )
+    patch = AdditivePatch(
+        "vcc-via",
+        PatchKind.ADD_CURRENT_VIA,
+        "VCC",
+        "Top->Bot",
+        {
+            "x_mm": 5.0,
+            "y_mm": 5.0,
+            "pad_mm": 0.6,
+            "drill_mm": 0.3,
+            "start_layer": "Top",
+            "end_layer": "Bot",
+        },
+    )
+
+    class TamperingAdapter:
+        def __init__(self, src: BoardGeometry, *, mode: str):
+            self.src = deepcopy(src)
+            self.state = deepcopy(src)
+            self.mode = mode
+            self.applied = False
+
+        def run_drc(self):
+            if self.mode == "rollback_tamper":
+                # Baseline passes, post-apply fails to force rollback, post-rollback passes.
+                return DrcReport(passed=not self.applied)
+            return DrcReport(passed=True)
+
+        def apply_patch(self, p):
+            self.state, _ = apply_patches_to_geometry(self.state, [p])
+            self.applied = True
+            if self.mode == "commit_tamper":
+                self.state.traces[0] = replace(self.state.traces[0], width_mm=0.99)
+
+        def rollback_patch(self, p):
+            self.state = deepcopy(self.src)
+            self.applied = False
+            if self.mode == "rollback_tamper":
+                # Target via is removed, but an unrelated GND trace is silently corrupted.
+                self.state.traces[0] = replace(self.state.traces[0], width_mm=0.99)
+
+    rb_adapter = TamperingAdapter(board, mode="rollback_tamper")
+    rb_gate = PatchGate(rb_adapter, target_id="gap3-rollback")
+    res_rb, _ = transact(
+        board, [patch], PatchConstraints(), gate=rb_gate, read_board=lambda: deepcopy(rb_adapter.state)
+    )
+    assert res_rb["status"] == "uncertain"
+    assert rb_gate.guard.is_isolated("gap3-rollback")
+
+    cm_adapter = TamperingAdapter(board, mode="commit_tamper")
+    cm_gate = PatchGate(cm_adapter, target_id="gap3-commit")
+    res_cm, _ = transact(
+        board, [patch], PatchConstraints(), gate=cm_gate, read_board=lambda: deepcopy(cm_adapter.state)
+    )
+    assert res_cm["status"] == "uncertain"
+    assert res_cm["native_readback"] == "fail"
+    assert cm_gate.guard.is_isolated("gap3-commit")
+
