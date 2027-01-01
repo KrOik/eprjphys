@@ -257,7 +257,7 @@ def test_get_jobs_list_returns_active_recent_and_cors():
         thread.join(3)
 
 
-@pytest.mark.unit
+@pytest.mark.integration
 def test_bridge_serve_forever_poll_interval_defaults(monkeypatch):
     from http.server import ThreadingHTTPServer
     from types import SimpleNamespace

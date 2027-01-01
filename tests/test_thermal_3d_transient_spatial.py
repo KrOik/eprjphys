@@ -364,6 +364,7 @@ def test_trial_volume_key_isolation_and_unknown_key_errors() -> None:
         thermal_study.clear_thermal_study_cache()
 
 
+@pytest.mark.integration
 def test_mcp_and_bridge_forward_3d_and_transient_params() -> None:
     """Verify Bridge handlers and MCP tools forward volume_key, z_mm, time_s, snapshot_index."""
     from eprjphys.orchestration.board_cache import compute_geometry_hash, load_board_cached

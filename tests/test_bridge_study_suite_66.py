@@ -51,6 +51,7 @@ def _post_json(url: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         return err.code, json.loads(err.read().decode("utf-8"))
 
 
+@pytest.mark.integration
 def test_wave66_channel_loss_endpoint() -> None:
     server = BridgeServer(("127.0.0.1", 0))
     with _serve(server) as base_url:
@@ -65,6 +66,7 @@ def test_wave66_channel_loss_endpoint() -> None:
         assert len(res["tier_comparisons"]) == 4
 
 
+@pytest.mark.integration
 def test_wave66_via_fill_endpoint() -> None:
     server = BridgeServer(("127.0.0.1", 0))
     with _serve(server) as base_url:
@@ -78,6 +80,7 @@ def test_wave66_via_fill_endpoint() -> None:
         assert res["recommended_fill"] == "solid_cu_vippo"
 
 
+@pytest.mark.integration
 def test_wave66_emi_filter_endpoint() -> None:
     server = BridgeServer(("127.0.0.1", 0))
     with _serve(server) as base_url:

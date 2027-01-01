@@ -362,6 +362,7 @@ def _board(*xs):
     )
 
 
+@pytest.mark.integration
 @pytest.mark.numerical
 @pytest.mark.integration
 def test_one_via_can_fix_two_transitions_but_not_an_adjacent_void():
@@ -403,6 +404,7 @@ def test_one_via_can_fix_two_transitions_but_not_an_adjacent_void():
     assert sum(bool(row["fix_patch_ids"]) for row in _return_violations(worker, limited)) == 2
 
 
+@pytest.mark.integration
 @pytest.mark.numerical
 @pytest.mark.integration
 @pytest.mark.parametrize("case", ["single", "duplicate", "isolated", "keepout", "edge", "spacing"])
