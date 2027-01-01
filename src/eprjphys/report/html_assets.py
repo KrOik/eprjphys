@@ -268,6 +268,53 @@ HTML_REPORT_CSS: str = (
       font-size: 0.76rem;
       color: var(--text-muted);
     }
+    .split-legend {
+      margin: 10px 0 4px;
+      padding: 8px 10px;
+      border: 1px solid var(--border-seam);
+      border-radius: var(--radius);
+      background: var(--bg-recessed);
+      font-size: 0.78rem;
+      color: var(--text-secondary);
+    }
+    .split-legend-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px 10px;
+    }
+    .split-legend-items {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 12px;
+    }
+    .split-legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .split-swatch {
+      display: inline-block;
+      flex: 0 0 auto;
+    }
+    .split-swatch-line {
+      width: 14px;
+      height: 3px;
+      border-radius: 2px;
+      background: #f87171;
+    }
+    .split-swatch-via {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #38bdf8;
+      border: 1.5px solid #0f172a;
+    }
+    #split-count {
+      color: var(--text-primary);
+    }
     .kpi-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
@@ -427,6 +474,15 @@ HTML_REPORT_CSS: str = (
     table.si-sortable th[data-sort] .sort-btn:focus-visible { outline-offset: -2px; }
     tr.row-fail td:first-child { box-shadow: inset 3px 0 0 var(--verdict-fail); }
     tr.row-pass td:first-child { box-shadow: inset 3px 0 0 var(--verdict-pass); }
+    td.filter-empty-cell {
+      text-align: center;
+      padding: 14px 12px;
+    }
+    .filter-reset-btn {
+      margin-left: 10px;
+      padding: 3px 10px;
+      font-size: 0.8rem;
+    }
     @media print {
       body {
         background: var(--bg-recessed);
@@ -449,7 +505,7 @@ HTML_REPORT_APP_JS: str = r"""
         { key: "ir_drop_mv", label: "直流压降", unit: "mV" },
         { key: "current_density_a_per_mm2", label: "电流密度 |J|", unit: "A/mm²" },
         { key: "temp_rise_c", label: "温升 ΔT", unit: "°C" },
-        { key: "return_path_splits", label: "回流跨分割", unit: "mm" }
+        { key: "return_path_splits", label: "回流跨分割", unit: "处" }
       ];
 
       // Precompute 256-entry little-endian RGBA LUT matching EDS Inferno heat ramp.
@@ -677,9 +733,28 @@ HTML_REPORT_APP_JS: str = r"""
       }
 
       const roNoteEl = document.getElementById("ro-note");
+      const scalarLegendEl = document.getElementById("scalar-legend");
+      const splitLegendEl = document.getElementById("split-legend");
+      const splitCountEl = document.getElementById("split-count");
 
       function setLiveStatus(msg) {
         if (roNoteEl) roNoteEl.textContent = msg;
+      }
+
+      function resetHoverReadout() {
+        hoverEvt = null;
+        const rx = document.getElementById("ro-x");
+        const ry = document.getElementById("ro-y");
+        const rv = document.getElementById("ro-val");
+        if (rx) rx.textContent = "-";
+        if (ry) ry.textContent = "-";
+        if (rv) rv.textContent = "-";
+      }
+
+      function ensureSplitsOverlayEnabled() {
+        showSplits = true;
+        const togSplitsEl = document.getElementById("tog-splits");
+        if (togSplitsEl) togSplitsEl.checked = true;
       }
 
       function renderTabs() {
@@ -711,6 +786,8 @@ HTML_REPORT_APP_JS: str = r"""
             const prevMode = activeMode;
             activeLayerIdx = idx;
             activeMode = resolveAvailableMode(layer, activeMode);
+            if (activeMode === "return_path_splits") ensureSplitsOverlayEnabled();
+            resetHoverReadout();
             renderTabs();
             scheduleDraw();
             const modeMeta = MODES.find((m) => m.key === activeMode) || MODES[0];
@@ -742,6 +819,8 @@ HTML_REPORT_APP_JS: str = r"""
             btn.addEventListener("click", () => {
               if (!isModeAvailable(activeLayerObj(), m.key)) return;
               activeMode = m.key;
+              if (activeMode === "return_path_splits") ensureSplitsOverlayEnabled();
+              resetHoverReadout();
               renderTabs();
               scheduleDraw();
               const layerObj = activeLayerObj();
@@ -884,6 +963,8 @@ HTML_REPORT_APP_JS: str = r"""
         document.getElementById("cb-unit").textContent = modeMeta.unit;
 
         if (!layerObj) {
+          if (scalarLegendEl) scalarLegendEl.hidden = false;
+          if (splitLegendEl) splitLegendEl.hidden = true;
           document.getElementById("cb-min").textContent = "-";
           document.getElementById("cb-max").textContent = "-";
           document.getElementById("cb-unit").textContent = "-";
@@ -898,6 +979,9 @@ HTML_REPORT_APP_JS: str = r"""
           activeMode === "return_path_splits"
             ? null
             : (layerObj.fields && layerObj.fields[activeMode]);
+        const isSplitMode = activeMode === "return_path_splits";
+        if (scalarLegendEl) scalarLegendEl.hidden = isSplitMode;
+        if (splitLegendEl) splitLegendEl.hidden = !isSplitMode;
         let shouldDrawOverlays = true;
         if (isNonEmptyGrid(grid)) {
           const raster = getRaster(activeLayerIdx, activeMode, grid);
@@ -920,14 +1004,18 @@ HTML_REPORT_APP_JS: str = r"""
             canvas.height * zoom
           );
           ctx.restore();
-        } else if (activeMode === "return_path_splits") {
+        } else if (isSplitMode) {
           document.getElementById("cb-min").textContent = "0";
           const nCrossings = Array.isArray(data.crossings) ? data.crossings.length : 0;
           document.getElementById("cb-max").textContent = String(nCrossings);
+          if (splitCountEl) splitCountEl.textContent = nCrossings + " 处";
           canvas.setAttribute(
             "aria-label",
-            layerObj.layer + " " + modeMeta.label + "热力图，" +
-            nCrossings + " 处跨分割，缩放 " + zoom.toFixed(1) + "x"
+            showSplits
+              ? layerObj.layer + " " + modeMeta.label + "视图，" +
+                nCrossings + " 处跨分割，缩放 " + zoom.toFixed(1) + "x"
+              : layerObj.layer + " " + modeMeta.label + "视图：已隐藏跨分割标记（共 " +
+                nCrossings + " 处），请勾选跨分割以显示"
           );
           ctx.strokeStyle = "#1e293b";
           ctx.lineWidth = 1;
@@ -942,6 +1030,24 @@ HTML_REPORT_APP_JS: str = r"""
             ctx.moveTo(0, (canvas.height * j) / 5);
             ctx.lineTo(canvas.width, (canvas.height * j) / 5);
             ctx.stroke();
+          }
+          if (!showSplits) {
+            ctx.save();
+            const notice = "已隐藏跨分割标记，请勾选上方“跨分割”以显示";
+            ctx.font = "14px sans-serif";
+            const tw = ctx.measureText(notice).width + 28;
+            const bx = (canvas.width - tw) * 0.5;
+            const by = canvas.height * 0.5 - 18;
+            ctx.fillStyle = "rgba(15, 23, 42, 0.9)";
+            ctx.fillRect(bx, by, tw, 36);
+            ctx.strokeStyle = "#475569";
+            ctx.lineWidth = 1;
+            ctx.strokeRect(bx, by, tw, 36);
+            ctx.fillStyle = "#e2e8f0";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText(notice, canvas.width * 0.5, canvas.height * 0.5);
+            ctx.restore();
           }
         } else {
           shouldDrawOverlays = false;
@@ -1227,7 +1333,16 @@ HTML_REPORT_APP_JS: str = r"""
         el.addEventListener("change", () => { setter(Boolean(el.checked)); scheduleDraw(); });
       };
       bindToggle("tog-hotspots", (v) => { showHotspots = v; });
-      bindToggle("tog-splits", (v) => { showSplits = v; });
+      bindToggle("tog-splits", (v) => {
+        showSplits = v;
+        if (activeMode === "return_path_splits") {
+          setLiveStatus(
+            v
+              ? "已显示回流跨分割标记。"
+              : "当前处于回流跨分割模式，已隐藏跨分割标记；请重新勾选“跨分割”以显示。"
+          );
+        }
+      });
       bindToggle("tog-patch-vias", (v) => { showPatchVias = v; });
 
       const btnTheme = document.getElementById("btn-theme-toggle");
@@ -1275,13 +1390,52 @@ HTML_REPORT_APP_JS: str = r"""
         const tableId = bar.getAttribute("data-filter-table");
         const table = tableId ? document.getElementById(tableId) : null;
         if (!table || !table.tBodies[0]) return;
+        const tbody = table.tBodies[0];
         const input = bar.querySelector("input.table-search");
         const failOnly = bar.querySelector("input[data-fail-only]");
         const countEl = bar.querySelector("[data-filter-count]");
+        const getColSpan = () => {
+          const headerRow = table.tHead && table.tHead.rows[0];
+          if (headerRow && headerRow.cells.length > 0) return headerRow.cells.length;
+          const firstDataRow = Array.from(tbody.rows).find(
+            (r) => !r.classList.contains("filter-empty-row") && r.cells.length > 1
+          );
+          return firstDataRow ? firstDataRow.cells.length : 1;
+        };
+        let emptyRow = tbody.querySelector("tr.filter-empty-row");
+        const ensureEmptyRow = () => {
+          if (emptyRow) return emptyRow;
+          emptyRow = document.createElement("tr");
+          emptyRow.className = "filter-empty-row";
+          emptyRow.hidden = true;
+          const td = document.createElement("td");
+          td.colSpan = getColSpan();
+          td.className = "filter-empty-cell";
+          const msg = document.createElement("span");
+          msg.className = "muted";
+          msg.textContent = "没有符合当前筛选条件的行。";
+          const resetBtn = document.createElement("button");
+          resetBtn.type = "button";
+          resetBtn.className = "ctrl-btn filter-reset-btn";
+          resetBtn.textContent = "清除筛选";
+          resetBtn.addEventListener("click", () => {
+            if (input) input.value = "";
+            if (failOnly) failOnly.checked = false;
+            applyFilter();
+            if (input) input.focus();
+          });
+          td.appendChild(msg);
+          td.appendChild(resetBtn);
+          emptyRow.appendChild(td);
+          tbody.appendChild(emptyRow);
+          return emptyRow;
+        };
         const applyFilter = () => {
           const q = (input ? input.value : "").trim().toLowerCase();
           const onlyBad = Boolean(failOnly && failOnly.checked);
-          const rows = Array.from(table.tBodies[0].rows).filter((r) => r.cells.length > 1);
+          const rows = Array.from(tbody.rows).filter(
+            (r) => !r.classList.contains("filter-empty-row") && r.cells.length > 1
+          );
           let shown = 0;
           for (let i = 0; i < rows.length; i++) {
             const r = rows[i];
@@ -1290,6 +1444,15 @@ HTML_REPORT_APP_JS: str = r"""
             const vis = matchText && matchFail;
             r.hidden = !vis;
             if (vis) shown++;
+          }
+          if (rows.length > 0 && shown === 0) {
+            const er = ensureEmptyRow();
+            er.hidden = false;
+            if (er.parentNode === tbody && tbody.lastElementChild !== er) {
+              tbody.appendChild(er);
+            }
+          } else if (emptyRow) {
+            emptyRow.hidden = true;
           }
           if (countEl) countEl.textContent = shown + " / " + rows.length + " 行";
         };
@@ -1308,7 +1471,10 @@ HTML_REPORT_APP_JS: str = r"""
             const colIdx = typeof th.cellIndex === "number" && th.cellIndex >= 0
               ? th.cellIndex
               : fallbackIdx;
-            const rows = Array.from(tbody.rows).filter((r) => r.cells.length > 1);
+            const emptyRow = tbody.querySelector("tr.filter-empty-row");
+            const rows = Array.from(tbody.rows).filter(
+              (r) => !r.classList.contains("filter-empty-row") && r.cells.length > 1
+            );
             const numeric = th.getAttribute("data-sort") === "num";
             const dir = th.getAttribute("data-dir") === "asc" ? "desc" : "asc";
             headers.forEach((h) => {
@@ -1334,6 +1500,7 @@ HTML_REPORT_APP_JS: str = r"""
             });
             const frag = document.createDocumentFragment();
             rows.forEach((r) => frag.appendChild(r));
+            if (emptyRow) frag.appendChild(emptyRow);
             tbody.appendChild(frag);
           });
         });
