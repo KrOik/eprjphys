@@ -1335,9 +1335,13 @@ def test_bridge_intent_path_validation_security(
     eprj_yaml_path = repo_root / ".eprjphys" / "evil.yaml"
 
     symlink_file = repo_root / "link-intent.yaml"
-    symlink_file.symlink_to(outside_yaml)
     symlink_dir = repo_root / "link-dir"
-    symlink_dir.symlink_to(outside_dir)
+    can_symlink = True
+    try:
+        symlink_file.symlink_to(outside_yaml)
+        symlink_dir.symlink_to(outside_dir, target_is_directory=True)
+    except OSError:
+        can_symlink = False
 
     origin_headers = {
         "Origin": "https://pro.lceda.cn",
@@ -1399,16 +1403,23 @@ def test_bridge_intent_path_validation_security(
             {**base_post, "repo_root": str(repo_root), "intent_path": "..\\outside\\escape.yaml"},
             # Absolute path escaping repo_root
             {**base_post, "repo_root": str(repo_root), "intent_path": str(outside_dir / "escape2.yaml")},
-            # Symlink target file
-            {**base_post, "repo_root": str(repo_root), "intent_path": str(symlink_file)},
-            # Symlinked parent directory escaping repo_root
-            {**base_post, "repo_root": str(repo_root), "intent_path": str(symlink_dir / "escaped.yaml")},
             # Protected metadata directories (.git and .eprjphys)
             {**base_post, "repo_root": str(repo_root), "intent_path": str(git_yaml_path)},
             {**base_post, "repo_root": str(repo_root), "intent_path": str(eprj_yaml_path)},
             # Null byte
             {**base_post, "repo_root": str(repo_root), "intent_path": "bad\x00.yaml"},
         ]
+        if can_symlink:
+            bad_post_cases.extend(
+                [
+                    {**base_post, "repo_root": str(repo_root), "intent_path": str(symlink_file)},
+                    {
+                        **base_post,
+                        "repo_root": str(repo_root),
+                        "intent_path": str(symlink_dir / "escaped.yaml"),
+                    },
+                ]
+            )
         for payload in bad_post_cases:
             st, _, _ = _http(
                 f"{base_url}/api/v1/intent",
@@ -1431,11 +1442,16 @@ def test_bridge_intent_path_validation_security(
             {"repo_root": str(repo_root), "intent_path": "notes.txt"},
             {"repo_root": str(repo_root), "intent_path": "../outside/external.yaml"},
             {"repo_root": str(repo_root), "intent_path": str(outside_yaml)},
-            {"repo_root": str(repo_root), "intent_path": str(symlink_file)},
-            {"repo_root": str(repo_root), "intent_path": str(symlink_dir / "external.yaml")},
             {"repo_root": str(repo_root), "intent_path": ".git/hooks/evil.yaml"},
             {"repo_root": str(repo_root), "intent_path": ".eprjphys/evil.yaml"},
         ]
+        if can_symlink:
+            bad_get_cases.extend(
+                [
+                    {"repo_root": str(repo_root), "intent_path": str(symlink_file)},
+                    {"repo_root": str(repo_root), "intent_path": str(symlink_dir / "external.yaml")},
+                ]
+            )
         for params in bad_get_cases:
             st, _, _ = _http(
                 f"{base_url}/api/intent?{urllib.parse.urlencode(params)}",
