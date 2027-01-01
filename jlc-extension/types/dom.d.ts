@@ -1336,6 +1336,9 @@ interface PanelTags {
   "wsRevStepNext": "button";
   "wsRevStepPrev": "button";
   "wsRevSwap": "button";
+  "wsRevSwipeCenter": "button";
+  "wsRevSwipeLeft": "button";
+  "wsRevSwipeRight": "button";
   "wsRevToggleDrawer": "button";
   "wsRevToggleFilters": "button";
   "wsaRevA": "select";

@@ -453,11 +453,29 @@ body.wb-standard .ws-rev-adv-only {
   top: var(--sp-2);
   left: var(--sp-2);
   right: var(--sp-2);
+  align-items: center;
   justify-content: space-between;
+  gap: var(--sp-2);
   pointer-events: none;
-  z-index: 5;
+  z-index: 9;
 }
 .ws-rev-swipe-tags.show { display: flex; }
+
+.ws-rev-swipe-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius);
+  background: var(--bg-header);
+  border: 1px solid var(--border-control);
+  box-shadow: var(--shadow-pop);
+  pointer-events: auto;
+}
+.ws-rev-swipe-controls .btn {
+  min-width: 24px;
+  padding: 2px 6px;
+}
 
 .ws-rev-pane-tag {
   display: inline-flex;
@@ -484,6 +502,15 @@ body.wb-standard .ws-rev-adv-only {
   cursor: ew-resize;
 }
 .ws-rev-swipe-handle.show { display: block; }
+.ws-rev-swipe-handle:focus-visible {
+  outline: none;
+  background: var(--int-focus);
+}
+.ws-rev-swipe-handle:focus-visible .ws-rev-swipe-knob {
+  outline: 2px solid var(--int-focus);
+  outline-offset: 2px;
+  box-shadow: var(--int-focus-ring);
+}
 
 .ws-rev-swipe-knob {
   position: absolute;

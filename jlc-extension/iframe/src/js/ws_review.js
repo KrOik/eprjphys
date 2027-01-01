@@ -2445,9 +2445,19 @@
             renderDiffOverlay(ctx, diff, w, h);
           }
         } else if (mode === 'swipe') {
-          const splitX = Math.round(w * (state.vcs.swipeFrac || 0.5));
+          const swipeFrac = state.vcs.swipeFrac || 0.5;
+          const splitX = Math.round(w * swipeFrac);
           const handle = revUi.panel && revUi.panel.querySelector('#wsRevSwipeHandle');
-          if (handle) handle.style.left = splitX + 'px';
+          if (handle) {
+            handle.style.left = splitX + 'px';
+            const swipePct = Math.round(Math.max(5, Math.min(95, swipeFrac * 100)));
+            if (revUi.swipeSlider && typeof revUi.swipeSlider.syncAria === 'function') {
+              revUi.swipeSlider.syncAria(swipePct);
+            } else {
+              handle.setAttribute('aria-valuenow', String(swipePct));
+              handle.setAttribute('aria-valuetext', 'A ' + swipePct + '% / B ' + (100 - swipePct) + '%');
+            }
+          }
           const baseDraw = getCachedLayerDraw('base', diff, w, h, tw, th, dpr);
           const headDraw = getCachedLayerDraw('head', diff, w, h, tw, th, dpr);
           ctx.save();
@@ -2786,9 +2796,9 @@
         }
       }
       const btnBar = revUi.panel.querySelector('#wsRevIsolateBtn');
-      if (btnBar) btnBar.classList.toggle('active', Boolean(iso.active && target));
+      if (btnBar) EDS.syncToggleButton(btnBar, Boolean(iso.active && target));
       const btnSearch = revUi.panel.querySelector('#wsRevIsolateSearch');
-      if (btnSearch) btnSearch.classList.toggle('active', Boolean(iso.active && iso.source === 'search'));
+      if (btnSearch) EDS.syncToggleButton(btnSearch, Boolean(iso.active && iso.source === 'search'));
     }
 
     function toggleRulerMode(forceState) {
@@ -2801,7 +2811,7 @@
       }
       if (revUi.panel) {
         const btn = revUi.panel.querySelector('#wsRevRuler');
-        if (btn) btn.classList.toggle('active', r.active);
+        if (btn) EDS.syncToggleButton(btn, r.active);
         const stage = revUi.panel.querySelector('#wsRevStage');
         if (stage) stage.classList.toggle('measuring', r.active);
       }
@@ -4127,11 +4137,11 @@
                 '<input type="number" id="wsRevMoveTol" class="jlc-rules-cell-input" style="width:66px;" step="0.01" min="0" max="5" value="' + escapeHtml(String(state.vcs.moveToleranceMm != null ? state.vcs.moveToleranceMm : 0.05)) + '" />' +
               '</label>' +
               '<button type="button" class="btn btn-xs" id="wsRevFit">适配视图</button>' +
-              '<button type="button" class="btn btn-xs' + (state.vcs.diffOnly ? ' active' : '') + '" id="wsRevDiffOnly">仅变更</button>' +
-              '<button type="button" class="btn btn-xs' + (revUi.showLabels ? ' active' : '') + '" id="wsRevLabels">位号</button>' +
-              '<button type="button" class="btn btn-xs' + (revUi.pinMode ? ' active' : '') + '" id="wsRevPinMode" title="开启后点击画布任意坐标添加空间批注图钉">图钉批注</button>' +
-              '<button type="button" class="btn btn-xs' + (iso.active && isoTarget ? ' active' : '') + '" id="wsRevIsolateBtn" title="隔离当前选中 ECN 的网络/位号（Esc 清除）">隔离</button>' +
-              '<button type="button" class="btn btn-xs' + (ruler.active ? ' active' : '') + '" id="wsRevRuler" title="点对点测距 (快捷键 M)">测距</button>' +
+              '<button type="button" class="btn btn-xs' + (state.vcs.diffOnly ? ' active' : '') + '" id="wsRevDiffOnly" aria-pressed="' + (state.vcs.diffOnly ? 'true' : 'false') + '">仅变更</button>' +
+              '<button type="button" class="btn btn-xs' + (revUi.showLabels ? ' active' : '') + '" id="wsRevLabels" aria-pressed="' + (revUi.showLabels ? 'true' : 'false') + '">位号</button>' +
+              '<button type="button" class="btn btn-xs' + (revUi.pinMode ? ' active' : '') + '" id="wsRevPinMode" aria-pressed="' + (revUi.pinMode ? 'true' : 'false') + '" title="开启后点击画布任意坐标添加空间批注图钉">图钉批注</button>' +
+              '<button type="button" class="btn btn-xs' + (iso.active && isoTarget ? ' active' : '') + '" id="wsRevIsolateBtn" aria-pressed="' + (iso.active && isoTarget ? 'true' : 'false') + '" title="隔离当前选中 ECN 的网络/位号（Esc 清除）">隔离</button>' +
+              '<button type="button" class="btn btn-xs' + (ruler.active ? ' active' : '') + '" id="wsRevRuler" aria-pressed="' + (ruler.active ? 'true' : 'false') + '" title="点对点测距 (快捷键 M)">测距</button>' +
               '<button type="button" class="btn btn-xs ws-rev-adv-only' + (!revUi.filtersCollapsed ? ' active' : '') + '" id="wsRevToggleFilters" aria-controls="wsRevFilters" aria-expanded="' + String(!revUi.filtersCollapsed) + '" title="收起或展开图层筛选条">' + (revUi.filtersCollapsed ? '展开筛选 ▾' : '收起筛选 ▴') + '</button>' +
             '</div>' +
           '</div>' +
@@ -4166,28 +4176,41 @@
           '</div>' +
 
           '<div id="wsRevStage" class="ws-rev-stage' + (revUi.pinMode ? ' pin-mode' : '') + (ruler.active ? ' measuring' : '') + '">' +
-            '<canvas id="wsRevCanvas" class="ws-rev-canvas' + (mode === 'side-by-side' ? ' is-hidden' : '') + '"></canvas>' +
+            '<canvas id="wsRevCanvas" class="ws-rev-canvas' + (mode === 'side-by-side' ? ' is-hidden' : '') + '" role="img" tabindex="0" aria-label="PCB 设计差异对比画布"></canvas>' +
             '<div id="wsRevSplit" class="ws-rev-split' + (mode === 'side-by-side' ? ' show' : '') + '">' +
               '<div class="ws-rev-pane">' +
-                '<canvas id="wsRevCanvasA" class="ws-rev-canvas"></canvas>' +
+                '<canvas id="wsRevCanvasA" class="ws-rev-canvas" role="img" tabindex="0" aria-label="基准版本 A 对比画布"></canvas>' +
                 '<span class="ws-rev-pane-tag">' + EDS.RoleBadge('A') + escapeHtml(shortRef(state.vcs.diffBaseRef)) + '</span>' +
               '</div>' +
               '<div class="ws-rev-pane">' +
-                '<canvas id="wsRevCanvasB" class="ws-rev-canvas"></canvas>' +
+                '<canvas id="wsRevCanvasB" class="ws-rev-canvas" role="img" tabindex="0" aria-label="目标版本 B 对比画布"></canvas>' +
                 '<span class="ws-rev-pane-tag">' + EDS.RoleBadge('B') + escapeHtml(shortRef(state.vcs.diffHeadRef)) + '</span>' +
               '</div>' +
             '</div>' +
             '<div id="wsRevSwipeTags" class="ws-rev-swipe-tags' + (mode === 'swipe' && diff ? ' show' : '') + '">' +
               '<span class="ws-rev-pane-tag">' + EDS.RoleBadge('A') + escapeHtml(shortRef(state.vcs.diffBaseRef)) + '（左）</span>' +
+              '<div class="ws-rev-swipe-controls" role="group" aria-label="对比分割线单点调节">' +
+                '<button type="button" class="btn btn-xs" id="wsRevSwipeLeft" title="分割线向左移动" aria-label="分割线向左移动">◀</button>' +
+                '<button type="button" class="btn btn-xs" id="wsRevSwipeCenter" title="分割线居中 (50%)" aria-label="分割线居中 50%">50%</button>' +
+                '<button type="button" class="btn btn-xs" id="wsRevSwipeRight" title="分割线向右移动" aria-label="分割线向右移动">▶</button>' +
+              '</div>' +
               '<span class="ws-rev-pane-tag">' + EDS.RoleBadge('B') + escapeHtml(shortRef(state.vcs.diffHeadRef)) + '（右）</span>' +
             '</div>' +
-            '<div id="wsRevSwipeHandle" class="ws-rev-swipe-handle' + (mode === 'swipe' && diff ? ' show' : '') + '" title="拖动对比 A 与 B">' +
-              '<div class="ws-rev-swipe-knob">⇄</div>' +
+            '<div id="wsRevSwipeHandle" class="ws-rev-swipe-handle' + (mode === 'swipe' && diff ? ' show' : '') + '" role="slider" tabindex="0" aria-orientation="horizontal" aria-valuemin="5" aria-valuemax="95" aria-valuenow="' + Math.round(Math.max(5, Math.min(95, (state.vcs.swipeFrac || 0.5) * 100))) + '" aria-valuetext="A ' + Math.round(Math.max(5, Math.min(95, (state.vcs.swipeFrac || 0.5) * 100))) + '% / B ' + (100 - Math.round(Math.max(5, Math.min(95, (state.vcs.swipeFrac || 0.5) * 100)))) + '%" aria-label="对比分割线位置" title="拖动或使用方向键对比 A 与 B">' +
+              '<div class="ws-rev-swipe-knob" aria-hidden="true">⇄</div>' +
             '</div>' +
             '<div id="wsRevHud" class="ws-rev-hud"></div>' +
             '<div id="wsRevPinComposer" class="ws-rev-pin-composer">' +
               '<div class="ws-rev-pin-composer-hdr"><span>添加图钉批注</span><span id="wsRevPinCoord"></span></div>' +
-              '<textarea id="wsRevPinInput" class="ws-rev-textarea" rows="3" placeholder="输入审查意见…"></textarea>' +
+              EDS.FormField({
+                id: 'wsRevPinInput',
+                tag: 'textarea',
+                label: '审查意见',
+                srOnly: true,
+                className: 'ws-rev-textarea',
+                placeholder: '输入审查意见…',
+                attrs: { rows: '3' },
+              }) +
               '<div class="ws-rev-inline-row">' +
                 '<button type="button" class="btn btn-xs btn-primary" id="wsRevPinSave">保存图钉</button>' +
                 '<button type="button" class="btn btn-xs" id="wsRevPinCancel">取消</button>' +
@@ -4501,28 +4524,31 @@
       }
       const diffOnlyBtn = panel.querySelector('#wsRevDiffOnly');
       if (diffOnlyBtn) {
+        EDS.syncToggleButton(diffOnlyBtn, Boolean(state.vcs.diffOnly));
         diffOnlyBtn.addEventListener('click', () => {
           const nextDiffOnly = !state.vcs.diffOnly;
           resolveDeps().AppStore.patchVcs({ diffOnly: nextDiffOnly });
-          diffOnlyBtn.classList.toggle('active', nextDiffOnly);
+          EDS.syncToggleButton(diffOnlyBtn, nextDiffOnly);
           invalidateOffscreenCaches(false);
           scheduleDraw();
         });
       }
       const labelsBtn = panel.querySelector('#wsRevLabels');
       if (labelsBtn) {
+        EDS.syncToggleButton(labelsBtn, Boolean(revUi.showLabels));
         labelsBtn.addEventListener('click', () => {
           revUi.showLabels = !revUi.showLabels;
-          labelsBtn.classList.toggle('active', revUi.showLabels);
+          EDS.syncToggleButton(labelsBtn, revUi.showLabels);
           invalidateOffscreenCaches(false);
           scheduleDraw();
         });
       }
       const pinModeBtn = panel.querySelector('#wsRevPinMode');
       if (pinModeBtn) {
+        EDS.syncToggleButton(pinModeBtn, Boolean(revUi.pinMode));
         pinModeBtn.addEventListener('click', () => {
           revUi.pinMode = !revUi.pinMode;
-          pinModeBtn.classList.toggle('active', revUi.pinMode);
+          EDS.syncToggleButton(pinModeBtn, revUi.pinMode);
           const stageEl = panel.querySelector('#wsRevStage');
           if (stageEl) stageEl.classList.toggle('pin-mode', revUi.pinMode);
           if (!revUi.pinMode) {
@@ -5112,6 +5138,11 @@
 
       const cvA = panel.querySelector('#wsRevCanvasA');
       const cvB = panel.querySelector('#wsRevCanvasB');
+      if (typeof EDS !== 'undefined' && EDS && typeof EDS.attachCanvasSemantics === 'function') {
+        EDS.attachCanvasSemantics(cv, { label: 'PCB 设计差异对比画布', focusable: true });
+        if (cvA) EDS.attachCanvasSemantics(cvA, { label: '基准版本 A 对比画布', focusable: true });
+        if (cvB) EDS.attachCanvasSemantics(cvB, { label: '目标版本 B 对比画布', focusable: true });
+      }
       const boundCanvases = [cv, cvA, cvB].filter(Boolean);
       let cachedStageRect = null;
       const cachedCanvasRects = new WeakMap();
@@ -5142,6 +5173,10 @@
         window.addEventListener('scroll', invalidateRects, { passive: true, capture: true });
       }
       revUi.disposeCanvasInteraction = () => {
+        if (revUi.swipeSlider && typeof revUi.swipeSlider.destroy === 'function') {
+          revUi.swipeSlider.destroy();
+        }
+        revUi.swipeSlider = null;
         for (let i = 0; i < cancelPendingMoves.length; i++) {
           cancelPendingMoves[i]();
         }
@@ -5461,15 +5496,88 @@
           if (coordEl) coordEl.textContent = 'X ' + wx.toFixed(2) + ' mm  Y ' + wy.toFixed(2) + ' mm';
           scheduleDraw();
         }, { passive: false });
+
+        targetCv.addEventListener('keydown', (ev) => {
+          if (!state.vcs.diffData) return;
+          if (ev.defaultPrevented || ev.isComposing || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+          const shortcutsApi = (typeof EDS !== 'undefined' && EDS && EDS.Shortcuts)
+            || (typeof globalThis !== 'undefined' && globalThis.__EDS_SHORTCUTS__)
+            || null;
+          if (shortcutsApi && typeof shortcutsApi.isEditableTarget === 'function') {
+            if (shortcutsApi.isEditableTarget(ev.target)) return;
+          }
+          if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight' || ev.key === 'ArrowUp' || ev.key === 'ArrowDown') {
+            ev.preventDefault();
+            const panStep = ev.shiftKey ? 120 : 40;
+            const dx = ev.key === 'ArrowLeft' ? panStep : (ev.key === 'ArrowRight' ? -panStep : 0);
+            const dy = ev.key === 'ArrowUp' ? -panStep : (ev.key === 'ArrowDown' ? panStep : 0);
+            pushRevHist();
+            resolveDeps().AppStore.patchVcs({
+              diffTargetCam: null,
+              diffCam: Object.assign({}, state.vcs.diffCam, {
+                ox: (state.vcs.diffCam.ox || 0) + dx,
+                oy: (state.vcs.diffCam.oy || 0) + dy,
+              }),
+            });
+            pushRevHist();
+            scheduleDraw();
+            return;
+          }
+          if (ev.key === '+' || ev.key === '=' || ev.code === 'NumpadAdd' || ev.key === '-' || ev.code === 'NumpadSubtract') {
+            ev.preventDefault();
+            const zoomIn = ev.key === '+' || ev.key === '=' || ev.code === 'NumpadAdd';
+            const rect = targetCv.getBoundingClientRect();
+            const cw = rect.width || targetCv.clientWidth || targetCv.width || 400;
+            const ch = rect.height || targetCv.clientHeight || targetCv.height || 300;
+            const sx = cw * 0.5;
+            const sy = ch * 0.5;
+            const [wx, wy] = screenToWorld(sx, sy, ch);
+            const factor = zoomIn ? 1.25 : 1 / 1.25;
+            const nextScale = Math.max(0.4, Math.min(240, (state.vcs.diffCam.scale || 1) * factor));
+            pushRevHist();
+            resolveDeps().AppStore.patchVcs({
+              diffTargetCam: null,
+              diffCam: Object.assign({}, state.vcs.diffCam, {
+                scale: nextScale,
+                ox: sx - wx * nextScale,
+                oy: (ch - sy) - wy * nextScale,
+              }),
+            });
+            pushRevHist();
+            scheduleDraw();
+            return;
+          }
+          if (ev.key === '0' || ev.code === 'Digit0' || ev.code === 'Numpad0') {
+            ev.preventDefault();
+            pushRevHist();
+            resolveDeps().AppStore.patchVcs({ diffFocusBox: null }, { silent: true });
+            fitBbox(state.vcs.diffBoardBbox, true);
+            pushRevHist();
+            scheduleDraw();
+          }
+        });
       };
 
       boundCanvases.forEach(bindSingleCanvas);
 
       if (swipeHandle) {
-        swipeHandle.addEventListener('mousedown', (ev) => {
-          ev.stopPropagation();
-          revUi.swipeDragging = true;
-        });
+        if (typeof EDS !== 'undefined' && EDS && typeof EDS.attachSwipeSlider === 'function') {
+          revUi.swipeSlider = EDS.attachSwipeSlider(swipeHandle, {
+            trackEl: stage,
+            min: 5,
+            max: 95,
+            defaultValue: 50,
+            value: Math.round(Math.max(5, Math.min(95, (state.vcs.swipeFrac || 0.5) * 100))),
+            label: '对比分割线位置',
+            stepLeftBtn: panel.querySelector('#wsRevSwipeLeft'),
+            centerBtn: panel.querySelector('#wsRevSwipeCenter'),
+            stepRightBtn: panel.querySelector('#wsRevSwipeRight'),
+            onChange: (_pct, frac) => {
+              resolveDeps().AppStore.patchVcs({ swipeFrac: frac }, { silent: true });
+              scheduleDraw();
+            },
+          });
+        }
       }
     }
 
