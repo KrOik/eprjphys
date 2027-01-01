@@ -1840,7 +1840,8 @@ def _stage(data, stage, include_thermal_resistance=None):
 
 
 def thermal_trial(board, data, get_grid, dc=None, *, pinout=None, stage=None,
-                  include_thermal_resistance=None, geometry_hash=None, force_refresh=False):
+                  include_thermal_resistance=None, geometry_hash=None, force_refresh=False,
+                  intent: PowerIntent | None = None, scenario_key: str | None = None):
     """Solve temperature alone or return a complete study, reusing the last working point."""
     from eprjphys.core.vault_crypto import vault_key_fingerprint
     from eprjphys.orchestration.board_cache import compute_geometry_hash
@@ -1849,12 +1850,21 @@ def thermal_trial(board, data, get_grid, dc=None, *, pinout=None, stage=None,
     stage = _stage(data, stage, include_thermal_resistance)
     tolerance = _number(data.get("mesh_tolerance_c", 1.0), "网格温差容差", 0.01, 5)
     metadata_board = _merge_pinout_into_components(board, pinout)
-    signature = (vault_key_fingerprint(), geometry_hash or compute_geometry_hash(board),
+    geom_hash = geometry_hash or compute_geometry_hash(board)
+    signature = (vault_key_fingerprint(), geom_hash,
                  _components_digest(board), _active_grid_budget())
+    resolved_scenario_key = scenario_key or compute_thermal_scenario_key(
+        board,
+        data,
+        dc,
+        geometry_hash=geom_hash,
+        pinout=pinout,
+        intent=intent,
+    )
     projection = []
     trial = _thermal_trial(board, data, get_grid, dc, metadata_board, signature=signature,
                            resistance=stage != "temperature", projection=projection,
-                           refresh=force_refresh)
+                           refresh=force_refresh, scenario_key=resolved_scenario_key)
     selected = {r["refdes"]: r for r in trial["devices"]}
     is_transient = data.get("mode", "steady") == "transient"
     mesh_pending = (not is_transient) and stage == "temperature" and data.get("mesh_check", False)
@@ -2299,7 +2309,8 @@ def _trial_heat_sources(board, devices, raw, metadata):
 
 
 def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=False,
-                   signature=None, projection=None, resistance=True, refresh=False):
+                   signature=None, projection=None, resistance=True, refresh=False,
+                   scenario_key: str | None = None):
     """Map trial devices without updating the stored intent or the IR analysis."""
     for flag in (
         "radiation",
@@ -2776,14 +2787,16 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
     fields = []
     displayed = result.peak_map_c if result.peak_map_c is not None else result.temperature_c
     origin_mm = [float(xx[0] - dx / 2), float(yy[0] - dx / 2)]
-    if not comparison:
-        geom_key = (
-            str(signature[1])
-            if isinstance(signature, tuple) and len(signature) >= 2 and signature[1]
-            else ""
-        )
+    geom_key = (
+        str(signature[1])
+        if isinstance(signature, tuple) and len(signature) >= 2 and signature[1]
+        else ""
+    )
+    resolved_scenario_key = str(scenario_key or "").strip()
+    if not comparison and resolved_scenario_key:
         _store_spatial_volume(
-            geom_key,
+            resolved_scenario_key,
+            geometry_hash=geom_key,
             layer_names=tuple(layer_names),
             layer_z_mm=tuple(layer_z_mm),
             origin_mm=(origin_mm[0], origin_mm[1]),
@@ -2808,6 +2821,8 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
             )
         )
     out_payload = dict(
+        geometry_hash=geom_key,
+        scenario_key=resolved_scenario_key,
         devices=rows,
         fields=fields,
         layer_names=list(layer_names),
@@ -2969,8 +2984,9 @@ MAX_SPATIAL_SAMPLES = 512
 
 
 def _store_spatial_volume(
-    geometry_hash: str,
+    scenario_key: str,
     *,
+    geometry_hash: str = "",
     layer_names: tuple[str, ...],
     layer_z_mm: tuple[float, ...],
     origin_mm: tuple[float, float],
@@ -2981,13 +2997,16 @@ def _store_spatial_volume(
     board_mask: np.ndarray | None = None,
     ambient_temp_c: float = 25.0,
 ) -> None:
+    key = str(scenario_key or "").strip()
+    if not key:
+        return
     if temperature_c.ndim != 3 or temperature_c.size == 0 or nx <= 0 or ny <= 0 or dx_mm <= 0:
         return
     if int(temperature_c.size) > _MAX_CACHED_TRIAL_FIELD_SAMPLES * 4:
         return
-    key = geometry_hash or "__latest__"
     entry = {
-        "geometry_hash": geometry_hash,
+        "scenario_key": key,
+        "geometry_hash": str(geometry_hash or "").strip(),
         "layer_names": tuple(str(n) for n in layer_names),
         "layer_z_mm": tuple(float(z) for z in layer_z_mm),
         "origin_mm": (float(origin_mm[0]), float(origin_mm[1])),
@@ -3052,7 +3071,8 @@ def _volume_from_trial_payload(payload: Mapping[str, Any]) -> dict[str, Any] | N
     if not grids:
         return None
     return {
-        "geometry_hash": str(payload.get("geometry_hash") or ""),
+        "scenario_key": str(payload.get("scenario_key") or "").strip(),
+        "geometry_hash": str(payload.get("geometry_hash") or "").strip(),
         "layer_names": tuple(layer_names),
         "layer_z_mm": tuple(layer_z),
         "origin_mm": (float(origin[0]), float(origin[1])),
@@ -3065,23 +3085,52 @@ def _volume_from_trial_payload(payload: Mapping[str, Any]) -> dict[str, Any] | N
     }
 
 
-def resolve_cached_thermal_volume(geometry_hash: str | None = None) -> dict[str, Any] | None:
-    """Resolve the cached multilayer thermal volume from _THERMAL_SPATIAL_CACHE or _THERMAL_TRIAL_CACHE."""
-    with _THERMAL_CACHE_LOCK:
-        if geometry_hash:
-            hit = _THERMAL_SPATIAL_CACHE.get(geometry_hash)
-            if hit is not None:
-                _THERMAL_SPATIAL_CACHE.move_to_end(geometry_hash)
+def resolve_cached_thermal_volume(
+    geometry_hash: str | None = None,
+    *,
+    scenario_key: str | None = None,
+) -> dict[str, Any] | None:
+    """Resolve the cached multilayer thermal volume by exact scenario key or strict geometry hash."""
+    geom = str(geometry_hash or "").strip()
+    if scenario_key is not None:
+        scen = str(scenario_key or "").strip()
+        if not scen:
+            return None
+        with _THERMAL_CACHE_LOCK:
+            hit = _THERMAL_SPATIAL_CACHE.get(scen)
+            if hit is not None and (not geom or hit.get("geometry_hash") == geom):
+                _THERMAL_SPATIAL_CACHE.move_to_end(scen)
                 return hit
-        elif _THERMAL_SPATIAL_CACHE:
-            last_key = next(reversed(_THERMAL_SPATIAL_CACHE))
-            return _THERMAL_SPATIAL_CACHE[last_key]
-        # Fallback: inspect _THERMAL_TRIAL_CACHE (most recent first) for direct cache hits.
+            # Fallback: inspect _THERMAL_TRIAL_CACHE (most recent first) for exact scenario match.
+            for key in reversed(_THERMAL_TRIAL_CACHE):
+                vol = _volume_from_trial_payload(_THERMAL_TRIAL_CACHE[key])
+                if (
+                    vol is not None
+                    and vol["scenario_key"] == scen
+                    and bool(vol["geometry_hash"])
+                    and (not geom or vol["geometry_hash"] == geom)
+                ):
+                    return vol
+        return None
+
+    if not geom:
+        return None
+    with _THERMAL_CACHE_LOCK:
+        hit = _THERMAL_SPATIAL_CACHE.get(geom)
+        if hit is not None:
+            _THERMAL_SPATIAL_CACHE.move_to_end(geom)
+            return hit
+        for key in reversed(_THERMAL_SPATIAL_CACHE):
+            entry = _THERMAL_SPATIAL_CACHE[key]
+            if entry.get("geometry_hash") == geom:
+                _THERMAL_SPATIAL_CACHE.move_to_end(key)
+                return entry
+        # Fallback: inspect _THERMAL_TRIAL_CACHE (most recent first) for strict non-empty match.
         for key in reversed(_THERMAL_TRIAL_CACHE):
             vol = _volume_from_trial_payload(_THERMAL_TRIAL_CACHE[key])
-            if vol is not None and (
-                not geometry_hash or not vol["geometry_hash"] or vol["geometry_hash"] == geometry_hash
-            ):
+            if vol is None or not vol["geometry_hash"]:
+                continue
+            if vol["geometry_hash"] == geom or (vol["scenario_key"] and vol["scenario_key"] == geom):
                 return vol
     return None
 
@@ -3463,6 +3512,50 @@ def cached_thermal_catalog(
     return computed
 
 
+def compute_thermal_scenario_key(
+    board,
+    data: Mapping[str, Any] | None = None,
+    dc=None,
+    *,
+    geometry_hash: str,
+    pinout: Any = None,
+    intent: PowerIntent | None = None,
+) -> str:
+    """Compute one shared composite scenario digest for thermal trial and spatial caches."""
+    from eprjphys.core.vault_crypto import vault_key_fingerprint
+
+    raw_data = data if data is not None else {}
+    trial_params = {
+        k: v
+        for k, v in raw_data.items()
+        if k not in {
+            "stage", "include_thermal_resistance", "priority", "supersede_key",
+            "board_token", "force_refresh", "target_client_id", "target_document_uuid",
+            "response_detail",
+        }
+    }
+    if "airflow" not in trial_params and "airflow_m_per_s" in trial_params:
+        trial_params["airflow"] = trial_params.pop("airflow_m_per_s")
+    if isinstance(trial_params.get("devices"), list) and all(
+        isinstance(d, Mapping) for d in trial_params["devices"]
+    ):
+        trial_params["devices"] = sorted(
+            trial_params["devices"], key=lambda d: str(d.get("refdes") or "")
+        )
+    return _json_digest(
+        {
+            "v": vault_key_fingerprint(),
+            "g": geometry_hash,
+            "c": _components_digest(board),
+            "p": _pinout_digest(pinout),
+            "i": _intent_digest(intent),
+            "b": _active_grid_budget(),
+            "t": trial_params,
+            "dc": dc,
+        }
+    )
+
+
 def cached_thermal_trial(
     board,
     data: Mapping[str, Any],
@@ -3481,39 +3574,16 @@ def cached_thermal_trial(
     The keyword overrides data["stage"]. "resistance" and "full" populate
     the same complete entry. A preview defers any requested grid refinement.
     """
-    from eprjphys.core.vault_crypto import vault_key_fingerprint
-
     stage = _stage(data, stage, include_thermal_resistance)
-    trial_params = {
-        k: v
-        for k, v in data.items()
-        if k not in {
-            "stage", "include_thermal_resistance", "priority", "supersede_key",
-            "board_token", "force_refresh", "target_client_id", "target_document_uuid",
-            "response_detail",
-        }
-    }
-    if "airflow" not in trial_params and "airflow_m_per_s" in trial_params:
-        trial_params["airflow"] = trial_params.pop("airflow_m_per_s")
-    if isinstance(trial_params.get("devices"), list) and all(
-        isinstance(d, Mapping) for d in trial_params["devices"]
-    ):
-        trial_params["devices"] = sorted(
-            trial_params["devices"], key=lambda d: str(d.get("refdes") or "")
-        )
-    key = _json_digest(
-        {
-            "v": vault_key_fingerprint(),
-            "g": geometry_hash,
-            "c": _components_digest(board),
-            "p": _pinout_digest(pinout),
-            "i": _intent_digest(intent),
-            "b": _active_grid_budget(),
-            "t": trial_params,
-            "dc": dc,
-        }
+    scenario_key = compute_thermal_scenario_key(
+        board,
+        data,
+        dc,
+        geometry_hash=geometry_hash,
+        pinout=pinout,
+        intent=intent,
     )
-    full_key = key
+    full_key = scenario_key
     preview_key = full_key + ":temperature"
     preview = stage == "temperature"
     key = preview_key if preview else full_key
@@ -3524,8 +3594,18 @@ def cached_thermal_trial(
                 if hit is not None:
                     _THERMAL_TRIAL_CACHE.move_to_end(candidate)
                     return _clone_trial_response(hit)
-    computed = thermal_trial(board, dict(data), get_grid, dc, pinout=pinout, stage=stage,
-                             geometry_hash=geometry_hash, force_refresh=force_refresh)
+    computed = thermal_trial(
+        board,
+        dict(data),
+        get_grid,
+        dc,
+        pinout=pinout,
+        stage=stage,
+        geometry_hash=geometry_hash,
+        force_refresh=force_refresh,
+        intent=intent,
+        scenario_key=scenario_key,
+    )
     field_samples = sum(len(f.get("temp_c") or ()) for f in computed.get("fields") or ())
     if isinstance(computed.get("transient"), Mapping):
         field_samples += sum(
