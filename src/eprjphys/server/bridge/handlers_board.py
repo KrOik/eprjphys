@@ -1340,6 +1340,24 @@ class BoardController(DomainController):
                 return dict(ok=True, board_token=entry.board_token, **get_catalog())
             try:
                 eff_data = thermal_options(data, entry.intent, get_catalog)
+                if any(eff_data.get(k) for k in ("step_path", "obj_path", "kicad_3dmodel_dirs")):
+                    import tempfile
+
+                    from eprjphys.orchestration.thermal_inputs import validate_thermal_3d_paths
+
+                    allowed_roots: list[Path] = []
+                    if getattr(entry, "managed_workspace_root", None):
+                        allowed_roots.append(Path(entry.managed_workspace_root))
+                    if getattr(entry, "managed_board_path", None):
+                        allowed_roots.append(Path(entry.managed_board_path).parent)
+                    if getattr(board, "source_path", None):
+                        allowed_roots.append(Path(board.source_path).parent)
+                    allowed_roots.extend((Path.cwd(), Path(tempfile.gettempdir())))
+                    eff_data = validate_thermal_3d_paths(
+                        eff_data,
+                        allowed_roots=allowed_roots,
+                        base_dir=allowed_roots[0],
+                    )
                 dc = None
                 if eff_data.get("joule"):
                     terminals = _resolve_cached_rail_inputs(entry, eff_data)

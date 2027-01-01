@@ -352,6 +352,7 @@ class BoardGeometry:
     # Verified legacy pad label -> unique native PCB NET spelling.
     net_aliases: dict[str, str] = field(default_factory=dict)
     superseded_pad_net_count: int = 0
+    source_path: str | None = None
 
     def net_class(self, net: str) -> NetClassSpec | None:
         return next((c for c in self.net_classes if net in c.nets), None)

@@ -1679,7 +1679,43 @@
         onStatus,
       });
     }
+    function renderSolid3dTable() {
+      const solids = Array.isArray(result?.solid_3d_results) ? result.solid_3d_results : [];
+      const warns = Array.isArray(result?.solid_3d_warnings) ? result.solid_3d_warnings : [];
+      const warnHtml = warns.length
+        ? `<div class="th-3d-warnings"><strong>3D 实体告警 (${warns.length})</strong><ul>${warns.map(w => `<li>${esc(String(w))}</li>`).join('')}</ul></div>`
+        : '';
+      if (!solids.length) {
+        return warnHtml + '<p>' + (busy ? '正在求解 3D 实体温度场…' : '暂无 3D 实体导热结果。请在上方「3D 导热」栏配置 STEP/OBJ 路径或启用 KiCad 封装 3D 发现后重新求解。') + '</p>';
+      }
+      const rowsHtml = solids.map(s => {
+        const names = Array.isArray(s.solid_names) ? s.solid_names.join(', ') : '';
+        const sWarns = Array.isArray(s.warnings) && s.warnings.length ? s.warnings.join('; ') : '—';
+        return `<tr>` +
+          `<td class="th-mono">${esc(s.refdes || '—')}</td>` +
+          `<td>${esc(names || '—')}</td>` +
+          `<td class="th-mono">${Number.isFinite(s.voxel_count) ? s.voxel_count : '—'}</td>` +
+          `<td class="th-mono">${Number.isFinite(s.peak_temp_c) ? fmt(s.peak_temp_c, 2) + ' °C' : '—'}</td>` +
+          `<td class="th-mono">${Number.isFinite(s.mean_temp_c) ? fmt(s.mean_temp_c, 2) + ' °C' : '—'}</td>` +
+          `<td class="th-mono">${Number.isFinite(s.die_peak_temp_c) ? fmt(s.die_peak_temp_c, 2) + ' °C' : '—'}</td>` +
+          `<td class="th-mono">${Number.isFinite(s.pcb_contact_temp_c) ? fmt(s.pcb_contact_temp_c, 2) + ' °C' : '—'}</td>` +
+          `<td class="th-mono">${Number.isFinite(s.pcb_contact_area_mm2) ? fmt(s.pcb_contact_area_mm2, 2) + ' mm²' : '—'}</td>` +
+          `<td class="th-mono">${Number.isFinite(s.heat_to_board_w) ? fmt(s.heat_to_board_w, 3) + ' W' : '—'}</td>` +
+          `<td class="th-mono">${Number.isFinite(s.heat_to_ambient_w) ? fmt(s.heat_to_ambient_w, 3) + ' W' : '—'}</td>` +
+          `<td>${esc(sWarns)}</td>` +
+          `</tr>`;
+      }).join('');
+      return warnHtml +
+        `<table class="th-table"><thead><tr>` +
+        `<th>位号/实体</th><th>几何体</th><th>体素</th><th>峰值温度</th><th>均温</th><th>芯片结温</th><th>PCB 接触温</th><th>接触面积</th><th>导至 PCB</th><th>散至环境</th><th>诊断</th>` +
+        `</tr></thead><tbody>${rowsHtml}</tbody></table>`;
+    }
     function rank() {
+      if (table==='solid3d') {
+        $('thTable').innerHTML=renderSolid3dTable();
+        syncTableExportButtons(false);
+        return;
+      }
       if (table==='transient') {
         $('thTable').innerHTML=renderTransientChart();
         syncTableExportButtons(Boolean($('thTable')?.querySelector('svg')));
@@ -1919,8 +1955,21 @@
       if ($('thInitialTempWrap')) $('thInitialTempWrap').hidden=($('thInitialState')?.value || 'ambient')!=='scalar';
       if ($('thTabTransient')) $('thTabTransient').hidden=!isTr && result?.mode!=='transient';
       if (!isTr && result?.mode!=='transient' && table==='transient') table='rank';
+      const hasSolid3d = Boolean(
+        (Array.isArray(result?.solid_3d_results) && result.solid_3d_results.length) ||
+        (Array.isArray(result?.solid_3d_warnings) && result.solid_3d_warnings.length)
+      );
+      if ($('thTabSolid3d')) $('thTabSolid3d').hidden=!hasSolid3d;
+      if (!hasSolid3d && table==='solid3d') table='rank';
+      if ($('th3dSummary')) {
+        const sCount = Array.isArray(result?.solid_3d_results) ? result.solid_3d_results.length : 0;
+        const wCount = Array.isArray(result?.solid_3d_warnings) ? result.solid_3d_warnings.length : 0;
+        $('th3dSummary').textContent = (hasSolid3d && !resultStale && !state.boardDirty)
+          ? `已耦合 ${sCount} 个 3D 实体${wCount ? ` · ${wCount} 条告警` : ''}`
+          : '';
+      }
       // Catalog loading restores board-specific defaults. Do not accept edits it would overwrite.
-      for (const field of root().querySelectorAll('.th-controls input, .th-controls select, #thForcedBar input, #thForcedBar select, #thTransientBar input, #thTransientBar select, #thPhysics input')) {
+      for (const field of root().querySelectorAll('.th-controls input, .th-controls select, #thForcedBar input, #thForcedBar select, #thTransientBar input, #thTransientBar select, #th3dBar input, #thPhysics input')) {
         /** @type {HTMLInputElement | HTMLSelectElement} */ (field).disabled = !scene;
       }
       if ($('thMeshCheck') && isTr) /** @type {HTMLInputElement} */ ($('thMeshCheck')).disabled = true;
@@ -2102,6 +2151,31 @@
       }
       if (edgeClamps.length) {
         req.edge_clamps=structuredClone(edgeClamps);
+      }
+      const stepPath = String(/** @type {HTMLInputElement | null} */ ($('thStepPath'))?.value || '').trim();
+      const objPath = String(/** @type {HTMLInputElement | null} */ ($('thObjPath'))?.value || '').trim();
+      const discoverKicad = Boolean(/** @type {HTMLInputElement | null} */ ($('thDiscoverKicad'))?.checked);
+      const kicadDirsRaw = String(/** @type {HTMLInputElement | null} */ ($('thKicad3dDirs'))?.value || '').trim();
+      if (stepPath) req.step_path = stepPath;
+      if (objPath) req.obj_path = objPath;
+      if (discoverKicad) req.discover_kicad_models = true;
+      if (kicadDirsRaw) {
+        const dirs = kicadDirsRaw.split(',').map(s => s.trim()).filter(Boolean);
+        if (dirs.length) req.kicad_3dmodel_dirs = dirs;
+      }
+      const timThick = optNum('thTimThickMm');
+      const timK = optNum('thTimK');
+      if (timThick != null || timK != null) {
+        if (timThick != null && (!Number.isFinite(timThick) || timThick < 0 || timThick > 50)) {
+          throw new Error('TIM 厚度需在 0 ~ 50 mm 之间。');
+        }
+        if (timK != null && (!Number.isFinite(timK) || timK <= 0 || timK > 500)) {
+          throw new Error('TIM 导热系数需在 0 ~ 500 W/(m·K) 之间。');
+        }
+        req.solid_3d_tim = {
+          thickness_mm: timThick ?? 0,
+          k_w_per_mk: timK ?? 3.0,
+        };
       }
       if (conv==='forced' || conv==='constant') {
         if (conv==='forced') {
@@ -2504,7 +2578,11 @@
         render();
         return;
       }
-      if (['thDurationS','thNSteps','thInitialState','thInitialTempC','thSnapshots'].includes(input.id)) {
+      if (['thStepPath','thObjPath','thDiscoverKicad','thKicad3dDirs','thTimThickMm','thTimK'].includes(input.id)) {
+        afterParamEdit();
+        return;
+      }
+      if (input.id==='thDurationS' || ['thNSteps','thInitialState','thInitialTempC','thSnapshots'].includes(input.id)) {
         if ($('thTransientPreset')) $('thTransientPreset').value='custom';
         afterParamEdit();
         if (input.id==='thInitialState') render();
@@ -2973,6 +3051,18 @@
         afterParamEdit();
       };
       $('thReset').onclick=reset;
+      if ($('th3dToggle')) {
+        $('th3dToggle').onclick = () => {
+          const bar = $('th3dBar');
+          const btn = $('th3dToggle');
+          if (!bar || !btn) return;
+          const open = bar.hidden;
+          bar.hidden = !open;
+          btn.setAttribute('aria-expanded', String(open));
+          btn.textContent = open ? '3D 导热 ▴' : '3D 导热 ▾';
+          redrawThermalLayout();
+        };
+      }
       if ($('thExportPng')) $('thExportPng').onclick=()=>exportThermalHeatmapPng();
       if ($('thExportTable')) $('thExportTable').onclick=()=>exportThermalTableOrChart('primary');
       if ($('thExportDeratingSvg')) $('thExportDeratingSvg').onclick=()=>exportThermalTableOrChart('svg');

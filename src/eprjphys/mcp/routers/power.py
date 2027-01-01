@@ -564,6 +564,22 @@ def handle_power_thermal_solve(
         exclude_unset=True,
         exclude={"board_path", "board_ref", "board_token", "intent_path", "include_fields"},
     )
+    if any(raw.get(k) for k in ("step_path", "obj_path", "kicad_3dmodel_dirs")):
+        import tempfile
+
+        from eprjphys.orchestration.thermal_inputs import validate_thermal_3d_paths
+
+        allowed_roots = [source.board_path.parent, Path.cwd(), Path(tempfile.gettempdir())]
+        if getattr(runtime, "workspace_root", None):
+            allowed_roots.insert(0, Path(runtime.workspace_root))
+        try:
+            raw = validate_thermal_3d_paths(
+                raw,
+                allowed_roots=allowed_roots,
+                base_dir=source.board_path.parent,
+            )
+        except ValueError as exc:
+            raise McpToolError(str(exc), error_code="INVALID_PATH") from exc
     call_ctx.report_progress_sync(
         0.3,
         1.0,

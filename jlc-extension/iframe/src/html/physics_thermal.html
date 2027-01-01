@@ -23,6 +23,7 @@
     <select id="thPitch" aria-label="热网格"><option value="1">1 mm</option><option value="0.5" selected>0.5 mm</option><option value="0.25">0.25 mm</option></select>
     <button class="btn btn-xs" id="thBaseline" type="button" disabled title="将当前热检结果固定为对比基准，修改风冷、散热片或功耗后对比 ΔTb、ΔTj 与 Δ裕量">设为基准</button>
     <button class="btn btn-xs" id="thCompareAir" type="button" disabled title="保留当前基准，切换对流方式并重新计算。若未设基准，将当前结果设为基准。">对比风冷</button>
+    <button class="btn btn-xs" id="th3dToggle" type="button" aria-expanded="false" aria-controls="th3dBar" title="展开或收起 3D STEP/OBJ/KiCad 封装导热配置栏">3D 导热 ▾</button>
     <button class="btn btn-xs" id="thMetricsFold" type="button" aria-expanded="true" title="收起或展开顶部热检指标栏">指标 ▴</button>
     <button class="btn btn-primary btn-xs" id="thSolve" type="button">▶ 快速热检</button>
     <button class="btn btn-xs" id="thCancel" type="button" hidden title="中止当前热检求解">取消</button>
@@ -66,6 +67,17 @@
     <label>快照 <input id="thSnapshots" type="number" min="0" max="24" step="1" value="8" aria-label="热图快照数量"></label>
     <span class="spacer"></span>
     <span id="thTransientSummary" class="th-forced-h"></span>
+  </div>
+  <div id="th3dBar" class="th-3d-bar" hidden>
+    <strong>3D 实体导热</strong>
+    <label title="板级或装配体 STEP 路径（支持相对工作区路径）">STEP <input id="thStepPath" type="text" placeholder="assembly.step" aria-label="STEP 装配体文件路径"></label>
+    <label title="Wavefront OBJ 网格路径（可选）">OBJ <input id="thObjPath" type="text" placeholder="assembly.obj" aria-label="OBJ 网格文件路径"></label>
+    <label title="自动发现并耦合 KiCad 封装 (model ...) 指定的 STEP/OBJ 3D 模型"><input id="thDiscoverKicad" type="checkbox"> KiCad 封装 3D</label>
+    <label title="额外的 KiCad 3D 模型搜索目录（逗号分隔）">模型目录 <input id="thKicad3dDirs" type="text" placeholder="逗号分隔目录" aria-label="KiCad 3D 模型目录"></label>
+    <label title="3D 实体与 PCB 接触界面的 TIM 导热垫厚度">TIM <input id="thTimThickMm" type="number" min="0" max="50" step="0.05" placeholder="0" aria-label="TIM 厚度"> mm</label>
+    <label title="TIM 导热系数">k <input id="thTimK" type="number" min="0.01" max="500" step="0.1" placeholder="3.0" aria-label="TIM 导热系数"> W/m·K</label>
+    <span class="spacer"></span>
+    <span id="th3dSummary" class="th-forced-h"></span>
   </div>
   <div id="thStatus" role="status" hidden></div>
   <div id="thMetrics"></div>
@@ -197,6 +209,7 @@
         <button type="button" data-table="cooling">散热措施</button>
         <button type="button" data-table="derating">热降额/降频</button>
         <button type="button" data-table="transient" id="thTabTransient" hidden>瞬态 T(t)</button>
+        <button type="button" data-table="solid3d" id="thTabSolid3d" hidden>3D 实体</button>
         <span id="thResistanceStatus" role="status" aria-live="polite"></span>
         <button type="button" id="thRetryResistance" hidden>重试热阻</button>
         <span class="spacer"></span><span id="thDrop"></span>

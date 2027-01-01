@@ -173,6 +173,7 @@ class Solid3DThermalSpec:
     max_voxels: int | None = None
     adiabatic_exterior: bool = False
     heat_injection_mode: Literal["die_or_body", "top_layer", "uniform"] = "die_or_body"
+    is_powered: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,6 +214,7 @@ class _Solid3DDeviceRecord:
     contact_areas_m2: np.ndarray
     exterior_area_mm2: float
     warnings: tuple[str, ...]
+    is_powered: bool = False
 
 
 @dataclass(slots=True)
@@ -859,6 +861,7 @@ def assemble_3d_voxel_network(
                 contact_areas_m2=np.asarray(spec_contact_area[s_idx], dtype=np.float64),
                 exterior_area_mm2=spec_ext_area_m2[s_idx] * 1.0e6,
                 warnings=tuple(spec_warnings[s_idx]),
+                is_powered=bool(spec.is_powered or spec.power_w > 0.0),
             )
         )
 

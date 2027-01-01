@@ -546,6 +546,7 @@ def load_kicad_board(path: Path | str, *, variant: str | None = None) -> BoardGe
     if not isinstance(root, list):
         raise ValueError(f"{source.name} is not a KiCad board: missing (kicad_pcb ...) root")
     board = _assemble_kicad_board(root, name=source.stem)
+    board.source_path = str(source)
     _schematic_fields(board, source.with_suffix(".kicad_sch"))
     _project_data(board, root, source.with_suffix(".kicad_pro"))
     return board.assembly(variant) if variant else board

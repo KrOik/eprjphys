@@ -84,6 +84,7 @@ interface PanelTags {
   "btnFltSolveTarget": "button";
   "btnFltToggleLeft": "button";
   "btnFltTogglePortsBar": "button";
+  "btnFltUndoE24": "button";
   "btnGndAddPort": "button";
   "btnGndAddPreviewVia": "button";
   "btnGndCloseAdv": "button";
@@ -300,8 +301,10 @@ interface PanelTags {
   "btnTopoExportJson": "button";
   "btnTopoExportMd": "button";
   "btnTopoExtract": "button";
+  "btnTopoFind": "button";
   "btnTopoFit": "button";
   "btnTopoFocus": "button";
+  "btnTopoFromToggle": "button";
   "btnTopoHideInspector": "button";
   "btnTopoInspector": "button";
   "btnTopoLayout": "button";
@@ -322,6 +325,7 @@ interface PanelTags {
   "btnTopoStyleTabCards": "button";
   "btnTopoStyleTabLines": "button";
   "btnTopoStyles": "button";
+  "btnTopoToToggle": "button";
   "btnTopoTogglePaths": "button";
   "btnUiZoomIn": "button";
   "btnUiZoomOut": "button";
@@ -395,11 +399,12 @@ interface PanelTags {
   "cfgTechSummary": "div";
   "cfgThemeMode": "select";
   "cfgWatermarkClipboardEnabled": "input";
-  "cfgWatermarkEnabled": "input";
   "cfgWatermarkFields": "div";
   "cfgWatermarkHint": "span";
+  "cfgWatermarkImageEnabled": "input";
   "cfgWatermarkSection": "div";
   "cfgWatermarkStatus": "span";
+  "cfgWatermarkZeroWidthEnabled": "input";
   "cfgWmAuthor": "input";
   "cfgWmBuild": "input";
   "cfgWmChannel": "input";
@@ -623,7 +628,7 @@ interface PanelTags {
   "fltCustomForm": "form";
   "fltCustomLUnit": "select";
   "fltCustomLVal": "input";
-  "fltCustomModal": "dialog";
+  "fltCustomModal": "div";
   "fltCustomModalTitle": "h3";
   "fltCustomName": "input";
   "fltCustomR1Label": "label";
@@ -1067,6 +1072,9 @@ interface PanelTags {
   "tabCntRails": "span";
   "tabCntSplits": "span";
   "tabCntVias": "span";
+  "th3dBar": "div";
+  "th3dSummary": "span";
+  "th3dToggle": "button";
   "thAdd": "select";
   "thAddChassis": "button";
   "thAddClamp": "button";
@@ -1098,6 +1106,7 @@ interface PanelTags {
   "thCurrentSource": "small";
   "thDC": "div";
   "thDevice": "div";
+  "thDiscoverKicad": "input";
   "thDrop": "span";
   "thDurationS": "input";
   "thEdgeCooling": "input";
@@ -1118,6 +1127,7 @@ interface PanelTags {
   "thInitialTempWrap": "label";
   "thInspectorFold": "button";
   "thJoule": "input";
+  "thKicad3dDirs": "input";
   "thLayer": "select";
   "thList": "div";
   "thLoopGnd": "input";
@@ -1128,6 +1138,7 @@ interface PanelTags {
   "thMode": "select";
   "thNSteps": "input";
   "thNet": "span";
+  "thObjPath": "input";
   "thPhysics": "div";
   "thPitch": "select";
   "thPointer": "span";
@@ -1169,8 +1180,12 @@ interface PanelTags {
   "thSolve": "button";
   "thSourcesFold": "button";
   "thStatus": "div";
+  "thStepPath": "input";
+  "thTabSolid3d": "button";
   "thTabTransient": "button";
   "thTable": "div";
+  "thTimK": "input";
+  "thTimThickMm": "input";
   "thTip": "div";
   "thTraces": "input";
   "thTransientBar": "div";
@@ -1192,6 +1207,8 @@ interface PanelTags {
   "topoDisplayMenu": "div";
   "topoEmptyState": "div";
   "topoExportMenu": "div";
+  "topoFromCombo": "div";
+  "topoFromList": "div";
   "topoFromSelect": "input";
   "topoGraphCanvas": "canvas";
   "topoGrid": "input";
@@ -1222,13 +1239,14 @@ interface PanelTags {
   "topoQuerySummaryText": "span";
   "topoSearchInput": "input";
   "topoSource": "span";
-  "topoStarts": "datalist";
   "topoStyleEditorBody": "div";
   "topoStylePopover": "div";
   "topoStylePopoverTitle": "strong";
   "topoStyleProfileSelect": "select";
   "topoTech": "div";
-  "topoToSelect": "select";
+  "topoToCombo": "div";
+  "topoToList": "div";
+  "topoToSelect": "input";
   "topoTools": "div";
   "topoTypes": "div";
   "topoVertical": "input";
