@@ -96,6 +96,7 @@ def run_recheck(
     gnd_net: str | None = None,
     roi_zoom: bool = False,
     roi_bc_mode: str = "flux_matched",
+    refine_3d_rois: bool = False,
     calibrate_vias: bool = False,
     port_radius_mm: float | None = None,
     roi_dx_mm: float | None = None,

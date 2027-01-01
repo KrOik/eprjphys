@@ -314,6 +314,11 @@ def add_analysis_args(parser: argparse.ArgumentParser) -> None:
         help="Schur enables joint load-adjoint refinement; one-way modes require --roi-zoom.",
     )
     parser.add_argument(
+        "--refine-3d-rois",
+        action="store_true",
+        help="Run 3D volumetric FEM submodels on selected hotspot ROIs.",
+    )
+    parser.add_argument(
         "--calibrate-vias",
         action="store_true",
         help="Use passive log self-response calibration on intact via contacts.",
