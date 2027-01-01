@@ -288,7 +288,7 @@
     if (intentPath) intentPath.value = '';
     d.state.highlightedNets?.clear?.();
     d.AppStore.patchVcs({
-      branch: null, boardStatus: null, editorPending: false, revisionBusy: false, locks: [], branches: [], tags: [],
+      branch: null, boardStatus: null, editorPending: false, editorPendingCommitId: '', revisionBusy: false, locks: [], branches: [], tags: [],
       activeLockToken: '', diffBaseRef: 'HEAD', diffHeadRef: '__WORKDIR__', gitRevision: null,
       diffData: null, reviewData: null, reviewBusy: false, reviewPairKey: null,
       ciReport: null, ciProgress: null, ciJobId: null, ciLastJobId: null, ciEmitters: null,

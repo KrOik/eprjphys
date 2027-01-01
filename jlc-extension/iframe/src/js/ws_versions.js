@@ -415,7 +415,7 @@
       /** @type {Partial<typeof state.vcs>} */
       const v = /** @type {any} */ (state.vcs || {});
       if (!v.editorPending) return '';
-      const headCid = v.headCommit && v.headCommit.commit_id ? String(v.headCommit.commit_id) : '';
+      const headCid = String(v.editorPendingCommitId || (v.headCommit && v.headCommit.commit_id) || '');
       const busy = Boolean(v.revisionBusy || v.commitBusy || v.statusBusy);
       return '<div class="wsv-alert" role="alert" id="wsvEditorPendingAlert">' +
         '<div class="wsv-alert-head">' +
@@ -1270,14 +1270,16 @@
         const btnResumeSync = panel.querySelector('#btnWsvResumeEditorSync');
         if (btnResumeSync) {
           btnResumeSync.addEventListener('click', () => {
-            const headCid = state.vcs && state.vcs.headCommit && state.vcs.headCommit.commit_id;
+            const headCid = (state.vcs && state.vcs.editorPendingCommitId) ||
+              (state.vcs && state.vcs.headCommit && state.vcs.headCommit.commit_id);
             if (headCid) vcsRevisionAction('resume', headCid);
           });
         }
         const btnForceResumeSync = panel.querySelector('#btnWsvForceResumeEditorSync');
         if (btnForceResumeSync) {
           btnForceResumeSync.addEventListener('click', () => {
-            const headCid = state.vcs && state.vcs.headCommit && state.vcs.headCommit.commit_id;
+            const headCid = (state.vcs && state.vcs.editorPendingCommitId) ||
+              (state.vcs && state.vcs.headCommit && state.vcs.headCommit.commit_id);
             if (headCid) vcsRevisionAction('resume', headCid, { forceEditorSync: true });
           });
         }

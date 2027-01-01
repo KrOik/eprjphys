@@ -412,6 +412,7 @@
       headCommit: null,
       boardStatus: null,
       editorPending: false,
+      editorPendingCommitId: '',
       locks: [],
       branches: [],
       tags: [],
