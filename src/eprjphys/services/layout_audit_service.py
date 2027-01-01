@@ -193,6 +193,8 @@ def run_ampacity_screen(
     pulse_ambient_c: float | int | str = 25.0,
     pulse_tg_c: float | int | str = 135.0,
     pulse_coupled: bool = True,
+    pulse_period_s: float | int | str | None = None,
+    pulse_count: int | str | None = None,
     strict: bool = False,
     use_cache: bool = False,
 ) -> AmpacityScreenResult:
@@ -209,7 +211,10 @@ def run_ampacity_screen(
     validated_paths = [(a, b, positive(i)) for a, b, i in (paths or ())]
 
     screen_kwargs: dict[str, Any] = {}
-    if any(v is not None for v in (pulse_current_a, pulse_duration_s, pulse_i2t_a2s)):
+    if any(
+        v is not None
+        for v in (pulse_current_a, pulse_duration_s, pulse_i2t_a2s, pulse_period_s, pulse_count)
+    ):
         screen_kwargs.update(
             pulse_current_a=positive(pulse_current_a) if pulse_current_a is not None else None,
             pulse_duration_s=positive(pulse_duration_s) if pulse_duration_s is not None else None,
@@ -217,6 +222,8 @@ def run_ampacity_screen(
             pulse_ambient_c=float(pulse_ambient_c),
             pulse_tg_c=float(pulse_tg_c),
             pulse_coupled=bool(pulse_coupled),
+            pulse_period_s=positive(pulse_period_s) if pulse_period_s is not None else None,
+            pulse_count=pulse_count,
         )
 
     report = screen_board(

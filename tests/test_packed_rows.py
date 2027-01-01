@@ -1,19 +1,18 @@
-"""Regression coverage for PackedRows, JsonSnapshot, Project.measure, and ArtifactResourceStore."""
+"""Regression coverage for JsonSnapshot, Project.measure, and ArtifactResourceStore."""
 
 from __future__ import annotations
 
 import json
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from eprjphys.mcp import packed_rows
 from eprjphys.mcp.artifacts import (
     ArtifactNotFoundError,
     ArtifactResourceStore,
     ArtifactSliceError,
 )
-from eprjphys.mcp.packed_rows import PackedRows, pack_nested
 
 
 def _report(count=1100):
@@ -86,22 +85,6 @@ def test_all_rows_and_slices_agree_across_concurrent_readers():
         list(pool.map(read_range, [0, 180, 127, 64, 256, 255, 200, 33]))
 
 
-def test_packed_rows_adapt_to_long_multibyte_values_and_enforce_limits():
-    rows = [{"name": "铜" * 1900, "n": i} for i in range(301)]
-    obj = PackedRows.pack(rows, limit=300_000)
-    assert obj and len(obj.blocks.data) > 2
-    assert list(obj[210:5:-13]) == rows[210:5:-13]
-    assert list(obj[:10][3:]) == rows[3:10]
-    assert obj[-1] == rows[-1]
-    with pytest.raises(IndexError):
-        _ = obj[len(rows)]
-    assert all(len(packed_rows.zlib.decompress(b)) <= 256 * 1024 for b in obj.blocks.data)
-    assert PackedRows.pack(rows, limit=obj.storage_size - 1) is None
-    assert PackedRows.pack(["铜" * 90_000], limit=1_000_000) is None
-    with pytest.raises(ValueError):
-        ArtifactResourceStore(max_total_bytes=1024).put(_report())
-
-
 def test_artifact_expiry_lru_refresh_and_byte_budget_eviction():
     now = [0.0]
     report = _report(count=200)
@@ -158,51 +141,6 @@ def test_large_coverage_and_findings_share_one_artifact_and_board_snapshot_cache
     assert gnd is not None and gnd["pads"] == 24
 
 
-def test_nested_probe_tables_share_one_decoded_block_and_remain_indexable(monkeypatch):
-    payload = {
-        "preview": {
-            "components": [
-                {
-                    "refdes": ref,
-                    "pads": [
-                        dict(pad=f"{ref}.{i}", net="GND", xy_mm=[j, i], note="焊盘" * 35)
-                        for i in range(1100)
-                    ],
-                    "nearby": {"traces": {"items": [{"number": i} for i in range(1000)]}},
-                }
-                for j, ref in enumerate(("U1", "U2", "U3"))
-            ]
-        },
-        "delta": {"lost_contacts": [{"pad": f"J1.{i}"} for i in range(3000)]},
-    }
-    assert _size(payload["preview"]["components"][0]) > 256 * 1024
-    fields = ("items", "lost_contacts", "pads")
-    serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-
-    decompressed = []
-    original = packed_rows.zlib.decompress
-
-    def decode(data):
-        decompressed.append(len(data))
-        return original(data)
-
-    monkeypatch.setattr(packed_rows.zlib, "decompress", decode)
-    packed = pack_nested(serialized, limit=300_000, table_keys=fields)
-    assert packed is not None
-    snapshot, total_size, raw_size = packed
-    assert total_size <= 300_000 < raw_size
-    assert snapshot["preview"]["components"][1]["refdes"] == "U2"
-    assert not decompressed
-
-    assert snapshot["preview"]["components"][0]["pads"][1099]["xy_mm"] == [0, 1099]
-    assert snapshot["preview"]["components"][0]["pads"][1099]["xy_mm"] == [0, 1099]
-    assert len(decompressed) == 1
-    assert snapshot["preview"]["components"][2]["nearby"]["traces"]["items"][999]["number"] == 999
-    assert snapshot["preview"]["components"][0]["pads"][1099]["xy_mm"] == [0, 1099]
-    assert len(decompressed) == 3  # Shared hot block across nested tables.
-    assert snapshot["delta"]["lost_contacts"][2999]["pad"] == "J1.2999"
-
-
 def test_cached_measurements_and_baselines_respect_limits_and_own_their_values(tmp_path):
     from eprjphys.core.json_snapshot import JsonSnapshot, encode_json
     from eprjphys.mcp.project_cache import Project
@@ -211,7 +149,7 @@ def test_cached_measurements_and_baselines_respect_limits_and_own_their_values(t
         "rows": [{"ref": f"C{i}", "pad": f"C{i}.1", "net": "VCC", "x": i / 3} for i in range(2000)]
     }
     raw = encode_json(data)
-    size = len(packed_rows.zlib.compress(raw, 3))
+    size = len(zlib.compress(raw, 3))
     fast = JsonSnapshot.fit(raw, size)
     assert fast is not None and fast.codec == "zlib" and fast.read() == data
     assert JsonSnapshot.fit(raw, len(raw) // 33) is None

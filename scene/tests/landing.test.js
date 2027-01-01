@@ -254,7 +254,7 @@ test('each screenshot has a subsection and icon-only zoom controls, including of
 test('all layouts stay inside the viewport, including short phones and ultrawide screens', async t => {
   const page = await openPage(t)
   for (const [width, height] of [
-    [320,480], [375,667], [390,844], [414,896], [480,770], [575,530], [568,320], [844,390],
+    [320,480], [320,568], [375,667], [390,844], [414,896], [480,770], [575,530], [568,320], [844,390],
     [768,1024], [1024,768], [1366,768], [1440,900], [1920,1080], [3440,1440],
   ]) {
     await page.setViewportSize({ width, height })
@@ -288,6 +288,27 @@ test('all layouts stay inside the viewport, including short phones and ultrawide
         if (!node.offsetWidth) continue
         const box = rect(node)
         if (box.left < 0 || box.top < 0 || box.bottom > innerHeight || box.right > innerWidth) problems.push(node.innerText)
+      }
+      if (innerWidth <= 320) {
+        const download = document.querySelector('.masthead .download')
+        const downloadBox = rect(download)
+        if (!download.offsetWidth || downloadBox.left < 0 || downloadBox.right > innerWidth) {
+          problems.push('masthead download clipped')
+        }
+        for (const control of document.querySelectorAll('.masthead .links > a, .masthead .links > button')) {
+          if (!control.offsetWidth) continue
+          const box = rect(control)
+          if (box.width < 24 || box.height < 24) {
+            problems.push('masthead target < 24px: ' + control.innerText)
+          }
+        }
+      }
+      if (innerWidth >= 1280) {
+        const brandBox = rect(document.querySelector('.masthead .brand'))
+        const linksBox = rect(document.querySelector('.masthead .links'))
+        if (Math.abs((brandBox.top + brandBox.height / 2) - (linksBox.top + linksBox.height / 2)) > 8) {
+          problems.push('desktop masthead wrapped')
+        }
       }
       return problems
     })
@@ -381,6 +402,24 @@ test('landing showcase preserves main landmark, dialog image alt text, focus con
   await page.setViewportSize({ width: 320, height: 256 })
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
   assert.ok(await page.evaluate(() => document.documentElement.scrollHeight > window.innerHeight + 1))
+  const reflow320 = await page.evaluate(() => {
+    const download = document.querySelector('.masthead .download')
+    const box = download.getBoundingClientRect()
+    return {
+      mastheadWrap: getComputedStyle(document.querySelector('.masthead')).flexWrap,
+      linksWrap: getComputedStyle(document.querySelector('.masthead .links')).flexWrap,
+      studioOverflow: getComputedStyle(document.querySelector('.studio')).overflow,
+      downloadLeft: box.left,
+      downloadRight: box.right,
+      downloadWidth: box.width,
+      downloadHeight: box.height,
+    }
+  })
+  assert.equal(reflow320.mastheadWrap, 'wrap')
+  assert.equal(reflow320.linksWrap, 'wrap')
+  assert.equal(reflow320.studioOverflow, 'hidden')
+  assert.ok(reflow320.downloadLeft >= 0 && reflow320.downloadRight <= 320)
+  assert.ok(reflow320.downloadWidth >= 24 && reflow320.downloadHeight >= 24)
   await page.mouse.wheel(0, 120)
   await page.waitForFunction(() => window.scrollY > 0)
   assert.equal(await page.locator('.slide:not([hidden])').getAttribute('id'), 'thermal')

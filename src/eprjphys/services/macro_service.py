@@ -14,6 +14,7 @@ from typing import Any
 import mcp.types as types
 from pydantic import BaseModel
 
+from eprjphys.core.primitives import normalize_optional_str
 from eprjphys.orchestration.design_plan import (
     DENIED_TOOLS,
     DesignPlanError,
@@ -103,13 +104,6 @@ def collect_catalog_read_only_tools(catalog: ToolsetCatalogProtocol) -> frozense
         for reg in catalog.all_tools
         if bool(getattr(reg.meta.annotations, "read_only_hint", False))
     )
-
-
-def _normalize_optional_str(value: Any) -> str | None:
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text if text else None
 
 
 def _document_tools(catalog: ToolsetCatalogProtocol) -> frozenset[str]:
@@ -244,7 +238,7 @@ def _build_step_executor(
     hooks: MacroExecutionHooks | None = None,
 ):
     eff_hooks = hooks if hooks is not None else get_macro_execution_hooks()
-    plan_target_cid = _normalize_optional_str(target_client_id)
+    plan_target_cid = normalize_optional_str(target_client_id)
 
     def _executor(step_tool: str, step_args: dict[str, Any]) -> dict[str, Any]:
         clean_tool = (step_tool or "").strip()
@@ -284,7 +278,7 @@ def _build_step_executor(
         effective_args = dict(step_args)
         if plan_target_cid is not None:
             for key in ("target_client_id", "targetClientId"):
-                explicit_cid = _normalize_optional_str(effective_args.get(key))
+                explicit_cid = normalize_optional_str(effective_args.get(key))
                 if explicit_cid is not None and explicit_cid != plan_target_cid:
                     return {
                         "ok": False,

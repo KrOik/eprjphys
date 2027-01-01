@@ -17,20 +17,18 @@ import base64
 import hashlib
 import ipaddress
 import json
-import os
 import re
 import socket
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
-import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from eprjphys.core.atomic_io import atomic_write_bytes
 from eprjphys.core.ota_registry import (
     OtaCatalogRegistry,
     OtaPackSnapshot,
@@ -38,6 +36,7 @@ from eprjphys.core.ota_registry import (
     get_ota_registry,
     validate_ota_pack,
 )
+from eprjphys.core.primitives import utc_iso_now
 from eprjphys.server.release_trust import (
     OFFICIAL_RELEASE_KEY_ID,
     OFFICIAL_RELEASE_PUBLIC_KEY_RAW_B64,
@@ -61,28 +60,6 @@ class OtaCatalogStoreError(ValueError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
-
-
-def _utc_iso_now() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _atomic_write_bytes(target_path: Path, data: bytes, *, temp_prefix: str) -> None:
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = target_path.parent / f"{temp_prefix}-{uuid.uuid4().hex}.tmp"
-    try:
-        with tmp_path.open("wb") as fh:
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_path, target_path)
-    except Exception:
-        try:
-            if tmp_path.exists():
-                tmp_path.unlink()
-        except OSError:
-            pass
-        raise
 
 
 def canonical_pack_bytes(pack: Mapping[str, Any]) -> bytes:
@@ -213,7 +190,7 @@ class OtaCatalogStore:
         data = (json.dumps(trimmed, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode(
             "utf-8"
         )
-        _atomic_write_bytes(self._history_path, data, temp_prefix="history")
+        atomic_write_bytes(self._history_path, data, temp_prefix="history")
 
     def _read_active_pointer(self) -> dict[str, Any] | None:
         if not self._active_path.is_file():
@@ -230,7 +207,7 @@ class OtaCatalogStore:
         data = (json.dumps(pointer, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode(
             "utf-8"
         )
-        _atomic_write_bytes(self._active_path, data, temp_prefix="active")
+        atomic_write_bytes(self._active_path, data, temp_prefix="active")
 
     def load_active_into_registry(self) -> OtaPackSnapshot | None:
         """Load and live-verify the persisted active pack into ``core.ota_registry``."""
@@ -331,7 +308,7 @@ class OtaCatalogStore:
         with self._lock:
             prev_ptr = self._read_active_pointer()
             pack_path = self._packs_dir / f"{sha256}.json"
-            _atomic_write_bytes(pack_path, raw_bytes, temp_prefix=f"pack-{sha256[:12]}")
+            atomic_write_bytes(pack_path, raw_bytes, temp_prefix=f"pack-{sha256[:12]}")
 
             snap = self._registry.apply(normalized, source=source, sha256=sha256)
 
@@ -375,7 +352,7 @@ class OtaCatalogStore:
                         "active": False,
                         "sha256": "",
                         "revision": "0",
-                        "rolled_back_at": _utc_iso_now(),
+                        "rolled_back_at": utc_iso_now(),
                     }
                 )
                 return self._registry.reset()
@@ -406,7 +383,7 @@ class OtaCatalogStore:
             )
             self._write_history(history)
             restored_ptr = dict(prev_ptr)
-            restored_ptr["rolled_back_at"] = _utc_iso_now()
+            restored_ptr["rolled_back_at"] = utc_iso_now()
             self._write_active_pointer(restored_ptr)
             return snap
 
