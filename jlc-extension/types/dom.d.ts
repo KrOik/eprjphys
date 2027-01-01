@@ -116,6 +116,12 @@ interface PanelTags {
   "btnGndTrialExit": "button";
   "btnGndTrialRun": "button";
   "btnGndTrialUndo": "button";
+  "btnHelpActiveWorkspace": "button";
+  "btnHelpBenchmarks": "button";
+  "btnHelpFullGuide": "button";
+  "btnHelpReplayGuide": "button";
+  "btnHelpReportIssue": "button";
+  "btnHelpShortcuts": "button";
   "btnInsPhyGoPatches": "button";
   "btnInsPhyLocate": "button";
   "btnInsRevFocus": "button";
@@ -151,6 +157,7 @@ interface PanelTags {
   "btnOfflineDemoConnect": "button";
   "btnOpenCal": "button";
   "btnOpenEngineDrawer": "button";
+  "btnOpenHelp": "button";
   "btnOpenPanelModal": "button";
   "btnOpenScalePreview": "button";
   "btnOpenSettings": "button";
@@ -493,6 +500,10 @@ interface PanelTags {
   "edsConnectTitle": "h2";
   "edsContextBar": "header";
   "edsCtxCrumbs": "div";
+  "edsHelpActiveWorkspaceLabel": "span";
+  "edsHelpGrpDocs": "div";
+  "edsHelpGrpSupport": "div";
+  "edsHelpPopover": "div";
   "edsInspector": "aside";
   "edsInspectorBody": "div";
   "edsInspectorTitle": "span";
@@ -832,6 +843,8 @@ interface PanelTags {
   "legendMax": "span";
   "legendMin": "span";
   "legendPointer": "span";
+  "lnkShortcutsDocs": "a";
+  "lnkShortcutsIssues": "a";
   "mfCBomFields": "input";
   "mfCDnpNets": "input";
   "mfCEdge": "input";
