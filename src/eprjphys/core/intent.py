@@ -300,6 +300,11 @@ class DevicePowerIntent:
     package_family: str | None = None
     theta_jb_c_per_w: float | None = None
     theta_jc_c_per_w: float | None = None
+    theta_jc_bottom_c_per_w: float | None = None
+    psi_jt_c_per_w: float | None = None
+    psi_jb_c_per_w: float | None = None
+    interconnect_mode: Literal["auto", "legacy_2r"] | None = None
+    interconnect: dict[str, Any] | None = None
     heatsink_rth_c_per_w: float | None = None
     heatsink_fin_density_per_cm: float | None = None
     heatsink_conductivity_w_per_mk: float | None = None
@@ -378,6 +383,24 @@ class DevicePowerIntent:
             rjc = quantize_float(self.theta_jc_c_per_w, PREC_TEMP_C)
             if rjc is not None:
                 out["theta_jc_c_per_w"] = rjc
+        if self.theta_jc_bottom_c_per_w is not None:
+            rjcb = quantize_float(self.theta_jc_bottom_c_per_w, PREC_TEMP_C)
+            if rjcb is not None:
+                out["theta_jc_bottom_c_per_w"] = rjcb
+        if self.psi_jt_c_per_w is not None:
+            pjt = quantize_float(self.psi_jt_c_per_w, PREC_TEMP_C)
+            if pjt is not None:
+                out["psi_jt_c_per_w"] = pjt
+        if self.psi_jb_c_per_w is not None:
+            pjb = quantize_float(self.psi_jb_c_per_w, PREC_TEMP_C)
+            if pjb is not None:
+                out["psi_jb_c_per_w"] = pjb
+        if self.interconnect_mode in ("auto", "legacy_2r"):
+            out["interconnect_mode"] = self.interconnect_mode
+        if isinstance(self.interconnect, Mapping) and self.interconnect:
+            clean_ic = {k: v for k, v in self.interconnect.items() if v is not None}
+            if clean_ic:
+                out["interconnect"] = clean_ic
         if self.heatsink_rth_c_per_w is not None:
             rhs = quantize_float(self.heatsink_rth_c_per_w, PREC_TEMP_C)
             if rhs is not None:

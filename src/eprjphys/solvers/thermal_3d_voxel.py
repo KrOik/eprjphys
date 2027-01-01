@@ -624,6 +624,146 @@ def _build_tensor_grid_mesh(
     )
 
 
+_AMR_STRUCT_KEY_DTYPE = np.dtype(
+    [("l", np.int64), ("x", np.int64), ("y", np.int64), ("z", np.int64)]
+)
+
+
+class _AMRCellKeyIndex:
+    """Sorted cell key index supporting vectorized ``np.searchsorted`` neighbor queries.
+
+    Packs ``(level, ix, iy, iz)`` into 64-bit unsigned integer keys whenever the dynamic
+    bit widths fit within 64 bits, and falls back to a structured ``int64`` key array
+    otherwise so coordinate encoding never overflows.
+    """
+
+    __slots__ = (
+        "max_lvl",
+        "max_ix",
+        "max_iy",
+        "max_iz",
+        "use_uint64",
+        "shift_l",
+        "shift_x",
+        "shift_y",
+        "sorted_keys",
+        "n_cells",
+    )
+
+    def __init__(
+        self,
+        raw_cells: np.ndarray,
+        max_lvl: int,
+        nx0: int,
+        ny0: int,
+        nz0: int,
+        *,
+        _force_structured: bool = False,
+    ) -> None:
+        self.max_lvl = max_lvl
+        self.max_ix = nx0 << max_lvl
+        self.max_iy = ny0 << max_lvl
+        self.max_iz = nz0 << max_lvl
+        self.n_cells = int(raw_cells.shape[0])
+
+        bits_l = max(1, max_lvl.bit_length()) if max_lvl > 0 else 1
+        bits_x = max(1, (self.max_ix - 1).bit_length()) if self.max_ix > 1 else 1
+        bits_y = max(1, (self.max_iy - 1).bit_length()) if self.max_iy > 1 else 1
+        bits_z = max(1, (self.max_iz - 1).bit_length()) if self.max_iz > 1 else 1
+
+        self.use_uint64 = (not _force_structured) and (bits_l + bits_x + bits_y + bits_z <= 64)
+        self.shift_y = bits_z
+        self.shift_x = bits_y + bits_z
+        self.shift_l = bits_x + bits_y + bits_z
+
+        keys = self._encode(
+            raw_cells[:, 0], raw_cells[:, 1], raw_cells[:, 2], raw_cells[:, 3]
+        )
+        self.sorted_keys = keys
+
+    def _encode(
+        self,
+        lvl: np.ndarray,
+        ix: np.ndarray,
+        iy: np.ndarray,
+        iz: np.ndarray,
+    ) -> np.ndarray:
+        if self.use_uint64:
+            return (
+                (lvl.astype(np.uint64) << np.uint64(self.shift_l))
+                | (ix.astype(np.uint64) << np.uint64(self.shift_x))
+                | (iy.astype(np.uint64) << np.uint64(self.shift_y))
+                | iz.astype(np.uint64)
+            )
+        out = np.empty(lvl.shape[0], dtype=_AMR_STRUCT_KEY_DTYPE)
+        out["l"] = lvl
+        out["x"] = ix
+        out["y"] = iy
+        out["z"] = iz
+        return out
+
+    def sort_order(self) -> np.ndarray:
+        order = np.argsort(self.sorted_keys, kind="quicksort")
+        self.sorted_keys = self.sorted_keys[order]
+        return order
+
+    def lookup(
+        self,
+        q_lvl: np.ndarray,
+        q_ix: np.ndarray,
+        q_iy: np.ndarray,
+        q_iz: np.ndarray,
+    ) -> np.ndarray:
+        """Return cell index in ``0..n_cells-1`` for each query, or ``-1`` if absent."""
+        n_q = int(q_lvl.shape[0])
+        out = np.full(n_q, -1, dtype=np.int32)
+        if n_q == 0 or self.n_cells == 0:
+            return out
+
+        in_bounds = (
+            (q_lvl >= 0)
+            & (q_lvl <= self.max_lvl)
+            & (q_ix >= 0)
+            & (q_ix < self.max_ix)
+            & (q_iy >= 0)
+            & (q_iy < self.max_iy)
+            & (q_iz >= 0)
+            & (q_iz < self.max_iz)
+        )
+        valid_idx = np.flatnonzero(in_bounds)
+        if not valid_idx.size:
+            return out
+
+        q_keys = self._encode(
+            q_lvl[valid_idx], q_ix[valid_idx], q_iy[valid_idx], q_iz[valid_idx]
+        )
+        pos = np.searchsorted(self.sorted_keys, q_keys)
+        in_range = pos < self.n_cells
+        if not np.any(in_range):
+            return out
+
+        safe_pos = np.minimum(pos, self.n_cells - 1)
+        matched = in_range & (self.sorted_keys[safe_pos] == q_keys)
+        if np.any(matched):
+            out[valid_idx[matched]] = pos[matched].astype(np.int32, copy=False)
+        return out
+
+
+_OCTREE_CHILD_OFFSETS = np.array(
+    [[ox, oy, oz] for ox in (0, 1) for oy in (0, 1) for oz in (0, 1)],
+    dtype=np.int64,
+)
+
+
+def _split_amr_cells_vec(parents: np.ndarray) -> np.ndarray:
+    """Split ``(M, 4)`` ``(lvl, ix, iy, iz)`` parent cells into ``(8*M, 4)`` children."""
+    n_p = int(parents.shape[0])
+    children = np.empty((n_p, 8, 4), dtype=np.int64)
+    children[:, :, 0] = parents[:, 0:1] + 1
+    children[:, :, 1:] = (parents[:, None, 1:] << 1) + _OCTREE_CHILD_OFFSETS[None, :, :]
+    return children.reshape(n_p * 8, 4)
+
+
 def _build_amr_grid_mesh(
     spec: ThermalSolid3DSpec,
     base_mask: np.ndarray,
@@ -650,276 +790,335 @@ def _build_amr_grid_mesh(
     for hp in spec.heat_patches:
         refine_boxes.append(hp.box_mm)
 
-    # Start with active level-0 cells: set of (level, ix, iy, iz).
+    # Start with active level-0 cells as an (N, 4) int64 table of (level, ix, iy, iz).
     ix0, iy0, iz0 = np.nonzero(base_mask)
     if not ix0.size:
         raise ValueError(f"3D solid {spec.name!r} voxelized to 0 active cells.")
-    cells: set[tuple[int, int, int, int]] = {
-        (0, int(i), int(j), int(k)) for i, j, k in zip(ix0, iy0, iz0, strict=True)
-    }
-
-    def _cell_bounds(lvl: int, ix: int, iy: int, iz: int) -> tuple[float, float, float, float, float, float]:
-        scale = 0.5 ** lvl
-        sx, sy, sz = dx0 * scale, dy0 * scale, dz0 * scale
-        x0 = aabb_min[0] + ix * sx
-        y0 = aabb_min[1] + iy * sy
-        z0 = aabb_min[2] + iz * sz
-        return (x0, y0, z0, x0 + sx, y0 + sy, z0 + sz)
-
-    def _split_cell(c: tuple[int, int, int, int]) -> list[tuple[int, int, int, int]]:
-        lvl, ix, iy, iz = c
-        nl = lvl + 1
-        out: list[tuple[int, int, int, int]] = []
-        for ox in (0, 1):
-            for oy in (0, 1):
-                for oz in (0, 1):
-                    out.append((nl, 2 * ix + ox, 2 * iy + oy, 2 * iz + oz))
-        return out
+    cell_arr = np.column_stack(
+        (
+            np.zeros(ix0.size, dtype=np.int64),
+            ix0.astype(np.int64, copy=False),
+            iy0.astype(np.int64, copy=False),
+            iz0.astype(np.int64, copy=False),
+        )
+    )
+    aabb_min_arr = np.array(aabb_min, dtype=np.float64)
 
     # Step 1: Refine cells intersecting refinement boxes (or BVH boundary cells if no boxes given).
     for lvl in range(max_lvl):
-        to_split: list[tuple[int, int, int, int]] = []
-        level_cells = [c for c in cells if c[0] == lvl]
-        if not level_cells:
+        at_lvl_idx = np.flatnonzero(cell_arr[:, 0] == lvl)
+        if not at_lvl_idx.size:
             break
+
         if refine_boxes:
-            for c in level_cells:
-                b = _cell_bounds(*c)
-                for rb in refine_boxes:
-                    if (
-                        b[3] >= rb[0] - 1.0e-9
-                        and b[0] <= rb[3] + 1.0e-9
-                        and b[4] >= rb[1] - 1.0e-9
-                        and b[1] <= rb[4] + 1.0e-9
-                        and b[5] >= rb[2] - 1.0e-9
-                        and b[2] <= rb[5] + 1.0e-9
-                    ):
-                        to_split.append(c)
-                        break
+            scale = 0.5 ** lvl
+            sx, sy, sz = dx0 * scale, dy0 * scale, dz0 * scale
+            c_min = np.column_stack(
+                (
+                    aabb_min[0] + cell_arr[at_lvl_idx, 1] * sx,
+                    aabb_min[1] + cell_arr[at_lvl_idx, 2] * sy,
+                    aabb_min[2] + cell_arr[at_lvl_idx, 3] * sz,
+                )
+            )
+            c_max = c_min + np.array((sx, sy, sz), dtype=np.float64)
+            hit = np.zeros(at_lvl_idx.size, dtype=bool)
+            for rb in refine_boxes:
+                hit |= _box_intersects_box(c_min, c_max, rb)
+            split_pos = at_lvl_idx[hit]
         elif bvh is not None:
             # Refine boundary cells (cells with at least one empty same-level neighbor).
-            for c in level_cells:
-                _, ix, iy, iz = c
-                for dx_s, dy_s, dz_s in _FACE_DELTAS:
-                    if (lvl, ix + dx_s, iy + dy_s, iz + dz_s) not in cells:
-                        to_split.append(c)
-                        break
-        if not to_split:
-            break
-        # Respect max_voxels budget (+7 net cells per split).
-        budget = max(0, (max_voxels - len(cells)) // 7)
-        if len(to_split) > budget:
-            to_split = to_split[:budget]
-        if not to_split:
-            break
-
-        children_all: list[tuple[int, int, int, int]] = []
-        for c in to_split:
-            cells.remove(c)
-            children_all.extend(_split_cell(c))
-
-        if bvh is not None and children_all:
-            # Filter newly refined children against the exact BVH so curved boundaries sharpen.
-            pts = np.empty((len(children_all), 3), dtype=np.float64)
-            scale = 0.5 ** (lvl + 1)
-            sx, sy, sz = dx0 * scale, dy0 * scale, dz0 * scale
-            for idx_c, (_, cx_i, cy_i, cz_i) in enumerate(children_all):
-                pts[idx_c, 0] = aabb_min[0] + (cx_i + 0.5) * sx
-                pts[idx_c, 1] = aabb_min[1] + (cy_i + 0.5) * sy
-                pts[idx_c, 2] = aabb_min[2] + (cz_i + 0.5) * sz
-            inside = point_inside_bvh(pts, bvh)
-            for idx_c, ch in enumerate(children_all):
-                if inside[idx_c]:
-                    cells.add(ch)
+            lvl_key_index = _AMRCellKeyIndex(cell_arr, max_lvl, nx0, ny0, nz0)
+            lvl_key_index.sort_order()
+            lvl_l = cell_arr[at_lvl_idx, 0]
+            lvl_x = cell_arr[at_lvl_idx, 1]
+            lvl_y = cell_arr[at_lvl_idx, 2]
+            lvl_z = cell_arr[at_lvl_idx, 3]
+            is_boundary = np.zeros(at_lvl_idx.size, dtype=bool)
+            for dx_s, dy_s, dz_s in _FACE_DELTAS:
+                rem_b = np.flatnonzero(~is_boundary)
+                if not rem_b.size:
+                    break
+                nb = lvl_key_index.lookup(
+                    lvl_l[rem_b],
+                    lvl_x[rem_b] + dx_s,
+                    lvl_y[rem_b] + dy_s,
+                    lvl_z[rem_b] + dz_s,
+                )
+                is_boundary[rem_b[nb < 0]] = True
+            split_pos = at_lvl_idx[is_boundary]
         else:
-            cells.update(children_all)
+            break
+
+        if not split_pos.size:
+            break
+
+        # Respect max_voxels budget (+7 net cells per split).
+        budget = max(0, (max_voxels - int(cell_arr.shape[0])) // 7)
+        if split_pos.size > budget:
+            split_pos = split_pos[:budget]
+        if not split_pos.size:
+            break
+
+        children = _split_amr_cells_vec(cell_arr[split_pos])
+        if bvh is not None and children.shape[0]:
+            # Filter newly refined children against the exact BVH so curved boundaries sharpen.
+            scale_c = 0.5 ** (lvl + 1)
+            step_c = np.array((dx0 * scale_c, dy0 * scale_c, dz0 * scale_c), dtype=np.float64)
+            pts = aabb_min_arr + (children[:, 1:] + 0.5) * step_c
+            inside = point_inside_bvh(pts, bvh)
+            children = children[inside]
+
+        keep_mask = np.ones(cell_arr.shape[0], dtype=bool)
+        keep_mask[split_pos] = False
+        cell_arr = (
+            np.vstack((cell_arr[keep_mask], children))
+            if children.shape[0]
+            else cell_arr[keep_mask]
+        )
 
     # Step 2: Enforce 2-to-1 balance across all face neighbors (bottom-up from max_lvl down to 2).
     for lvl in range(max_lvl, 1, -1):
-        changed = True
-        while changed:
-            changed = False
-            to_balance: set[tuple[int, int, int, int]] = set()
-            for c in cells:
-                if c[0] != lvl:
-                    continue
-                _, ix, iy, iz = c
-                for dx_s, dy_s, dz_s in _FACE_DELTAS:
-                    nx_i, ny_i, nz_i = ix + dx_s, iy + dy_s, iz + dz_s
-                    if nx_i < 0 or ny_i < 0 or nz_i < 0:
-                        continue
-                    # Check if a neighbor exists at level <= lvl - 2.
-                    for c_lvl in range(lvl - 2, -1, -1):
-                        shift = lvl - c_lvl
-                        cand = (c_lvl, nx_i >> shift, ny_i >> shift, nz_i >> shift)
-                        if cand in cells:
-                            to_balance.add(cand)
-                            break
-            if to_balance:
-                for c in to_balance:
-                    if len(cells) + 7 > max_voxels:
-                        break
-                    cells.remove(c)
-                    cells.update(_split_cell(c))
-                    changed = True
+        while True:
+            bal_index = _AMRCellKeyIndex(cell_arr, max_lvl, nx0, ny0, nz0)
+            bal_order = bal_index.sort_order()
+            cell_arr = cell_arr[bal_order]
 
-    # Sort deterministically for reproducible node ordering.
-    cell_list = sorted(cells)
-    n_cells = len(cell_list)
+            at_lvl = cell_arr[cell_arr[:, 0] == lvl]
+            if not at_lvl.shape[0]:
+                break
+
+            to_balance_mask = np.zeros(cell_arr.shape[0], dtype=bool)
+            for dx_s, dy_s, dz_s in _FACE_DELTAS:
+                nx_a = at_lvl[:, 1] + dx_s
+                ny_a = at_lvl[:, 2] + dy_s
+                nz_a = at_lvl[:, 3] + dz_s
+                valid = (nx_a >= 0) & (ny_a >= 0) & (nz_a >= 0)
+                if not np.any(valid):
+                    continue
+                vx = nx_a[valid]
+                vy = ny_a[valid]
+                vz = nz_a[valid]
+                for c_lvl in range(lvl - 2, -1, -1):
+                    if not vx.size:
+                        break
+                    shift = lvl - c_lvl
+                    nb = bal_index.lookup(
+                        np.full(vx.size, c_lvl, dtype=np.int64),
+                        vx >> shift,
+                        vy >> shift,
+                        vz >> shift,
+                    )
+                    found = nb >= 0
+                    if np.any(found):
+                        to_balance_mask[nb[found]] = True
+                        vx = vx[~found]
+                        vy = vy[~found]
+                        vz = vz[~found]
+
+            bal_pos = np.flatnonzero(to_balance_mask)
+            if not bal_pos.size:
+                break
+
+            budget = max(0, (max_voxels - int(cell_arr.shape[0])) // 7)
+            if budget == 0:
+                break
+            if bal_pos.size > budget:
+                bal_pos = bal_pos[:budget]
+
+            children = _split_amr_cells_vec(cell_arr[bal_pos])
+            keep_mask = np.ones(cell_arr.shape[0], dtype=bool)
+            keep_mask[bal_pos] = False
+            cell_arr = np.vstack((cell_arr[keep_mask], children))
+
+    # Sort deterministically by (level, ix, iy, iz) for reproducible node ordering.
+    n_cells = int(cell_arr.shape[0])
     if n_cells == 0:
         raise ValueError(f"3D solid {spec.name!r} AMR mesh has 0 active cells.")
-    cell_map: dict[tuple[int, int, int, int], int] = {c: i for i, c in enumerate(cell_list)}
 
-    centers_mm = np.empty((n_cells, 3), dtype=np.float64)
-    sizes_mm = np.empty((n_cells, 3), dtype=np.float64)
-    levels = np.empty(n_cells, dtype=np.int32)
-    k_vals = np.empty(n_cells, dtype=np.float64)
-    rcp_vals = np.empty(n_cells, dtype=np.float64)
+    key_index = _AMRCellKeyIndex(cell_arr, max_lvl, nx0, ny0, nz0)
+    order = key_index.sort_order()
 
-    k_is_arr = isinstance(k_scalar_or_grid, np.ndarray)
-    rcp_is_arr = isinstance(rcp_scalar_or_grid, np.ndarray)
+    lvl_arr = cell_arr[order, 0]
+    ix_arr = cell_arr[order, 1]
+    iy_arr = cell_arr[order, 2]
+    iz_arr = cell_arr[order, 3]
 
-    for idx_c, (lvl, ix, iy, iz) in enumerate(cell_list):
-        scale = 0.5 ** lvl
-        sx, sy, sz = dx0 * scale, dy0 * scale, dz0 * scale
-        centers_mm[idx_c, 0] = aabb_min[0] + (ix + 0.5) * sx
-        centers_mm[idx_c, 1] = aabb_min[1] + (iy + 0.5) * sy
-        centers_mm[idx_c, 2] = aabb_min[2] + (iz + 0.5) * sz
-        sizes_mm[idx_c, 0] = sx
-        sizes_mm[idx_c, 1] = sy
-        sizes_mm[idx_c, 2] = sz
-        levels[idx_c] = lvl
-        b_ix, b_iy, b_iz = ix >> lvl, iy >> lvl, iz >> lvl
-        k_vals[idx_c] = (
-            float(k_scalar_or_grid[b_ix, b_iy, b_iz]) if k_is_arr else float(k_scalar_or_grid)
+    scales = np.ldexp(np.ones(n_cells, dtype=np.float64), -lvl_arr)
+    sx_arr = dx0 * scales
+    sy_arr = dy0 * scales
+    sz_arr = dz0 * scales
+
+    sizes_mm = np.column_stack((sx_arr, sy_arr, sz_arr))
+    centers_mm = np.column_stack(
+        (
+            aabb_min[0] + (ix_arr + 0.5) * sx_arr,
+            aabb_min[1] + (iy_arr + 0.5) * sy_arr,
+            aabb_min[2] + (iz_arr + 0.5) * sz_arr,
         )
-        rcp_vals[idx_c] = (
-            float(rcp_scalar_or_grid[b_ix, b_iy, b_iz]) if rcp_is_arr else float(rcp_scalar_or_grid)
-        )
-
-    volumes_m3 = (
-        (sizes_mm[:, 0] * MM_TO_METERS)
-        * (sizes_mm[:, 1] * MM_TO_METERS)
-        * (sizes_mm[:, 2] * MM_TO_METERS)
     )
+    levels = lvl_arr.astype(np.int32)
+
+    b_ix = ix_arr >> lvl_arr
+    b_iy = iy_arr >> lvl_arr
+    b_iz = iz_arr >> lvl_arr
+    if isinstance(k_scalar_or_grid, np.ndarray):
+        k_vals = k_scalar_or_grid[b_ix, b_iy, b_iz].astype(np.float64, copy=False)
+    else:
+        k_vals = np.full(n_cells, float(k_scalar_or_grid), dtype=np.float64)
+    if isinstance(rcp_scalar_or_grid, np.ndarray):
+        rcp_vals = rcp_scalar_or_grid[b_ix, b_iy, b_iz].astype(np.float64, copy=False)
+    else:
+        rcp_vals = np.full(n_cells, float(rcp_scalar_or_grid), dtype=np.float64)
+
+    sx_m = sx_arr * MM_TO_METERS
+    sy_m = sy_arr * MM_TO_METERS
+    sz_m = sz_arr * MM_TO_METERS
+    volumes_m3 = sx_m * sy_m * sz_m
+    dims_m = (sx_m, sy_m, sz_m)
+    areas_m2 = (sy_m * sz_m, sx_m * sz_m, sx_m * sy_m)
+    all_cids = np.arange(n_cells, dtype=np.int32)
 
     # Step 3: Build conservative internal + hanging-node conductances and exterior faces.
-    u_list: list[int] = []
-    v_list: list[int] = []
-    g_list: list[float] = []
+    u_parts: list[np.ndarray] = []
+    v_parts: list[np.ndarray] = []
+    g_parts: list[np.ndarray] = []
 
-    ext_cell_list: list[int] = []
-    ext_code_list: list[int] = []
-    ext_area_list: list[float] = []
-    ext_orient_list: list[int] = []
-    ext_rhalf_list: list[float] = []
-    ext_fc_list: list[tuple[float, float, float]] = []
+    ext_cell_list: list[np.ndarray] = []
+    ext_code_list: list[np.ndarray] = []
+    ext_area_list: list[np.ndarray] = []
+    ext_orient_list: list[np.ndarray] = []
+    ext_rhalf_list: list[np.ndarray] = []
+    ext_fc_list: list[np.ndarray] = []
 
-    fixed_cell_list: list[int] = []
-    fixed_g_list: list[float] = []
-    fixed_t_list: list[float] = []
+    fixed_cell_list: list[np.ndarray] = []
+    fixed_g_list: list[np.ndarray] = []
+    fixed_t_list: list[np.ndarray] = []
 
     total_raw_ext_area_m2 = 0.0
 
-    for cid, (lvl, ix, iy, iz) in enumerate(cell_list):
-        sx_m = mm_to_m(sizes_mm[cid, 0])
-        sy_m = mm_to_m(sizes_mm[cid, 1])
-        sz_m = mm_to_m(sizes_mm[cid, 2])
-        dims_m = (sx_m, sy_m, sz_m)
-        k_i = k_vals[cid]
+    for f_code, fname in enumerate(_FACE_NAMES):
+        dx_s, dy_s, dz_s = _FACE_DELTAS[f_code]
+        axis = _FACE_AXIS[f_code]
+        f_area = areas_m2[axis]
+        d_i = dims_m[axis]
 
-        for f_code, fname in enumerate(_FACE_NAMES):
-            dx_s, dy_s, dz_s = _FACE_DELTAS[f_code]
-            axis = _FACE_AXIS[f_code]
-            if axis == 0:
-                f_area = sy_m * sz_m
-            elif axis == 1:
-                f_area = sx_m * sz_m
-            else:
-                f_area = sx_m * sy_m
-            d_i = dims_m[axis]
+        nx_arr = ix_arr + dx_s
+        ny_arr = iy_arr + dy_s
+        nz_arr = iz_arr + dz_s
 
-            nx_i, ny_i, nz_i = ix + dx_s, iy + dy_s, iz + dz_s
+        # 1. Check same-level neighbor across all active cells.
+        nb_same = key_index.lookup(lvl_arr, nx_arr, ny_arr, nz_arr)
+        has_same = nb_same >= 0
+        if f_code in (1, 3, 5) and np.any(has_same):
+            u_same = all_cids[has_same]
+            v_same = nb_same[has_same]
+            g_same = _harmonic_face_conductance(
+                k_vals[u_same],
+                k_vals[v_same],
+                d_i[u_same],
+                d_i[u_same],
+                f_area[u_same],
+            )
+            u_parts.append(u_same)
+            v_parts.append(v_same)
+            g_parts.append(g_same)
 
-            # 1. Check same-level neighbor.
-            nb_same = cell_map.get((lvl, nx_i, ny_i, nz_i))
-            if nb_same is not None:
-                # Emit only for +X, +Y, +Z (f_code in {1, 3, 5}) so each face is stamped once.
-                if f_code in (1, 3, 5):
-                    g = float(_harmonic_face_conductance(k_i, k_vals[nb_same], d_i, d_i, f_area))
-                    u_list.append(cid)
-                    v_list.append(nb_same)
-                    g_list.append(g)
-                continue
+        unmatched = ~has_same
 
-            # 2. Check coarser neighbor (level - 1) -> hanging-node sub-face (stamped from fine side).
-            if lvl > 0 and nx_i >= 0 and ny_i >= 0 and nz_i >= 0:
-                nb_coarse = cell_map.get((lvl - 1, nx_i >> 1, ny_i >> 1, nz_i >> 1))
-                if nb_coarse is not None:
-                    d_coarse = mm_to_m(sizes_mm[nb_coarse, axis])
-                    g = float(
-                        _harmonic_face_conductance(k_i, k_vals[nb_coarse], d_i, d_coarse, f_area)
-                    )
-                    u_list.append(nb_coarse)
-                    v_list.append(cid)
-                    g_list.append(g)
-                    continue
+        # 2. Check coarser neighbor (level - 1) -> hanging-node sub-face (stamped from fine side).
+        coarse_cand = np.flatnonzero(
+            unmatched & (lvl_arr > 0) & (nx_arr >= 0) & (ny_arr >= 0) & (nz_arr >= 0)
+        )
+        if coarse_cand.size:
+            nb_coarse = key_index.lookup(
+                lvl_arr[coarse_cand] - 1,
+                nx_arr[coarse_cand] >> 1,
+                ny_arr[coarse_cand] >> 1,
+                nz_arr[coarse_cand] >> 1,
+            )
+            hit_coarse = nb_coarse >= 0
+            if np.any(hit_coarse):
+                c_fine = coarse_cand[hit_coarse]
+                c_coarse = nb_coarse[hit_coarse]
+                g_hang = _harmonic_face_conductance(
+                    k_vals[c_fine],
+                    k_vals[c_coarse],
+                    d_i[c_fine],
+                    d_i[c_coarse],
+                    f_area[c_fine],
+                )
+                u_parts.append(c_coarse)
+                v_parts.append(c_fine.astype(np.int32, copy=False))
+                g_parts.append(g_hang)
+                unmatched[c_fine] = False
 
-            # 3. Check finer neighbors (level + 1): if any exist, they stamp the sub-faces in (2).
-            if lvl < max_lvl:
-                has_fine = False
-                if axis == 0:
-                    fx_i = 2 * ix + (2 if dx_s > 0 else -1)
-                    for oy in (0, 1):
-                        for oz in (0, 1):
-                            if (lvl + 1, fx_i, 2 * iy + oy, 2 * iz + oz) in cell_map:
-                                has_fine = True
-                                break
-                        if has_fine:
-                            break
-                elif axis == 1:
-                    fy_i = 2 * iy + (2 if dy_s > 0 else -1)
-                    for ox in (0, 1):
-                        for oz in (0, 1):
-                            if (lvl + 1, 2 * ix + ox, fy_i, 2 * iz + oz) in cell_map:
-                                has_fine = True
-                                break
-                        if has_fine:
-                            break
-                else:
-                    fz_i = 2 * iz + (2 if dz_s > 0 else -1)
-                    for ox in (0, 1):
-                        for oy in (0, 1):
-                            if (lvl + 1, 2 * ix + ox, 2 * iy + oy, fz_i) in cell_map:
-                                has_fine = True
-                                break
-                        if has_fine:
-                            break
-                if has_fine:
-                    continue
+        # 3. Check finer neighbors (level + 1): if any exist, they stamp the sub-faces in (2).
+        fine_cand = np.flatnonzero(unmatched & (lvl_arr < max_lvl))
+        if fine_cand.size:
+            rem_fine = fine_cand
+            for o1 in (0, 1):
+                for o2 in (0, 1):
+                    if not rem_fine.size:
+                        break
+                    q_l = lvl_arr[rem_fine] + 1
+                    if axis == 0:
+                        q_x = (ix_arr[rem_fine] << 1) + (2 if dx_s > 0 else -1)
+                        q_y = (iy_arr[rem_fine] << 1) + o1
+                        q_z = (iz_arr[rem_fine] << 1) + o2
+                    elif axis == 1:
+                        q_x = (ix_arr[rem_fine] << 1) + o1
+                        q_y = (iy_arr[rem_fine] << 1) + (2 if dy_s > 0 else -1)
+                        q_z = (iz_arr[rem_fine] << 1) + o2
+                    else:
+                        q_x = (ix_arr[rem_fine] << 1) + o1
+                        q_y = (iy_arr[rem_fine] << 1) + o2
+                        q_z = (iz_arr[rem_fine] << 1) + (2 if dz_s > 0 else -1)
+                    nb_fine = key_index.lookup(q_l, q_x, q_y, q_z)
+                    hit_fine = nb_fine >= 0
+                    if np.any(hit_fine):
+                        unmatched[rem_fine[hit_fine]] = False
+                        rem_fine = rem_fine[~hit_fine]
 
-            # 4. Otherwise, this face is an exposed exterior face.
-            total_raw_ext_area_m2 += f_area
-            r_half = 0.5 * d_i / max(k_i, 1.0e-30)
-            fc = [float(centers_mm[cid, 0]), float(centers_mm[cid, 1]), float(centers_mm[cid, 2])]
-            sign = -1.0 if f_code in (0, 2, 4) else 1.0
-            fc[axis] += 0.5 * sign * float(sizes_mm[cid, axis])
-            target_coord = aabb_min[axis] if sign < 0 else aabb_max[axis]
-            at_outer = abs(fc[axis] - target_coord) <= 1.0e-6
+        # 4. Otherwise, remaining unmatched faces are exposed exterior faces.
+        rem = np.flatnonzero(unmatched)
+        if not rem.size:
+            continue
 
-            if fname in spec.fixed_temp_faces and at_outer:
-                fixed_cell_list.append(cid)
-                fixed_g_list.append(f_area / max(r_half, 1.0e-30))
-                fixed_t_list.append(float(spec.fixed_temp_faces[fname]))
-            elif fname in spec.adiabatic_faces and at_outer:
-                continue
-            else:
-                ext_cell_list.append(cid)
-                ext_code_list.append(f_code)
-                ext_area_list.append(f_area)
-                ext_orient_list.append(_FACE_ORIENT[f_code])
-                ext_rhalf_list.append(r_half)
-                ext_fc_list.append((fc[0], fc[1], fc[2]))
+        rem_cids = rem.astype(np.int32, copy=False)
+        f_area_rem = f_area[rem]
+        d_i_rem = d_i[rem]
+        total_raw_ext_area_m2 += float(np.sum(f_area_rem))
+        r_half = 0.5 * d_i_rem / np.maximum(k_vals[rem], 1.0e-30)
+
+        fc = centers_mm[rem].copy()
+        sign = -1.0 if f_code in (0, 2, 4) else 1.0
+        fc[:, axis] += 0.5 * sign * sizes_mm[rem, axis]
+        target_coord = aabb_min[axis] if sign < 0 else aabb_max[axis]
+        at_outer = np.abs(fc[:, axis] - target_coord) <= 1.0e-6
+
+        if fname in spec.fixed_temp_faces:
+            t_fix = float(spec.fixed_temp_faces[fname])
+            is_fix = at_outer
+            if np.any(is_fix):
+                fixed_cell_list.append(rem_cids[is_fix])
+                fixed_g_list.append(f_area_rem[is_fix] / np.maximum(r_half[is_fix], 1.0e-30))
+                fixed_t_list.append(
+                    np.full(int(np.count_nonzero(is_fix)), t_fix, dtype=np.float64)
+                )
+            keep = ~is_fix
+        elif fname in spec.adiabatic_faces:
+            keep = ~at_outer
+        else:
+            keep = np.ones(rem.size, dtype=bool)
+
+        if np.any(keep):
+            n_keep = int(np.count_nonzero(keep))
+            ext_cell_list.append(rem_cids[keep])
+            ext_code_list.append(np.full(n_keep, f_code, dtype=np.int8))
+            ext_area_list.append(f_area_rem[keep])
+            ext_orient_list.append(np.full(n_keep, _FACE_ORIENT[f_code], dtype=np.int8))
+            ext_rhalf_list.append(r_half[keep])
+            ext_fc_list.append(fc[keep])
 
     area_scale = 1.0
     if (
@@ -931,19 +1130,35 @@ def _build_amr_grid_mesh(
         mesh_area_m2 = mesh_surface_area_mm2 * 1.0e-6
         area_scale = float(np.clip(mesh_area_m2 / total_raw_ext_area_m2, 0.5, 1.2))
 
-    ext_cell_ids = np.asarray(ext_cell_list, dtype=np.int32)
-    ext_face_codes = np.asarray(ext_code_list, dtype=np.int8)
-    ext_area_m2 = np.asarray(ext_area_list, dtype=np.float64) * area_scale
-    ext_orient = np.asarray(ext_orient_list, dtype=np.int8)
-    ext_r_half = np.asarray(ext_rhalf_list, dtype=np.float64)
+    edge_u = np.concatenate(u_parts) if u_parts else np.zeros(0, dtype=np.int32)
+    edge_v = np.concatenate(v_parts) if v_parts else np.zeros(0, dtype=np.int32)
+    edge_g = np.concatenate(g_parts) if g_parts else np.zeros(0, dtype=np.float64)
+
+    ext_cell_ids = np.concatenate(ext_cell_list) if ext_cell_list else np.zeros(0, dtype=np.int32)
+    ext_face_codes = np.concatenate(ext_code_list) if ext_code_list else np.zeros(0, dtype=np.int8)
+    ext_area_m2 = (
+        np.concatenate(ext_area_list) * area_scale
+        if ext_area_list
+        else np.zeros(0, dtype=np.float64)
+    )
+    ext_orient = np.concatenate(ext_orient_list) if ext_orient_list else np.zeros(0, dtype=np.int8)
+    ext_r_half = (
+        np.concatenate(ext_rhalf_list) if ext_rhalf_list else np.zeros(0, dtype=np.float64)
+    )
     ext_face_centers = (
-        np.asarray(ext_fc_list, dtype=np.float64).reshape(-1, 3)
-        if ext_fc_list
-        else np.zeros((0, 3), dtype=np.float64)
+        np.vstack(ext_fc_list) if ext_fc_list else np.zeros((0, 3), dtype=np.float64)
     )
     ext_emissivity = np.full(ext_cell_ids.size, float(spec.emissivity), dtype=np.float64)
     h_ov = math.nan if spec.h_conv_w_per_m2k is None else float(spec.h_conv_w_per_m2k)
     ext_h_override = np.full(ext_cell_ids.size, h_ov, dtype=np.float64)
+
+    fixed_cell_ids = (
+        np.concatenate(fixed_cell_list) if fixed_cell_list else np.zeros(0, dtype=np.int32)
+    )
+    fixed_g_w_per_k = (
+        np.concatenate(fixed_g_list) if fixed_g_list else np.zeros(0, dtype=np.float64)
+    )
+    fixed_temp_c = np.concatenate(fixed_t_list) if fixed_t_list else np.zeros(0, dtype=np.float64)
 
     patch_rhs_w = _compute_heat_patch_rhs(spec, centers_mm, sizes_mm, aabb_min, aabb_max)
 
@@ -959,9 +1174,9 @@ def _build_amr_grid_mesh(
         volumes_m3=volumes_m3,
         aabb_min_mm=aabb_min,
         aabb_max_mm=aabb_max,
-        edge_u=np.asarray(u_list, dtype=np.int32),
-        edge_v=np.asarray(v_list, dtype=np.int32),
-        edge_g=np.asarray(g_list, dtype=np.float64),
+        edge_u=edge_u,
+        edge_v=edge_v,
+        edge_g=edge_g,
         ext_cell_ids=ext_cell_ids,
         ext_face_codes=ext_face_codes,
         ext_area_m2=ext_area_m2,
@@ -970,9 +1185,9 @@ def _build_amr_grid_mesh(
         ext_emissivity=ext_emissivity,
         ext_h_override=ext_h_override,
         ext_face_centers_mm=ext_face_centers,
-        fixed_cell_ids=np.asarray(fixed_cell_list, dtype=np.int32),
-        fixed_g_w_per_k=np.asarray(fixed_g_list, dtype=np.float64),
-        fixed_temp_c=np.asarray(fixed_t_list, dtype=np.float64),
+        fixed_cell_ids=fixed_cell_ids,
+        fixed_g_w_per_k=fixed_g_w_per_k,
+        fixed_temp_c=fixed_temp_c,
         patch_rhs_w=patch_rhs_w,
         surface_area_scale=area_scale,
     )
@@ -1643,6 +1858,120 @@ def build_solid_junction_couplings(
     )
 
 
+def _find_overlapping_rect_pairs(
+    x1_0: np.ndarray,
+    x1_1: np.ndarray,
+    y1_0: np.ndarray,
+    y1_1: np.ndarray,
+    x2_0: np.ndarray,
+    x2_1: np.ndarray,
+    y2_0: np.ndarray,
+    y2_1: np.ndarray,
+    *,
+    tol: float = 1.0e-9,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Find all overlapping 2D axis-aligned rectangle pairs via 2D X-slab sweep-line indexing.
+
+    Partitions both rectangle sets along sorted X into ``O(sqrt(F))`` X-slabs, sorts each
+    Set-2 slab by ``y_min`` with a prefix-max ``y_max`` envelope, and resolves both X-slab
+    and Y-interval overlaps with vectorized ``np.searchsorted`` in ``O((F1 + F2) log F + K)``
+    time. Returns ``(idx1, idx2, ox, oy)`` for all pairs with ``ox > tol`` and ``oy > tol``.
+    """
+    n1 = int(x1_0.size)
+    n2 = int(x2_0.size)
+    if n1 == 0 or n2 == 0:
+        empty_i = np.zeros(0, dtype=np.int64)
+        empty_f = np.zeros(0, dtype=np.float64)
+        return empty_i, empty_i, empty_f, empty_f
+
+    # Sort both sets by x_min (breaking ties by y_min for cache locality).
+    ord1 = np.lexsort((y1_0, x1_0))
+    ord2 = np.lexsort((y2_0, x2_0))
+
+    b1 = max(1, math.isqrt(n1))
+    b2 = max(1, math.isqrt(n2))
+
+    # Build Set-2 X-slabs, each internally sorted by y2_0 with prefix-max y2_1.
+    s2_starts = range(0, n2, b2)
+    n_s2 = len(s2_starts)
+    slab2_x0 = np.empty(n_s2, dtype=np.float64)
+    slab2_x1 = np.empty(n_s2, dtype=np.float64)
+    slab2_orig: list[np.ndarray] = []
+    slab2_y0: list[np.ndarray] = []
+    slab2_ypmax: list[np.ndarray] = []
+
+    for s_idx, start in enumerate(s2_starts):
+        end = min(start + b2, n2)
+        seg = ord2[start:end]
+        slab2_x0[s_idx] = float(x2_0[seg[0]])
+        slab2_x1[s_idx] = float(np.max(x2_1[seg]))
+        y_ord = np.argsort(y2_0[seg], kind="quicksort")
+        seg_y = seg[y_ord]
+        slab2_orig.append(seg_y)
+        slab2_y0.append(y2_0[seg_y])
+        slab2_ypmax.append(np.maximum.accumulate(y2_1[seg_y]))
+
+    slab2_pmax_x1 = np.maximum.accumulate(slab2_x1)
+
+    i1_parts: list[np.ndarray] = []
+    i2_parts: list[np.ndarray] = []
+
+    # Sweep Set-1 X-slabs against overlapping Set-2 X-slabs.
+    for start1 in range(0, n1, b1):
+        end1 = min(start1 + b1, n1)
+        seg1 = ord1[start1:end1]
+        gx0 = float(x1_0[seg1[0]])
+        gx1 = float(np.max(x1_1[seg1]))
+
+        # Loose 0.0 boundary avoids any floating-point ULP miss; exact > tol is checked below.
+        s_lo = int(np.searchsorted(slab2_pmax_x1, gx0, side="right"))
+        s_hi = int(np.searchsorted(slab2_x0, gx1, side="left"))
+        if s_lo >= s_hi:
+            continue
+
+        y1_0_seg = y1_0[seg1]
+        y1_1_seg = y1_1[seg1]
+
+        for s_idx in range(s_lo, s_hi):
+            if slab2_x1[s_idx] <= gx0:
+                continue
+            j_lo = np.searchsorted(slab2_ypmax[s_idx], y1_0_seg, side="right")
+            j_hi = np.searchsorted(slab2_y0[s_idx], y1_1_seg, side="left")
+            counts = j_hi - j_lo
+            active = counts > 0
+            if not np.any(active):
+                continue
+
+            c_act = counts[active]
+            total = int(np.sum(c_act))
+            if total == 0:
+                continue
+
+            cum = np.cumsum(c_act)
+            offsets = np.repeat(j_lo[active] - (cum - c_act), c_act) + np.arange(
+                total, dtype=np.int64
+            )
+            i1_parts.append(np.repeat(seg1[active], c_act))
+            i2_parts.append(slab2_orig[s_idx][offsets])
+
+    if not i1_parts:
+        empty_i = np.zeros(0, dtype=np.int64)
+        empty_f = np.zeros(0, dtype=np.float64)
+        return empty_i, empty_i, empty_f, empty_f
+
+    cand1 = np.concatenate(i1_parts)
+    cand2 = np.concatenate(i2_parts)
+    ox = np.minimum(x1_1[cand1], x2_1[cand2]) - np.maximum(x1_0[cand1], x2_0[cand2])
+    oy = np.minimum(y1_1[cand1], y2_1[cand2]) - np.maximum(y1_0[cand1], y2_0[cand2])
+    hits = (ox > tol) & (oy > tol)
+    if not np.any(hits):
+        empty_i = np.zeros(0, dtype=np.int64)
+        empty_f = np.zeros(0, dtype=np.float64)
+        return empty_i, empty_i, empty_f, empty_f
+
+    return cand1[hits], cand2[hits], ox[hits], oy[hits]
+
+
 def build_air_gap_couplings(
     air_gaps: Sequence[AirGapSpec],
     meshes_by_name: Mapping[str, tuple[VoxelSolidMesh, int]],
@@ -1663,9 +1992,9 @@ def build_air_gap_couplings(
         )
 
     ta_k = float(ambient_temp_c) + CELSIUS_TO_KELVIN
-    u_list: list[int] = []
-    v_list: list[int] = []
-    g_list: list[float] = []
+    u_parts: list[np.ndarray] = []
+    v_parts: list[np.ndarray] = []
+    g_parts: list[np.ndarray] = []
 
     for gap in air_gaps:
         if gap.solid_a not in meshes_by_name or gap.solid_b not in meshes_by_name:
@@ -1694,6 +2023,8 @@ def build_air_gap_couplings(
             # Filter to faces on those opposing planes.
             sel1 = f1_idx[np.abs(m1.ext_face_centers_mm[f1_idx, 2] - z1_max) <= 1.0e-4]
             sel2 = f2_idx[np.abs(m2.ext_face_centers_mm[f2_idx, 2] - z2_min) <= 1.0e-4]
+            if not sel1.size or not sel2.size:
+                continue
             d_gap_m = mm_to_m(d_gap_mm)
             h_gap = gap.k_air_w_per_mk / d_gap_m + h_rad
 
@@ -1709,26 +2040,25 @@ def build_air_gap_couplings(
             y2_0 = m2.centers_mm[c2_ids, 1] - 0.5 * m2.sizes_mm[c2_ids, 1]
             y2_1 = m2.centers_mm[c2_ids, 1] + 0.5 * m2.sizes_mm[c2_ids, 1]
 
-            for i1 in range(len(sel1)):
-                ox = np.minimum(x1_1[i1], x2_1) - np.maximum(x1_0[i1], x2_0)
-                oy = np.minimum(y1_1[i1], y2_1) - np.maximum(y1_0[i1], y2_0)
-                hits = np.flatnonzero((ox > 1.0e-9) & (oy > 1.0e-9))
-                if not hits.size:
-                    continue
-                n1 = o1 + int(c1_ids[i1])
-                r_h1 = float(m1.ext_r_half_m2k_per_w[sel1[i1]])
-                for i2 in hits:
-                    a_ov = mm_to_m(float(ox[i2])) * mm_to_m(float(oy[i2]))
-                    r_h2 = float(m2.ext_r_half_m2k_per_w[sel2[i2]])
-                    r_tot = (1.0 / h_gap) + r_h1 + r_h2
-                    u_list.append(n1)
-                    v_list.append(o2 + int(c2_ids[i2]))
-                    g_list.append(a_ov / r_tot)
+            idx1, idx2, ox, oy = _find_overlapping_rect_pairs(
+                x1_0, x1_1, y1_0, y1_1, x2_0, x2_1, y2_0, y2_1, tol=1.0e-9
+            )
+            if not idx1.size:
+                continue
+
+            a_ov = (ox * MM_TO_METERS) * (oy * MM_TO_METERS)
+            r_h1 = m1.ext_r_half_m2k_per_w[sel1[idx1]]
+            r_h2 = m2.ext_r_half_m2k_per_w[sel2[idx2]]
+            r_tot = (1.0 / h_gap) + r_h1 + r_h2
+
+            u_parts.append((o1 + c1_ids[idx1]).astype(np.int32, copy=False))
+            v_parts.append((o2 + c2_ids[idx2]).astype(np.int32, copy=False))
+            g_parts.append(a_ov / r_tot)
 
     return (
-        np.asarray(u_list, dtype=np.int32),
-        np.asarray(v_list, dtype=np.int32),
-        np.asarray(g_list, dtype=np.float64),
+        np.concatenate(u_parts) if u_parts else np.zeros(0, dtype=np.int32),
+        np.concatenate(v_parts) if v_parts else np.zeros(0, dtype=np.int32),
+        np.concatenate(g_parts) if g_parts else np.zeros(0, dtype=np.float64),
     )
 
 
