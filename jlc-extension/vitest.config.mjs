@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import ts from 'typescript';
@@ -414,8 +414,20 @@ export default defineConfig({
         this.addWatchFile(fileURLToPath(url));
         return read(path).replaceAll('__EPRJPHYS_VERSION__', version);
       };
-      if (id === '\0panel:host') return source('dist/index.js') + '\nexport default edaEsbuildExportName;';
+      const watchDir = relDir => {
+        const dirUrl = new URL(relDir, import.meta.url);
+        for (const name of readdirSync(dirUrl)) {
+          if (name.endsWith('.js')) this.addWatchFile(fileURLToPath(new URL(name, dirUrl)));
+        }
+      };
+      if (id === '\0panel:host') {
+        watchDir('src/host/');
+        watchDir('src/shared/');
+        return source('dist/index.js') + '\nexport default edaEsbuildExportName;';
+      }
       if (id === '\0panel:host-encoding') {
+        watchDir('src/host/');
+        watchDir('src/shared/');
         return instrument(source('dist/index.js'), { private: ['sanitizeHostExportBaseName'] }) +
           '\nexport default edaEsbuildExportName;';
       }
@@ -444,6 +456,7 @@ export default defineConfig({
         .map(line => /^@@include js\/(\w+)\.js$/.exec(line)?.[1])
         .filter(name => wanted.includes(name));
       if (files.length !== wanted.length) throw Error('Missing panel scripts for ' + id);
+      if ((group.host || []).includes('task_module.js')) watchDir('src/task/');
       const scripts = [...(group.host || []), ...files.map(name => 'iframe/src/js/' + name + '.js')];
       const code = scripts.map(source).join('\n');
       // Setter hooks replace same-scope dependencies, which vi.stubGlobal cannot reach.

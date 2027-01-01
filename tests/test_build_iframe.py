@@ -513,3 +513,39 @@ console.log('ok');
     )
     assert proc2.returncode == 0 and proc2.stdout.strip() == "ok", proc2.stderr
 
+
+def test_host_and_task_module_assembly_matches_repo_and_detects_drift(tmp_path: Path, builder) -> None:
+    assert builder.check_host() == [], "run `python jlc-extension/build_iframe.py`"
+    assert builder.check_task_module() == [], "run `python jlc-extension/build_iframe.py`"
+
+    # Deterministic task module assembly, EOL-insensitive check, and drift detection.
+    src_root = tmp_path / "src"
+    task_dir = src_root / "task"
+    task_dir.mkdir(parents=True)
+    (task_dir / "part_a.js").write_bytes(b"  const A = 1;\r\n")
+    (task_dir / "index.js").write_bytes(
+        b"var eprjphysTaskModule = (() => {\r\n  /* @@include task/part_a.js */\r\n  return { A };\r\n})();\r\n"
+    )
+    out_task = tmp_path / "task_module.js"
+    assembled = builder.assemble_task_module(task_dir / "index.js")
+    assert assembled == "var eprjphysTaskModule = (() => {\n  const A = 1;\n  return { A };\n})();\n"
+    assert builder.write_task_module(out_task, task_dir / "index.js") is True
+    assert builder.write_task_module(out_task, task_dir / "index.js") is False
+    assert builder.check_task_module(out_task, task_dir / "index.js") == []
+
+    # CRLF checkout is accepted, content drift is rejected.
+    out_task.write_bytes(out_task.read_bytes().replace(b"\n", b"\r\n"))
+    assert builder.check_task_module(out_task, task_dir / "index.js") == []
+    (task_dir / "part_a.js").write_text("  const A = 2;\n", encoding="utf-8")
+    problems = builder.check_task_module(out_task, task_dir / "index.js")
+    assert problems and "stale" in problems[0]
+
+    # Cycle and path escape rejection in JS includes.
+    (task_dir / "part_a.js").write_text("/* @@include task/index.js */\n", encoding="utf-8")
+    with pytest.raises(builder.IframeBuildError, match="cycle"):
+        builder.assemble_task_module(task_dir / "index.js")
+    (task_dir / "part_a.js").write_text("/* @@include ../outside.js */\n", encoding="utf-8")
+    with pytest.raises(builder.IframeBuildError):
+        builder.assemble_task_module(task_dir / "index.js")
+
+

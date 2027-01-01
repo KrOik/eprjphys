@@ -102,10 +102,8 @@ test('hot_update createOtaManager disables JS hot-swapping in store builds', asy
 });
 
 test('store mode performs zero writes to window.parent.document in src/index.js and shell_chrome.js', () => {
-  const protocolSrc = fs.readFileSync(path.join(JS_DIR, 'bridge_protocol.js'), 'utf8');
   const indexSrc = fs
-    .readFileSync(path.join(EXT_DIR, 'src', 'index.js'), 'utf8')
-    .replace('/* @@bridge-protocol */', protocolSrc)
+    .readFileSync(path.join(EXT_DIR, 'dist', 'index.js'), 'utf8')
     .replaceAll('__EPRJPHYS_BUILD_CHANNEL__', 'store')
     .replaceAll('__EPRJPHYS_VERSION__', '0.4.3');
 
