@@ -68,9 +68,6 @@ from eprjphys.solvers.gnd_decap_helpers import (
     DecapElement,
     _is_dc_supply_rail_net,
     auto_detect_decaps,
-    dielectric_between_layers,
-    is_connector_component,
-    layer_effective_return_heights_m,
     parse_capacitance_farads,
 )
 from eprjphys.solvers.gnd_decap_helpers import (
@@ -89,16 +86,13 @@ from eprjphys.solvers.gnd_field_assembly import (
     _via_impedance_ohm_vec,
     build_frequency_pattern,
     build_gnd_mesh,
-    build_trace_mutual_stencils,
     compute_2d_fields_for_freq,
     copper_admittances,
     decap_admittance_s,
-    decap_pair,
     field_grid,
     frequency_system,
     horizontal_currents,
     pack_field_frame,
-    power_via_admittances,
     prepare_scan,
     sheet_admittances,
     sheet_impedance_ohm_per_sq,
@@ -132,12 +126,6 @@ from eprjphys.solvers.gnd_identification import (
 from eprjphys.solvers.mesh_25d import (
     BoardDiscretization,
 )
-from eprjphys.solvers.mesh_geometry import (
-    CachedViaMeta,
-    board_layer_z_positions_mm,
-    pad_copper_layer,
-    to_polygon_geom,
-)
 from eprjphys.solvers.parallel_pool import ParallelSweepExecutor, shared_complex_rows, sweep_threads
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled, record_progress_hook
 from eprjphys.solvers.return_crossing import ImageNetwork, solve_image_ports
@@ -157,11 +145,6 @@ from eprjphys.solvers.return_waveform import (
 )
 from eprjphys.solvers.worker_runner import current_cancel, current_deadline
 
-# Compatibility aliases for legacy private geometry symbols referenced inside/via gnd_return.
-_CachedViaMeta = CachedViaMeta
-_board_layer_z_positions_mm = board_layer_z_positions_mm
-_pad_copper_layer = pad_copper_layer
-_to_polygon_geom = to_polygon_geom
 def _auto_detect_decaps(*args: Any, **kwargs: Any) -> list[DecapElement]:
     kwargs.setdefault("extract_mountings_fn", extract_mountings)
     return auto_detect_decaps(*args, **kwargs)
@@ -177,23 +160,16 @@ def _mount_decaps(board: Any, thickness: Any, decaps: Any, pad_pairs: Any) -> li
     )
 
 
-_dielectric_between_layers = dielectric_between_layers
-_is_connector_component = is_connector_component
-_layer_effective_return_heights_m = layer_effective_return_heights_m
-
 # Compatibility aliases for legacy private GND mesh and field assembly symbols.
 _GndMesh = GndMesh
 _build_frequency_pattern = build_frequency_pattern
 _build_gnd_mesh = build_gnd_mesh
-_build_trace_mutual_stencils = build_trace_mutual_stencils
 _compute_2d_fields_for_freq = compute_2d_fields_for_freq
 _copper_admittances = copper_admittances
-_decap_pair = decap_pair
 _field_grid = field_grid
 _frequency_system = frequency_system
 _horizontal_currents = horizontal_currents
 _pack_field_frame = pack_field_frame
-_power_via_admittances = power_via_admittances
 _sheet_admittances = sheet_admittances
 
 

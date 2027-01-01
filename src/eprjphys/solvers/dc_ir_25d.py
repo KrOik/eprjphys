@@ -26,20 +26,6 @@ from eprjphys.solvers.dc_ir_core import (
 )
 from eprjphys.solvers.dc_types import ContactCalibration, CoupledRoiConfig, DcFem3DResult, Roi3DConfig
 from eprjphys.solvers.mesh_25d import BoardDiscretization
-from eprjphys.solvers.mesh_geometry import (
-    board_layer_z_positions_mm,
-    coerce_layer_spec,
-    coerce_via_spec,
-    extract_polygonal,
-    iter_geom_parts,
-    rasterize_geometry,
-    rasterize_part_boxes,
-    rasterize_trace_supercover,
-    resolve_layer_z_mm,
-    terminal_to_mask,
-    to_polygon_geom,
-    trace_to_polygon,
-)
 from eprjphys.solvers.roi_zoom import (
     RoiBcMode,
     RoiBox,
@@ -48,20 +34,6 @@ from eprjphys.solvers.roi_zoom import (
     select_hotspot_rois,
     solve_roi_refined_ir,
 )
-
-# Compatibility shims for legacy private geometry imports from dc_ir_25d.
-_board_layer_z_positions_mm = board_layer_z_positions_mm
-_coerce_layer_spec = coerce_layer_spec
-_coerce_via_spec = coerce_via_spec
-_extract_polygonal = extract_polygonal
-_iter_geom_parts = iter_geom_parts
-_rasterize_geometry = rasterize_geometry
-_rasterize_part_boxes = rasterize_part_boxes
-_rasterize_trace_supercover = rasterize_trace_supercover
-_resolve_layer_z_mm = resolve_layer_z_mm
-_terminal_to_mask = terminal_to_mask
-_to_polygon_geom = to_polygon_geom
-_trace_to_polygon = trace_to_polygon
 
 
 def solve_dc_ir_from_board(
