@@ -30,7 +30,13 @@ from eprjphys.services.gate_service import (
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 
 from .cache import CachedBoardEntry
-from .common import BridgeValidationError, _vcs_opt_dict, _vcs_opt_str, _vcs_resolve_path
+from .common import (
+    BridgeValidationError,
+    _vcs_opt_dict,
+    _vcs_opt_str,
+    _vcs_resolve_path,
+    parse_pcb_index,
+)
 from .context import DomainController
 
 if TYPE_CHECKING:
@@ -109,14 +115,7 @@ class GateController(DomainController):
 
     @staticmethod
     def _parse_pcb_index(data: Mapping[str, Any]) -> int | None:
-        raw = data.get("pcb_index")
-        if raw is None:
-            return None
-        if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
-            raise BridgeValidationError(
-                "Invalid 'pcb_index': expected a positive integer (>= 1)."
-            )
-        return raw
+        return parse_pcb_index(data)
 
     def _resolve_gate_board(
         self,
@@ -149,11 +148,16 @@ class GateController(DomainController):
             resolved_p = Path(fb_board) if fb_board and Path(fb_board).exists() else None
             return entry.board, resolved_p, entry.board_token, entry, {}
 
-        raw_path = (
-            _vcs_opt_str(data, "board_path")
-            or _vcs_opt_str(data, "project_path")
-            or board_ref
-        )
+        board_path_raw = _vcs_opt_str(data, "board_path")
+        project_path_raw = _vcs_opt_str(data, "project_path")
+        if board_path_raw:
+            raw_path, path_field = board_path_raw, "board_path"
+        elif project_path_raw:
+            raw_path, path_field = project_path_raw, "project_path"
+        elif board_ref:
+            raw_path, path_field = board_ref, "board_ref"
+        else:
+            raw_path, path_field = None, "board_path"
         if not raw_path:
             if required:
                 raise BridgeValidationError(
@@ -161,9 +165,16 @@ class GateController(DomainController):
                 )
             return None, None, None, None, {}
 
-        board_p = _vcs_resolve_path(raw_path, base_root)
+        board_p = _vcs_resolve_path(
+            raw_path,
+            base_root,
+            field_name=path_field,
+            reject_protected_metadata=True,
+        )
         if not board_p.exists():
-            raise FileNotFoundError(f"Board or project path does not exist: {board_p}")
+            raise BridgeValidationError(
+                f"Board or project path does not exist: {sanitize_error_text(raw_path)}"
+            )
         selected = project_cache.read_project(board_p, pcb_index)
         selected.require_single()
         board = selected.board
@@ -179,9 +190,17 @@ class GateController(DomainController):
         design_path_raw = _vcs_opt_str(data, "design_path")
         if not design_path_raw:
             return None
-        design_p = _vcs_resolve_path(design_path_raw, base_root)
+        design_p = _vcs_resolve_path(
+            design_path_raw,
+            base_root,
+            field_name="design_path",
+            require_root=True,
+            reject_protected_metadata=True,
+        )
         if not design_p.is_file():
-            raise FileNotFoundError(f"Design JSON file does not exist: {design_p}")
+            raise BridgeValidationError(
+                f"Design JSON file does not exist: {sanitize_error_text(design_path_raw)}"
+            )
         parsed = json.loads(design_p.read_text(encoding="utf-8"))
         if not isinstance(parsed, Mapping):
             raise BridgeValidationError("Design JSON root must be an object.")
@@ -284,6 +303,22 @@ class GateController(DomainController):
         if job:
             job.start("gate_model")
         board, board_p, token, _, scope = self._resolve_gate_board(data, required=True)
+        repo_root = _vcs_opt_str(data, "repo_root")
+        base_root = (
+            Path(repo_root).resolve() if repo_root else (board_p.parent if board_p else None)
+        )
+        manifest_path_raw = _vcs_opt_str(data, "manifest_path")
+        manifest_p = (
+            _vcs_resolve_path(
+                manifest_path_raw,
+                base_root,
+                field_name="manifest_path",
+                require_root=True,
+                reject_protected_metadata=True,
+            )
+            if manifest_path_raw
+            else None
+        )
         strict = bool(data.get("strict", False))
         rules = _vcs_opt_dict(data, "rules")
         if job:
@@ -292,7 +327,7 @@ class GateController(DomainController):
             min_score = None
             result = run_padcheck(board, strict=strict, rules=rules)
         else:
-            design = self._resolve_gate_design(data, base_root=board_p.parent if board_p else None)
+            design = self._resolve_gate_design(data, base_root=base_root)
             rules = rules or _vcs_opt_dict(data, "dfm_rules")
             min_score = int(data["min_score"]) if data.get("min_score") is not None else None
             result = run_copper_dfm(board, rules=rules, design=design, strict=strict)
@@ -308,8 +343,8 @@ class GateController(DomainController):
         result = apply_standalone_gate_waivers(
             gate,
             result,
-            manifest_path=_vcs_opt_str(data, "manifest_path"),
-            repo_root=_vcs_opt_str(data, "repo_root"),
+            manifest_path=manifest_p,
+            repo_root=repo_root,
             board_path=board_p,
             min_score=min_score,
         )
@@ -373,11 +408,41 @@ class GateController(DomainController):
             Path(repo_root).resolve() if repo_root else (board_p.parent if board_p else None)
         )
         obj_path_raw = _vcs_opt_str(data, "obj_path")
-        obj_path = _vcs_resolve_path(obj_path_raw, base_root) if obj_path_raw else None
+        obj_path = (
+            _vcs_resolve_path(
+                obj_path_raw,
+                base_root,
+                field_name="obj_path",
+                require_root=True,
+                reject_protected_metadata=True,
+            )
+            if obj_path_raw
+            else None
+        )
 
         project_path_raw = _vcs_opt_str(data, "project_path") or _vcs_opt_str(data, "board_path")
         project_path = (
-            _vcs_resolve_path(project_path_raw, base_root) if project_path_raw else board_p
+            _vcs_resolve_path(
+                project_path_raw,
+                base_root,
+                field_name="project_path",
+                require_root=True,
+                reject_protected_metadata=True,
+            )
+            if project_path_raw
+            else board_p
+        )
+        manifest_path_raw = _vcs_opt_str(data, "manifest_path")
+        manifest_p = (
+            _vcs_resolve_path(
+                manifest_path_raw,
+                base_root,
+                field_name="manifest_path",
+                require_root=True,
+                reject_protected_metadata=True,
+            )
+            if manifest_path_raw
+            else None
         )
 
         exported_components: list[Any] = []
@@ -423,7 +488,7 @@ class GateController(DomainController):
                 board=board,
                 anchors=anchors,
                 strict=strict,
-                manifest_path=_vcs_opt_str(data, "manifest_path"),
+                manifest_path=manifest_p,
                 repo_root=repo_root or base_root,
                 board_path=board_p or project_path or obj_path,
                 extra_fields={
@@ -522,7 +587,13 @@ class GateController(DomainController):
             or _vcs_opt_str(data, "board_path")
         )
         if sch_path_raw:
-            sch_p = _vcs_resolve_path(sch_path_raw, base_root)
+            sch_p = _vcs_resolve_path(
+                sch_path_raw,
+                base_root,
+                field_name="schematic_path",
+                require_root=True,
+                reject_protected_metadata=True,
+            )
             if sch_p.exists():
                 with contextlib.suppress(Exception):
                     schematic = extract_schematic_layout_snapshot(sch_p)

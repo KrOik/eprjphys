@@ -403,6 +403,7 @@
     fitKey: 'k',
     clearKey: 'Escape',
     probeKey: 'm',
+    searchKey: 'Ctrl+F',
     helpToggleKey: '?',
     reviewPrevEcnKey: '[',
     reviewNextEcnKey: ']',
@@ -412,6 +413,7 @@
     'fitKey',
     'clearKey',
     'probeKey',
+    'searchKey',
     'helpToggleKey',
     'reviewPrevEcnKey',
     'reviewNextEcnKey',
@@ -620,7 +622,7 @@
     if (toggleEl) {
       toggleEl.checked = singleCharEnabled;
     }
-    const keys = ['fitKey', 'probeKey', 'clearKey', 'helpToggleKey', 'reviewPrevEcnKey', 'reviewNextEcnKey', 'reviewRulerKey'];
+    const keys = ['fitKey', 'probeKey', 'searchKey', 'clearKey', 'helpToggleKey', 'reviewPrevEcnKey', 'reviewNextEcnKey', 'reviewRulerKey'];
     dlg.querySelectorAll('[data-shortcut-key]').forEach((el) => {
       const k = el.getAttribute('data-shortcut-key');
       if (!k || !keys.includes(k)) return;
@@ -1031,6 +1033,7 @@
       ['鼠标侧键前 (Forward / X2)', makeSelect('鼠标侧键前 (Forward / X2)', 'sideForwardClick', auxClickChoices, cc.sideForwardClick)],
       ['适应画布快捷键', makeShortcutInput('适应画布快捷键', 'fitKey', cc.fitKey, 'k', true)],
       ['切换探针模式快捷键', makeShortcutInput('切换探针模式快捷键', 'probeKey', cc.probeKey, 'm', true)],
+      ['查找元件或网络快捷键', makeShortcutInput('查找元件或网络快捷键', 'searchKey', cc.searchKey, 'Ctrl+F', true)],
       ['打开快捷键速查', makeShortcutInput('打开快捷键速查', 'helpToggleKey', cc.helpToggleKey, '?', true)],
       ['审查：上一条 ECN', makeShortcutInput('审查：上一条 ECN', 'reviewPrevEcnKey', cc.reviewPrevEcnKey, '[', true)],
       ['审查：下一条 ECN', makeShortcutInput('审查：下一条 ECN', 'reviewNextEcnKey', cc.reviewNextEcnKey, ']', true)],

@@ -10,6 +10,7 @@ BRIDGE_SUBMODULES: tuple[str, ...] = (
     "findings",
     "worker",
     "inspect",
+    "postprocess",
     "analysis",
     "worker_analysis",
     "studies",

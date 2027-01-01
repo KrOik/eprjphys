@@ -33,6 +33,7 @@ interface PanelTags {
   "btnCanvasExportPng": "button";
   "btnCanvasFit": "button";
   "btnCanvasProbe": "button";
+  "btnCanvasSearch": "button";
   "btnClearHighlight": "button";
   "btnClearVault": "button";
   "btnCloseBanner": "button";
@@ -104,6 +105,7 @@ interface PanelTags {
   "btnGndRunScan": "button";
   "btnGndScaleApply": "button";
   "btnGndScaleReset": "button";
+  "btnGndSearch": "button";
   "btnGndStitch": "button";
   "btnGndSweep": "button";
   "btnGndToggleConsole": "button";
@@ -1172,6 +1174,7 @@ interface PanelTags {
   "thScrubRange": "input";
   "thScrubTime": "span";
   "thScrubberBar": "div";
+  "thSearch": "button";
   "thSectionCanvas": "canvas";
   "thSectionClose": "button";
   "thSectionDrawer": "div";
