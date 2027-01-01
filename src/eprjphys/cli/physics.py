@@ -532,6 +532,23 @@ def register_power(power_sub: Any, *, action_filter: str | None = None) -> None:
                 "--snapshots", type=int, default=None,
                 help="Maximum number of transient 2D field snapshots (0..24).",
             )
+            thermal.add_argument(
+                "--step-path", type=Path, default=None,
+                help="Board/assembly 3D STEP file path for 3D solid thermal conduction.",
+            )
+            thermal.add_argument(
+                "--obj-path", type=Path, default=None,
+                help="Board/assembly Wavefront OBJ file path for 3D solid thermal conduction.",
+            )
+            thermal.add_argument(
+                "--discover-kicad-models", action="store_true",
+                help="Discover, transform, and couple KiCad footprint (model ...) STEP/OBJ files.",
+            )
+            thermal.add_argument(
+                "--kicad-3dmodel-dir", action="append", dest="kicad_3dmodel_dirs", type=Path,
+                default=None, metavar="DIR",
+                help="Additional search directory for KiCad footprint 3D models (repeatable).",
+            )
         add_pretty_arg(thermal)
 
     if action_filter in (None, "ac-loss"):
@@ -1594,9 +1611,15 @@ def _thermal_cli_options(args: argparse.Namespace) -> dict[str, Any]:
     if args.airflow is not None:
         config.pop("airflow_m_per_s", None)
         config.update(convection="forced", airflow=args.airflow)
-    for key in ("mesh_check", "include_fields"):
-        if getattr(args, key):
+    for key in ("mesh_check", "include_fields", "discover_kicad_models"):
+        if getattr(args, key, False):
             config[key] = True
+    if getattr(args, "step_path", None) is not None:
+        config["step_path"] = str(args.step_path)
+    if getattr(args, "obj_path", None) is not None:
+        config["obj_path"] = str(args.obj_path)
+    if getattr(args, "kicad_3dmodel_dirs", None):
+        config["kicad_3dmodel_dirs"] = [str(p) for p in args.kicad_3dmodel_dirs]
     devices = []
     for items, flag, key, unit in (
         (args.device_current, "--device-current", "operating_current_a", "A"),
@@ -1759,6 +1782,7 @@ def dispatch_power(args: argparse.Namespace, *, pretty: bool, resolve: Resolver)
             gnd_net=args.gnd_net,
             roi_zoom=args.roi_zoom,
             roi_bc_mode=args.roi_bc_mode,
+            refine_3d_rois=args.refine_3d_rois,
             calibrate_vias=args.calibrate_vias,
             port_radius_mm=args.port_radius_mm,
             roi_dx_mm=args.roi_dx_mm,
@@ -1800,6 +1824,7 @@ def dispatch_power(args: argparse.Namespace, *, pretty: bool, resolve: Resolver)
             gnd_net=args.gnd_net,
             roi_zoom=args.roi_zoom,
             roi_bc_mode=args.roi_bc_mode,
+            refine_3d_rois=args.refine_3d_rois,
             calibrate_vias=args.calibrate_vias,
             port_radius_mm=args.port_radius_mm,
             roi_dx_mm=args.roi_dx_mm,
@@ -2187,6 +2212,7 @@ def dispatch_patch(args: argparse.Namespace, *, pretty: bool, resolve: Resolver)
             gnd_net=args.gnd_net,
             roi_zoom=args.roi_zoom,
             roi_bc_mode=args.roi_bc_mode,
+            refine_3d_rois=getattr(args, "refine_3d_rois", False),
             calibrate_vias=args.calibrate_vias,
             port_radius_mm=args.port_radius_mm,
             roi_dx_mm=args.roi_dx_mm,

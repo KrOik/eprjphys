@@ -271,19 +271,20 @@ canvas:focus-visible { outline-offset: -2px; }
   background: var(--pcb-bg); position: relative;
 }
 .vp-toolbar {
-  height: var(--toolbar-h); flex: 0 0 var(--toolbar-h);
-  display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2);
-  padding: 0 var(--sp-2); background: var(--bg-toolbar);
+  min-height: var(--toolbar-h); flex: 0 0 auto;
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; row-gap: var(--sp-1); column-gap: var(--sp-2);
+  padding: 4px var(--sp-2); background: var(--bg-toolbar);
   border-bottom: 1px solid var(--border-seam);
 }
 .mode-group {
   display: inline-flex; background: var(--bg-recessed);
   border: 1px solid var(--border-control); border-radius: var(--radius);
-  padding: 1px; gap: 2px;
+  padding: 1px; gap: 2px; flex-shrink: 0;
 }
 .mode-btn {
   height: 22px; padding: 0 var(--sp-2); border: none; border-radius: var(--radius);
-  background: transparent; color: var(--text-secondary);
+  background: transparent; color: var(--text-secondary); white-space: nowrap;
   font-size: var(--fs-body); font-weight: var(--fw-regular); cursor: pointer;
   white-space: nowrap;
 }
@@ -291,15 +292,16 @@ canvas:focus-visible { outline-offset: -2px; }
 .mode-btn.active {
   background: var(--accent); color: var(--accent-on); font-weight: var(--fw-strong);
 }
-.vp-controls { display: flex; align-items: center; gap: var(--sp-1); }
+.vp-controls { display: flex; align-items: center; gap: var(--sp-1); flex-wrap: wrap; }
 .blink-bar {
-  display: none; align-items: center; gap: var(--sp-2);
-  padding: 0 var(--sp-2); height: 24px; border-radius: var(--radius);
+  display: none; align-items: center; gap: var(--sp-1);
+  padding: 0 var(--sp-1); height: 24px; border-radius: var(--radius);
   background: var(--bg-recessed); border: 1px solid var(--border-control);
-  font-size: var(--fs-meta); color: var(--text-secondary);
+  font-size: var(--fs-meta); color: var(--text-secondary); white-space: nowrap;
 }
 .blink-bar.visible { display: inline-flex; }
-.blink-bar input[type="range"] { width: 72px; accent-color: var(--accent); }
+.blink-bar input[type="range"] { width: 56px; accent-color: var(--accent); }
+#blink-hz-val { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .swipe-bar {
   display: none; position: absolute; bottom: var(--sp-2); left: 50%;
   transform: translateX(-50%); z-index: 14;
@@ -743,11 +745,67 @@ _WORKBENCH_JS = r"""
     return TOK.layerInner;
   }
 
+  const BLINK_MIN_HZ = 0.5;
+  const BLINK_DEFAULT_HZ = 1.0;
+  const BLINK_MAX_HZ = 2.0;
+  const BLINK_STEP_HZ = 0.25;
+  const BLINK_MIN_HALF_CYCLE_MS = 250;
+  const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
+
+  function clampBlinkHz(rawHz) {
+    const n = Number(rawHz);
+    if (!Number.isFinite(n) || n <= 0) return BLINK_DEFAULT_HZ;
+    return Math.min(BLINK_MAX_HZ, Math.max(BLINK_MIN_HZ, n));
+  }
+
+  function blinkHalfCycleMs(rawHz) {
+    return Math.max(BLINK_MIN_HALF_CYCLE_MS, 500 / clampBlinkHz(rawHz));
+  }
+
+  function formatBlinkHzValue(rawHz) {
+    const hz = clampBlinkHz(rawHz);
+    return Number.isInteger(hz * 2) ? hz.toFixed(1) : hz.toFixed(2);
+  }
+
+  function formatBlinkHz(rawHz) {
+    return formatBlinkHzValue(rawHz) + " Hz";
+  }
+
+  function prefersReducedMotion() {
+    return typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      Boolean(window.matchMedia(REDUCED_MOTION_QUERY).matches);
+  }
+
+  function subscribeReducedMotion(onChange) {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function" || typeof onChange !== "function") {
+      return () => {};
+    }
+    const mql = window.matchMedia(REDUCED_MOTION_QUERY);
+    if (!mql) return () => {};
+    const handler = (ev) => {
+      onChange(Boolean(ev && typeof ev.matches === "boolean" ? ev.matches : mql.matches));
+    };
+    if (typeof mql.addEventListener === "function") {
+      mql.addEventListener("change", handler);
+      return () => {
+        if (typeof mql.removeEventListener === "function") mql.removeEventListener("change", handler);
+      };
+    }
+    if (typeof mql.addListener === "function") {
+      mql.addListener(handler);
+      return () => {
+        if (typeof mql.removeListener === "function") mql.removeListener(handler);
+      };
+    }
+    return () => {};
+  }
+
   const state = {
     mode: "overlay",
     swipeFrac: 0.5,
-    blinkHz: 1.5,
-    blinkPlaying: true,
+    blinkHz: BLINK_DEFAULT_HZ,
+    blinkPlaying: !prefersReducedMotion(),
     blinkShowHead: true,
     showGrid: true,
     diffOnly: false,
@@ -790,6 +848,10 @@ _WORKBENCH_JS = r"""
   const swipeHandle = document.getElementById("swipe-handle");
   const swipeTags = document.getElementById("swipe-tags");
   const blinkBar = document.getElementById("blink-bar");
+  const blinkToggleBtn = document.getElementById("blink-toggle");
+  const blinkStepBtn = document.getElementById("blink-step");
+  const blinkSpeedEl = document.getElementById("blink-speed");
+  const blinkHzValEl = document.getElementById("blink-hz-val");
   const blinkSideEl = document.getElementById("blink-side");
   const hoverHud = document.getElementById("hover-hud");
   const statusCoord = document.getElementById("status-coord");
@@ -1698,6 +1760,32 @@ _WORKBENCH_JS = r"""
     if (animating) scheduleDraw();
   }
 
+  function syncBlinkControls() {
+    const playing = Boolean(state.blinkPlaying);
+    if (blinkToggleBtn) {
+      blinkToggleBtn.textContent = playing ? "暂停" : "播放";
+      blinkToggleBtn.setAttribute("aria-pressed", playing ? "true" : "false");
+    }
+    const clampedHz = clampBlinkHz(state.blinkHz);
+    if (blinkSpeedEl) blinkSpeedEl.value = formatBlinkHzValue(clampedHz);
+    if (blinkHzValEl) blinkHzValEl.textContent = formatBlinkHz(clampedHz);
+    if (blinkSideEl) {
+      blinkSideEl.textContent = state.blinkShowHead ? "B" : "A";
+      blinkSideEl.className = "role-badge " + (state.blinkShowHead ? "role-b" : "role-a");
+    }
+  }
+
+  function pauseBlinkPlayback() {
+    state.blinkPlaying = false;
+    syncBlinkControls();
+  }
+
+  function stepBlinkFrame() {
+    state.blinkShowHead = !state.blinkShowHead;
+    syncBlinkControls();
+    scheduleDraw();
+  }
+
   function currentZoomPct() {
     return Math.round((state.cam.scale / 6) * 100);
   }
@@ -1761,8 +1849,12 @@ _WORKBENCH_JS = r"""
   let lastBlinkTick = performance.now();
   setInterval(() => {
     if (state.mode !== "blink" || !state.blinkPlaying) return;
+    if (document.hidden) {
+      pauseBlinkPlayback();
+      return;
+    }
     const now = performance.now();
-    const intervalMs = 500 / Math.max(0.25, state.blinkHz);
+    const intervalMs = blinkHalfCycleMs(state.blinkHz);
     if (now - lastBlinkTick >= intervalMs) {
       lastBlinkTick = now;
       state.blinkShowHead = !state.blinkShowHead;
@@ -2036,6 +2128,11 @@ _WORKBENCH_JS = r"""
     swipeTags.classList.toggle("visible", mode === "swipe");
     if (swipeBar) swipeBar.classList.toggle("visible", mode === "swipe");
     blinkBar.classList.toggle("visible", mode === "blink");
+    if (mode === "blink") {
+      if (prefersReducedMotion()) state.blinkPlaying = false;
+      lastBlinkTick = performance.now();
+      syncBlinkControls();
+    }
     statusMode.textContent = "模式 " + mode.toUpperCase();
     syncCanvasAriaLabels();
     setTimeout(() => fitBbox(BOARD_BBOX, false), 0);
@@ -2152,17 +2249,29 @@ _WORKBENCH_JS = r"""
     renderReviewTab();
     scheduleDraw();
   });
-  document.getElementById("blink-speed").addEventListener("input", (ev) => {
-    const hz = parseFloat(ev.target.value);
-    if (!isFinite(hz) || hz <= 0) return;
-    state.blinkHz = hz;
-    document.getElementById("blink-hz-val").textContent = state.blinkHz.toFixed(1) + " Hz";
+  blinkSpeedEl.addEventListener("input", (ev) => {
+    state.blinkHz = clampBlinkHz(ev.target.value);
+    syncBlinkControls();
   });
-  document.getElementById("blink-toggle").addEventListener("click", (ev) => {
+  blinkToggleBtn.addEventListener("click", () => {
     state.blinkPlaying = !state.blinkPlaying;
-    ev.currentTarget.textContent = state.blinkPlaying ? "暂停" : "播放";
-    ev.currentTarget.setAttribute("aria-pressed", String(state.blinkPlaying));
+    if (state.blinkPlaying) lastBlinkTick = performance.now();
+    syncBlinkControls();
   });
+  if (blinkStepBtn) {
+    blinkStepBtn.addEventListener("click", () => {
+      stepBlinkFrame();
+    });
+  }
+  subscribeReducedMotion((matches) => {
+    if (matches) pauseBlinkPlayback();
+  });
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) pauseBlinkPlayback();
+    });
+  }
+  syncBlinkControls();
 
   // Theme toggle (light default, toggles light <-> dark)
   const themeBtn = document.getElementById("btn-theme");
@@ -3213,9 +3322,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           </div>
           <div id="blink-bar" class="blink-bar">
             <button type="button" id="blink-toggle" class="btn" aria-pressed="true">暂停</button>
-            <input id="blink-speed" type="range" min="0.5" max="4.0" step="0.5" value="1.5"
-              aria-label="闪烁切换频率">
-            <span id="blink-hz-val">1.5 Hz</span>
+            <button type="button" id="blink-step" class="btn"
+              title="手动切换 A/B 帧" aria-label="手动切换 A/B 帧">切换 A/B</button>
+            <input id="blink-speed" type="range" min="0.5" max="2.0" step="0.25" value="1.0" aria-label="闪烁频率">
+            <span id="blink-hz-val">1.0 Hz</span>
             <span id="blink-side" class="role-badge role-b">B</span>
           </div>
           <div class="vp-controls">

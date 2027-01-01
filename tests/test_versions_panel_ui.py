@@ -1544,3 +1544,499 @@ const flushMicrotasks = async () => {{
     assert res["staleFinalBaseRef"] == "new1"
     assert res["staleFinalHeadRef"] == "new2"
     assert res["staleFinalInitialPair"] == ["new1", "new2"]
+
+
+@pytest.mark.node
+def test_branch_switch_failed_editor_sync_refreshes_and_recovers_immediately() -> None:
+    """Failed branch switch editor sync must refresh VCS state in finally, bind
+    editorPendingCommitId, preserve the error banner, and allow first-click resume/force-resume."""
+    vcs_client_path = json.dumps(str(SRC_JS / "vcs_client.js"))
+    ws_versions_path = json.dumps(str(SRC_JS / "ws_versions.js"))
+    script = f"""
+const fs = require('fs');
+const vm = require('vm');
+
+function defer() {{
+  let resolve, reject;
+  const promise = new Promise((res, rej) => {{ resolve = res; reject = rej; }});
+  return {{ promise, resolve, reject }};
+}}
+
+const registered = {{}};
+const requests = [];
+const banners = [];
+const errorBanners = [];
+const events = [];
+const reasonWaiters = [];
+
+function waitForReason(reason) {{
+  return new Promise((resolve) => {{
+    reasonWaiters.push({{ reason, resolve }});
+  }});
+}}
+
+const commitsByBranch = {{
+  main: {{ commit_id: 'aaaa11110000', branch: 'main', message: 'main head', source_sha256: 'sha-main' }},
+  'feat/new-rev': {{
+    commit_id: 'bbbb22220000', branch: 'feat/new-rev', message: 'feat head', source_sha256: 'sha-feat',
+  }},
+}};
+
+const backend = {{
+  branch: 'main',
+  editorPending: false,
+  txId: 'tx-1',
+  failNextStatus: false,
+  statusGate: null,
+  onStatusGateEnter: null,
+  overrideHeadId: null,
+}};
+
+let confirmResult = true;
+let executeMode = 'throw'; // 'throw' | 'copper_cancel' | 'ok'
+
+const sandbox = {{
+  console, Date, Math, Array, Object, Promise, Set, Map, RegExp, Error, JSON,
+  setTimeout: (fn) => {{ fn(); return 1; }},
+  clearTimeout() {{}},
+  setInterval: () => 0,
+  clearInterval() {{}},
+  window: {{ localStorage: {{ getItem: () => null, setItem() {{}}, removeItem() {{}} }} }},
+  document: {{ getElementById: () => null, querySelectorAll: () => [] }},
+  hasEda: () => true,
+  eda: {{
+    sys_FileManager: {{
+      getDocumentSource: async () => 'LIVE_SRC',
+      setDocumentSource: async () => true,
+    }},
+    pcb_Document: {{ save: async () => true }},
+  }},
+  getValidatedBridgeBase: () => 'http://127.0.0.1:49620',
+  isLoopbackEndpointUrl: () => true,
+  readEdaProjectContext: async () => ({{ hasOpenPcb: true, documentUuid: 'doc-1', projectUuid: 'proj-1' }}),
+  openSettingsConfirmModal: async () => confirmResult,
+  WorkbenchBridge: {{
+    assertBinding() {{}},
+    execute: async (editor, resume, _verifyLegacy, checkCopper) => {{
+      if (executeMode === 'throw') throw new Error('bridge write failed');
+      if (executeMode === 'copper_cancel') {{
+        await checkCopper('MODIFIED_COPPER_SRC');
+      }}
+      backend.editorPending = false;
+      return {{ ok: true, source_verified: true, force: Boolean(editor.force), resume: Boolean(resume) }};
+    }},
+  }},
+  VCS_OVERRIDE_STORAGE_PREFIX: 'vcs_ovr_',
+  VCS_REPO_STORAGE_KEY: 'vcs_repo',
+  VCS_BOARD_STORAGE_KEY: 'vcs_board',
+  VCS_OWNER_STORAGE_KEY: 'vcs_owner',
+  CHECK_TARGET_LABELS: {{}},
+  checkTargetLabel: (t) => String(t || ''),
+  escapeHtml: (s) => String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+  edsNum: (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null),
+  state: {{
+    clearingVault: false,
+    filename: 'PCB.epro2',
+    boardToken: 'tok-1',
+    boardDirty: false,
+    workspaceError: '',
+    workspaceErrorDetail: '',
+    loadedDocumentUuid: 'doc-1',
+    loadedBoardIdentity: {{ projectUuid: 'proj-1' }},
+    defaultOwner: 'human:engineer',
+    vcs: {{
+      repoRoot: '/repo',
+      boardPath: 'PCB.epro2',
+      workspaceManaged: true,
+      initialized: true,
+      branch: 'main',
+      headCommit: commitsByBranch.main,
+      boardStatus: {{ state: 'clean', source_sha256: 'sha-main' }},
+      editorPending: false,
+      editorPendingCommitId: '',
+      statusBusy: false,
+      commitBusy: false,
+      revisionBusy: false,
+      commits: [commitsByBranch.main],
+      branches: [
+        {{ name: 'main', commit_id: 'aaaa11110000', is_current: true }},
+        {{ name: 'feat/new-rev', commit_id: 'bbbb22220000', is_current: false }},
+      ],
+      tags: [],
+      locks: [],
+      ledger: [],
+    }},
+  }},
+  AppStore: {{
+    selection: null,
+    refresh() {{}},
+    select(s) {{ this.selection = s; }},
+  }},
+  Router: {{
+    register(id, mod) {{ registered[id] = mod; }},
+    current: () => 'versions',
+    refreshActive() {{}},
+    renderInspector() {{}},
+    updateBadges() {{}},
+    updateToolbar() {{}},
+  }},
+  Bus: {{
+    on() {{}},
+    emit(ev, payload) {{
+      const reason = payload && payload.reason;
+      events.push({{ ev, reason }});
+      for (let i = reasonWaiters.length - 1; i >= 0; i--) {{
+        if (reasonWaiters[i].reason === reason) {{
+          const w = reasonWaiters.splice(i, 1)[0];
+          w.resolve();
+        }}
+      }}
+    }},
+  }},
+  EDS: {{
+    formatOwnerShort: (s) => String(s || ''),
+    formatDuration: (s) => String(s) + 's',
+    VerdictBadge: (l) => '<span>' + l + '</span>',
+    RoleBadge: (r) => '<span>' + r + '</span>',
+    InspectorSection: (t, b) => '<section>' + t + b + '</section>',
+    TechDetails: () => '',
+    EmptyState: (o) => '<div>' + o.title + '</div>',
+  }},
+  showBanner(msg, lvl) {{ banners.push({{ msg, lvl }}); }},
+  showErrorBanner(err, ctx) {{ errorBanners.push({{ msg: String(err && err.message || err), ctx }}); }},
+  bridgeRequest: async (path, method, body) => {{
+    requests.push({{ path, method, body }});
+    if (path === '/api/v1/vcs/branches' && body.action === 'switch') {{
+      backend.branch = body.name;
+      const head = commitsByBranch[backend.branch];
+      return {{
+        ok: true,
+        result: {{ commit_id: head.commit_id }},
+        branches: [
+          {{ name: 'main', commit_id: 'aaaa11110000', is_current: backend.branch === 'main' }},
+          {{ name: 'feat/new-rev', commit_id: 'bbbb22220000', is_current: backend.branch === 'feat/new-rev' }},
+        ],
+        locks: [],
+      }};
+    }}
+    if (path === '/api/v1/vcs/revision' && body.action === 'checkout') {{
+      const head = commitsByBranch[backend.branch];
+      backend.editorPending = true;
+      backend.txId = 'tx-' + head.commit_id.slice(0, 4);
+      return {{
+        commit_id: head.commit_id,
+        editor: {{
+          action: 'restore',
+          transaction_id: backend.txId,
+          board_token: 'tok-1',
+          document_uuid: 'doc-1',
+          project_uuid: 'proj-1',
+        }},
+      }};
+    }}
+    if (path === '/api/v1/vcs/revision' && body.action === 'preview_copper') {{
+      return {{
+        commit_id: body.ref,
+        transaction_id: body.restore_transaction_id,
+        copper: {{ contours: 3, difference_mm2: 1.25, digest: 'dig-1' }},
+      }};
+    }}
+    if (path === '/api/v1/vcs/revision' && body.action === 'resume') {{
+      const head = commitsByBranch[backend.branch];
+      return {{
+        commit_id: head.commit_id,
+        editor: {{
+          action: 'restore',
+          transaction_id: backend.txId,
+          board_token: 'tok-1',
+          document_uuid: 'doc-1',
+          project_uuid: 'proj-1',
+        }},
+      }};
+    }}
+    if (path === '/api/v1/vcs/status') {{
+      if (backend.failNextStatus) {{
+        backend.failNextStatus = false;
+        throw new Error('transient status timeout');
+      }}
+      if (backend.statusGate) {{
+        const gate = backend.statusGate;
+        const onEnter = backend.onStatusGateEnter;
+        backend.statusGate = null;
+        backend.onStatusGateEnter = null;
+        if (onEnter) onEnter();
+        await gate.promise;
+      }}
+      const baseHead = commitsByBranch[backend.branch];
+      const head = backend.overrideHeadId
+        ? {{ ...baseHead, commit_id: backend.overrideHeadId }}
+        : baseHead;
+      return {{
+        initialized: true,
+        branch: backend.branch,
+        head_commit: head,
+        board_status: {{ state: 'clean', source_sha256: head.source_sha256 }},
+        editor_pending: backend.editorPending,
+        pending_fence: backend.editorPending
+          ? {{ to_sha: head.source_sha256, transaction_id: backend.txId }}
+          : null,
+        locks: [],
+        branches: [
+          {{ name: 'main', commit_id: 'aaaa11110000', is_current: backend.branch === 'main' }},
+          {{ name: 'feat/new-rev', commit_id: 'bbbb22220000', is_current: backend.branch === 'feat/new-rev' }},
+        ],
+        tags: [],
+      }};
+    }}
+    if (path === '/api/v1/vcs/log') {{
+      return {{ commits: [commitsByBranch[backend.branch]] }};
+    }}
+    if (path === '/api/v1/vcs/ledger') {{
+      return {{ ledger: [] }};
+    }}
+    return {{ ok: true }};
+  }},
+}};
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync({vcs_client_path}, 'utf8'), sandbox);
+vm.runInContext(fs.readFileSync({ws_versions_path}, 'utf8'), sandbox);
+
+function renderAndBindVersions() {{
+  const handlers = {{}};
+  const panel = {{
+    innerHTML: '',
+    querySelector: (sel) => {{
+      if (sel === '#btnWsvResumeEditorSync' || sel === '#btnWsvForceResumeEditorSync') {{
+        return {{ addEventListener: (ev, fn) => {{ if (ev === 'click') handlers[sel] = fn; }} }};
+      }}
+      return null;
+    }},
+    querySelectorAll: () => [],
+  }};
+  const ctx = {{
+    project: {{ connected: true, initialized: true, name: 'PCB' }},
+    board: {{ displayName: 'PCB.epro2', loaded: true }},
+    revision: {{
+      branch: sandbox.state.vcs.branch,
+      sha: sandbox.state.vcs.headCommit && sandbox.state.vcs.headCommit.commit_id,
+      dirty: false,
+    }},
+    lock: {{ status: 'unlocked', owner: '', remainingSec: 0 }},
+  }};
+  registered.versions.render(panel, ctx);
+  return {{ html: panel.innerHTML, handlers }};
+}}
+
+(async () => {{
+  // 1) Branch switch fails because WorkbenchBridge.execute throws
+  events.length = 0;
+  requests.length = 0;
+  errorBanners.length = 0;
+  executeMode = 'throw';
+  const sw1 = await sandbox.vcsSwitchBranch('feat/new-rev');
+  const eventReasons1 = events.map((e) => e.reason);
+  const headAfterFail1 = sandbox.state.vcs.headCommit && sandbox.state.vcs.headCommit.commit_id;
+  const pendingCommitAfterFail1 = sandbox.state.vcs.editorPendingCommitId;
+  const pendingAfterFail1 = sandbox.state.vcs.editorPending;
+  const commitsAfterFail1 = sandbox.state.vcs.commits.map((c) => c.commit_id);
+  const statusBusyAfterFail1 = sandbox.state.vcs.statusBusy;
+  const errBannerCtx1 = errorBanners.map((b) => b.ctx);
+
+  const rendered1 = renderAndBindVersions();
+  const alertHtml1 = rendered1.html;
+
+  // Click #btnWsvResumeEditorSync immediately (no manual refresh)
+  executeMode = 'ok';
+  confirmResult = true;
+  const revReqsBeforeResume1 = requests.filter((r) => r.path === '/api/v1/vcs/revision').length;
+  const pRev1 = waitForReason('revision-end');
+  rendered1.handlers['#btnWsvResumeEditorSync']();
+  await pRev1;
+  const resumeReq1 = requests.filter((r) => r.path === '/api/v1/vcs/revision')[revReqsBeforeResume1];
+  const pendingAfterResume1 = sandbox.state.vcs.editorPending;
+  const pendingCommitAfterResume1 = sandbox.state.vcs.editorPendingCommitId;
+
+  // 2) Branch switch back to main fails when user cancels copper rebuild confirmation
+  events.length = 0;
+  requests.length = 0;
+  executeMode = 'copper_cancel';
+  confirmResult = false;
+  await sandbox.vcsSwitchBranch('main');
+  const headAfterCopperCancel = sandbox.state.vcs.headCommit && sandbox.state.vcs.headCommit.commit_id;
+  const pendingCommitAfterCopperCancel = sandbox.state.vcs.editorPendingCommitId;
+  const rendered2 = renderAndBindVersions();
+  const alertHtml2 = rendered2.html;
+
+  // Click #btnWsvForceResumeEditorSync immediately
+  executeMode = 'ok';
+  confirmResult = true;
+  const revReqsBeforeForce = requests.filter((r) => r.path === '/api/v1/vcs/revision').length;
+  const pForce = waitForReason('revision-end');
+  rendered2.handlers['#btnWsvForceResumeEditorSync']();
+  await pForce;
+  const forceReq = requests.filter((r) => r.path === '/api/v1/vcs/revision')[revReqsBeforeForce];
+  const pendingAfterForce = sandbox.state.vcs.editorPending;
+  const pendingCommitAfterForce = sandbox.state.vcs.editorPendingCommitId;
+
+  // 3) Transient status refresh failure after branch switch -> editorPendingCommitId still drives banner & resume
+  requests.length = 0;
+  executeMode = 'throw';
+  backend.failNextStatus = true;
+  await sandbox.vcsSwitchBranch('feat/new-rev');
+  const headAfterTransientFail = sandbox.state.vcs.headCommit && sandbox.state.vcs.headCommit.commit_id;
+  const pendingCommitAfterTransientFail = sandbox.state.vcs.editorPendingCommitId;
+  const rendered3 = renderAndBindVersions();
+  const alertHtml3 = rendered3.html;
+
+  // Resume succeeds immediately with authoritative editorPendingCommitId even though headCommit was stale
+  executeMode = 'ok';
+  confirmResult = true;
+  const pTransientResume = waitForReason('revision-end');
+  rendered3.handlers['#btnWsvResumeEditorSync']();
+  await pTransientResume;
+  const pendingAfterTransientResume = sandbox.state.vcs.editorPending;
+  const pendingCommitAfterTransientResume = sandbox.state.vcs.editorPendingCommitId;
+  const headAfterTransientResume = sandbox.state.vcs.headCommit && sandbox.state.vcs.headCommit.commit_id;
+
+  // 4) Genuine external HEAD change must still be rejected by vcsRevisionAction's live-HEAD mismatch guard
+  backend.editorPending = true;
+  sandbox.state.vcs.editorPending = true;
+  sandbox.state.vcs.editorPendingCommitId = 'bbbb22220000';
+  backend.overrideHeadId = 'cccc33330000';
+  errorBanners.length = 0;
+  const revReqsBeforeMismatch = requests.filter((r) => r.path === '/api/v1/vcs/revision').length;
+  const pMismatch = waitForReason('revision-end');
+  await sandbox.vcsRevisionAction('resume', 'bbbb22220000');
+  await pMismatch;
+  const revReqsAfterMismatch = requests.filter((r) => r.path === '/api/v1/vcs/revision').length;
+  const mismatchErrMsg = errorBanners.length > 0 ? errorBanners[errorBanners.length - 1].msg : '';
+  backend.overrideHeadId = null;
+  backend.editorPending = false;
+  sandbox.state.vcs.editorPending = false;
+  sandbox.state.vcs.editorPendingCommitId = '';
+
+  // 5) Early exit before backend mutation (cancelled dirty-switch confirm) does not trigger vcsRefreshAll
+  requests.length = 0;
+  sandbox.state.boardDirty = true;
+  confirmResult = false;
+  const cancelledSwitch = await sandbox.vcsSwitchBranch('main');
+  const statusCallsOnCancel = requests.filter((r) => r.path === '/api/v1/vcs/status').length;
+  sandbox.state.boardDirty = false;
+  confirmResult = true;
+
+  // 6) Stale refresh scope inside vcsSwitchBranch finally still resets statusBusy and emits branch-switch-end
+  events.length = 0;
+  executeMode = 'ok';
+  const staleGate = defer();
+  const statusEntered = defer();
+  backend.statusGate = staleGate;
+  backend.onStatusGateEnter = () => statusEntered.resolve();
+  const switchPromise = sandbox.vcsSwitchBranch('main');
+  await statusEntered.promise;
+  // Supersede the finally refresh with a newer vcsRefreshAll
+  const newerRefresh = sandbox.vcsRefreshAll({{ silent: true }});
+  await newerRefresh;
+  staleGate.resolve();
+  await switchPromise;
+  const statusBusyAfterStale = sandbox.state.vcs.statusBusy;
+  const staleSwitchReasons = events.map((e) => e.reason);
+
+  console.log(JSON.stringify({{
+    sw1,
+    eventReasons1,
+    headAfterFail1,
+    pendingCommitAfterFail1,
+    pendingAfterFail1,
+    commitsAfterFail1,
+    statusBusyAfterFail1,
+    errBannerCtx1,
+    alertHtml1,
+    resumeReq1: resumeReq1 && resumeReq1.body,
+    pendingAfterResume1,
+    pendingCommitAfterResume1,
+    headAfterCopperCancel,
+    pendingCommitAfterCopperCancel,
+    alertHtml2,
+    forceReq: forceReq && forceReq.body,
+    pendingAfterForce,
+    pendingCommitAfterForce,
+    headAfterTransientFail,
+    pendingCommitAfterTransientFail,
+    alertHtml3,
+    mismatchBlockedRevisionCalls: revReqsAfterMismatch - revReqsBeforeMismatch,
+    mismatchErrMsg,
+    pendingAfterTransientResume,
+    pendingCommitAfterTransientResume,
+    headAfterTransientResume,
+    cancelledSwitch,
+    statusCallsOnCancel,
+    statusBusyAfterStale,
+    staleSwitchReasons,
+  }}));
+}})();
+"""
+    res = run_node_json(script)
+
+    def _extract_pending_alert(panel_html: str) -> str:
+        m = re.search(
+            r'<div class="wsv-alert" role="alert" id="wsvEditorPendingAlert">.*?</div>\s*</div>',
+            panel_html,
+            re.S,
+        )
+        assert m is not None, "#wsvEditorPendingAlert not rendered"
+        return m.group(0)
+
+    # 1) Failed WorkbenchBridge.execute refreshes in finally before branch-switch-end
+    assert res["sw1"] is False
+    assert "refresh-end" in res["eventReasons1"]
+    assert "branch-switch-end" in res["eventReasons1"]
+    assert res["eventReasons1"].index("refresh-end") < res["eventReasons1"].index("branch-switch-end")
+    assert res["headAfterFail1"] == "bbbb22220000"
+    assert res["pendingCommitAfterFail1"] == "bbbb22220000"
+    assert res["pendingAfterFail1"] is True
+    assert res["commitsAfterFail1"] == ["bbbb22220000"]
+    assert res["statusBusyAfterFail1"] is False
+    assert res["errBannerCtx1"] == ["分支已切换，编辑器同步未完成"]
+    alert_1 = _extract_pending_alert(res["alertHtml1"])
+    assert "bbbb222" in alert_1
+    assert "aaaa111" not in alert_1
+    assert res["resumeReq1"]["action"] == "resume"
+    assert res["resumeReq1"]["ref"] == "bbbb22220000"
+    assert res["resumeReq1"]["expected_head"] == "bbbb22220000"
+    assert res["pendingAfterResume1"] is False
+    assert res["pendingCommitAfterResume1"] == ""
+
+    # 2) Cancelled copper rebuild confirmation refreshes & force-resume succeeds on first click
+    assert res["headAfterCopperCancel"] == "aaaa11110000"
+    assert res["pendingCommitAfterCopperCancel"] == "aaaa11110000"
+    alert_2 = _extract_pending_alert(res["alertHtml2"])
+    assert "aaaa111" in alert_2
+    assert "bbbb222" not in alert_2
+    assert res["forceReq"]["action"] == "resume"
+    assert res["forceReq"]["ref"] == "aaaa11110000"
+    assert res["forceReq"]["expected_head"] == "aaaa11110000"
+    assert res["forceReq"]["force_editor_sync"] is True
+    assert res["pendingAfterForce"] is False
+    assert res["pendingCommitAfterForce"] == ""
+
+    # 3) Transient status refresh failure keeps editorPendingCommitId; live-HEAD guard blocks drift
+    assert res["headAfterTransientFail"] == "aaaa11110000"
+    assert res["pendingCommitAfterTransientFail"] == "bbbb22220000"
+    alert_3 = _extract_pending_alert(res["alertHtml3"])
+    assert "bbbb222" in alert_3
+    assert "aaaa111" not in alert_3
+    assert res["mismatchBlockedRevisionCalls"] == 0
+    assert "分支、版本或文件已变化" in res["mismatchErrMsg"]
+    assert res["pendingAfterTransientResume"] is False
+    assert res["pendingCommitAfterTransientResume"] == ""
+    assert res["headAfterTransientResume"] == "bbbb22220000"
+
+    # 4) Cancelled confirmation before backend mutation does not trigger vcsRefreshAll
+    assert res["cancelledSwitch"] is False
+    assert res["statusCallsOnCancel"] == 0
+
+    # 5) Stale refresh scope in finally still resets statusBusy and emits branch-switch-end
+    assert res["statusBusyAfterStale"] is False
+    assert "branch-switch-end" in res["staleSwitchReasons"]
+

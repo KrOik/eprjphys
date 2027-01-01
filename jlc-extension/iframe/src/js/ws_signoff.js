@@ -927,6 +927,110 @@
         .replace(/高危/g, '高风险'); // eds-allow: copy
     }
 
+    function computeWaiverExtendedExpiry(currentExpiresOn, days = 30) {
+      if (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor && typeof ManifestRulesEditor.computeExtendedExpiry === 'function') {
+        return ManifestRulesEditor.computeExtendedExpiry(currentExpiresOn, days);
+      }
+      const nDays = Number.isFinite(Number(days)) ? Number(days) : 30;
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const cur = String(currentExpiresOn || '').trim();
+      const baseIso = (/^\d{4}-\d{2}-\d{2}$/.test(cur) && cur > todayIso) ? cur : todayIso;
+      const baseMs = Date.parse(baseIso + 'T00:00:00Z');
+      return new Date(baseMs + nDays * 86400 * 1000).toISOString().slice(0, 10);
+    }
+
+    function formatWaiverTimestamp(ts) {
+      const s = String(ts || '').trim();
+      if (!s) return '';
+      const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/.exec(s);
+      if (m) return m[1] + ' ' + m[2];
+      return s.slice(0, 10);
+    }
+
+    function resolveExpiredWaiverTarget(f) {
+      if (!f || typeof f !== 'object') return { waiver: null, resolved: false, fromFallback: true };
+      if (f.expired_waiver && typeof f.expired_waiver === 'object' && f.expired_waiver.rule_id) {
+        return { waiver: f.expired_waiver, resolved: true, fromFallback: false };
+      }
+      const msg = String(f.message || '');
+      const m = /Waiver for rule '([^']+)'\s*\(scope '([^']+)'(?:,\s*approved_by '([^']*)')?\)\s*expired on (\d{4}-\d{2}-\d{2})/i.exec(msg);
+      if (!m) return { waiver: null, resolved: false, fromFallback: true };
+      const parsed = {
+        rule_id: m[1].trim(),
+        scope: (m[2] || '*').trim() || '*',
+        approved_by: (m[3] || '').trim(),
+        expires_on: m[4].trim(),
+        reason: '',
+      };
+      const mf = (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor && typeof ManifestRulesEditor.getManifest === 'function')
+        ? ManifestRulesEditor.getManifest()
+        : null;
+      const list = mf && Array.isArray(mf.waivers) ? mf.waivers : [];
+      const normRule = (v) => String(v || '').trim().toUpperCase();
+      const normScope = (v) => String(v || '*').trim() || '*';
+      const matched =
+        list.find((w) => w && normRule(w.rule_id) === normRule(parsed.rule_id) && normScope(w.scope) === normScope(parsed.scope) && String(w.expires_on || '').trim() === parsed.expires_on) ||
+        list.find((w) => w && normRule(w.rule_id) === normRule(parsed.rule_id) && normScope(w.scope) === normScope(parsed.scope));
+      if (matched) {
+        return { waiver: matched, resolved: true, fromFallback: true };
+      }
+      return { waiver: parsed, resolved: false, fromFallback: true };
+    }
+
+    function emitWaiverChange(res, source) {
+      const domains = Array.isArray(res && res.changedDomains) && res.changedDomains.length
+        ? res.changedDomains
+        : ['manifest'];
+      if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.emitChange === 'function') {
+        EpConfigBus.emitChange(domains, { source });
+      }
+    }
+
+    async function runQuickExtendWaiver(targetWaiver, btnEl, opts) {
+      const o = opts || {};
+      if (!targetWaiver || typeof ManifestRulesEditor === 'undefined' || !ManifestRulesEditor || typeof ManifestRulesEditor.updateWaiverAndSave !== 'function') {
+        if (typeof showBanner === 'function') showBanner('豁免配置模块未就绪', 'err');
+        return;
+      }
+      const nextExp = computeWaiverExtendedExpiry(targetWaiver.expires_on, 30);
+      if (btnEl) btnEl.disabled = true;
+      try {
+        const res = await ManifestRulesEditor.updateWaiverAndSave(targetWaiver, { expires_on: nextExp });
+        emitWaiverChange(res, o.source || 'signoff_waiver_extend');
+        if (typeof showBanner === 'function') {
+          const verb = o.isRenew ? '已续期豁免' : '已延期豁免';
+          showBanner(verb + '（' + (targetWaiver.rule_id || '') + '）至 ' + nextExp + '，正在刷新签核状态…', 'ok');
+        }
+      } catch (err) {
+        if (btnEl) btnEl.disabled = false;
+        const msg = '更新豁免失败：' + ((err && err.message) || String(err));
+        if (typeof showErrorBanner === 'function') showErrorBanner(msg);
+        else if (typeof showBanner === 'function') showBanner(msg, 'err');
+      }
+    }
+
+    async function runQuickRevokeWaiver(targetWaiver, btnEl, opts) {
+      const o = opts || {};
+      if (!targetWaiver || typeof ManifestRulesEditor === 'undefined' || !ManifestRulesEditor || typeof ManifestRulesEditor.removeWaiverAndSave !== 'function') {
+        if (typeof showBanner === 'function') showBanner('豁免配置模块未就绪', 'err');
+        return;
+      }
+      if (btnEl) btnEl.disabled = true;
+      try {
+        const res = await ManifestRulesEditor.removeWaiverAndSave(targetWaiver);
+        emitWaiverChange(res, o.source || 'signoff_waiver_revoke');
+        if (typeof showBanner === 'function') {
+          const verb = o.isDelete ? '已删除过期豁免' : '已撤销豁免';
+          showBanner(verb + '（' + (targetWaiver.rule_id || '') + '），正在刷新签核状态…', 'ok');
+        }
+      } catch (err) {
+        if (btnEl) btnEl.disabled = false;
+        const msg = '撤销豁免失败：' + ((err && err.message) || String(err));
+        if (typeof showErrorBanner === 'function') showErrorBanner(msg);
+        else if (typeof showBanner === 'function') showBanner(msg, 'err');
+      }
+    }
+
     function renderVerdictBanner(report, signoff, groups) {
       const lvl = signoff.level;
       let detailLine = '';
@@ -956,12 +1060,19 @@
       if (lvl === 'waived' || groups.waived.length > 0) {
         for (const wf of groups.waived) {
           const wb = wf.waived_by || {};
+          const fid = wf._fid || '';
           waiverRows.push(
-            '<div class="so-waiver-item">' +
-              '<span class="badge waived">⚑ ' + escapeHtml(findingRuleName(wf.rule_id ? wf : wb)) + '</span>' +
-              '<span>' + escapeHtml(sanitizeSignoffCopy(wb.reason || wf.message || '已登记豁免')) + '</span>' +
-              (wb.approved_by ? '<span class="so-verdict-chip">审批：' + escapeHtml(EDS.formatOwnerShort(wb.approved_by)) + '</span>' : '') +
-              '<span class="so-waiver-exp">到期：' + escapeHtml(wb.expires_on || '未设定') + '</span>' +
+            '<div class="so-waiver-item" data-so-waiver-fid="' + escapeHtml(fid) + '" role="button" tabindex="0" title="点击在检查器中查看此豁免详情">' +
+              '<div class="so-waiver-item-info">' +
+                '<span class="badge waived">⚑ ' + escapeHtml(findingRuleName(wf.rule_id ? wf : wb)) + '</span>' +
+                '<span class="so-waiver-reason">' + escapeHtml(sanitizeSignoffCopy(wb.reason || wf.message || '已登记豁免')) + '</span>' +
+                (wb.approved_by ? '<span class="so-verdict-chip">审批：' + escapeHtml(EDS.formatOwnerShort(wb.approved_by)) + '</span>' : '') +
+                '<span class="so-waiver-exp">到期：' + escapeHtml(wb.expires_on || '未设定') + '</span>' +
+              '</div>' +
+              '<div class="so-waiver-item-actions">' +
+                '<button type="button" class="btn btn-xs" data-so-waiver-extend="' + escapeHtml(fid) + '" title="将该豁免到期日延期 30 天">+30天</button>' +
+                '<button type="button" class="btn btn-xs so-waiver-revoke-btn" data-so-waiver-revoke="' + escapeHtml(fid) + '" title="撤销该豁免并重新签核">撤销</button>' +
+              '</div>' +
             '</div>'
           );
         }
@@ -1863,6 +1974,8 @@
         (f.isBoardGlobal && f.noLocateReasonZh ? '<dt>定位说明</dt><dd>' + escapeHtml(f.noLocateReasonZh) + '</dd>' : '') +
       '</dl>';
 
+      const isExpiredWaiverFinding = !f._waived && ridUpper === 'WAIVER_EXPIRED';
+      const expiredWaiverInfo = isExpiredWaiverFinding ? resolveExpiredWaiverTarget(f) : null;
       let waiverHtml = '';
       if (f._waived && f.waived_by) {
         const wb = f.waived_by;
@@ -1871,12 +1984,47 @@
             '<dt>范围</dt><dd class="mono">' + escapeHtml(wb.scope || '*') + '</dd>' +
             '<dt>审批人</dt><dd>' + escapeHtml(EDS.formatOwnerShort(wb.approved_by || '')) + '</dd>' +
             '<dt>到期日</dt><dd class="mono">' + escapeHtml(wb.expires_on || '未设定') + '</dd>' +
+            (wb.created_at ? '<dt>创建时间</dt><dd class="mono" title="' + escapeHtml(wb.created_at) + '">' + escapeHtml(formatWaiverTimestamp(wb.created_at)) + '</dd>' : '') +
+            (wb.updated_at ? '<dt>更新时间</dt><dd class="mono" title="' + escapeHtml(wb.updated_at) + '">' + escapeHtml(formatWaiverTimestamp(wb.updated_at)) + '</dd>' : '') +
             (wb.reason ? '<dt>理由</dt><dd>' + escapeHtml(wb.reason) + '</dd>' : '') +
+          '</dl>'
+        );
+      } else if (isExpiredWaiverFinding && expiredWaiverInfo && expiredWaiverInfo.waiver) {
+        const ew = expiredWaiverInfo.waiver;
+        waiverHtml = EDS.InspectorSection('已过期豁免',
+          '<dl class="eds-ins-kv">' +
+            '<dt>原规则</dt><dd class="mono">' + escapeHtml(ew.rule_id || '') + '</dd>' +
+            '<dt>范围</dt><dd class="mono">' + escapeHtml(ew.scope || '*') + '</dd>' +
+            '<dt>审批人</dt><dd>' + escapeHtml(EDS.formatOwnerShort(ew.approved_by || '')) + '</dd>' +
+            '<dt>到期日</dt><dd class="mono">' + escapeHtml(ew.expires_on || '未设定') + '</dd>' +
+            (ew.created_at ? '<dt>创建时间</dt><dd class="mono" title="' + escapeHtml(ew.created_at) + '">' + escapeHtml(formatWaiverTimestamp(ew.created_at)) + '</dd>' : '') +
+            (ew.updated_at ? '<dt>更新时间</dt><dd class="mono" title="' + escapeHtml(ew.updated_at) + '">' + escapeHtml(formatWaiverTimestamp(ew.updated_at)) + '</dd>' : '') +
+            (ew.reason ? '<dt>理由</dt><dd>' + escapeHtml(ew.reason) + '</dd>' : '') +
           '</dl>'
         );
       }
 
       const link = getFindingDeepLink(f);
+      let waiverActionButtons = '';
+      if (f._waived && f.waived_by) {
+        waiverActionButtons =
+          '<button type="button" class="btn btn-xs" id="btnInsSoEditWaiver" aria-controls="soWaiverDrawer" aria-expanded="false">编辑豁免…</button>' +
+          '<button type="button" class="btn btn-xs" id="btnInsSoExtendWaiver">延期 +30 天</button>' +
+          '<button type="button" class="btn btn-xs so-waiver-revoke-btn" id="btnInsSoRevokeWaiver">撤销豁免</button>';
+      } else if (isExpiredWaiverFinding) {
+        const canMutateExpired = Boolean(expiredWaiverInfo && expiredWaiverInfo.resolved && expiredWaiverInfo.waiver);
+        const disabledAttr = canMutateExpired
+          ? ''
+          : ' disabled title="后端报告缺少过期豁免元数据，且未在当前清单中匹配到对应豁免，请前往设计规则中管理"';
+        waiverActionButtons =
+          '<button type="button" class="btn btn-xs" id="btnInsSoRenewExpiredWaiver"' + disabledAttr + '>续期 +30 天</button>' +
+          '<button type="button" class="btn btn-xs" id="btnInsSoEditExpiredWaiver" aria-controls="soWaiverDrawer" aria-expanded="false"' + disabledAttr + '>编辑豁免…</button>' +
+          '<button type="button" class="btn btn-xs so-waiver-revoke-btn" id="btnInsSoDeleteExpiredWaiver"' + disabledAttr + '>删除豁免</button>';
+      } else if (!f._waived && f.rule_id) {
+        waiverActionButtons =
+          '<button type="button" class="btn btn-xs" id="btnInsSoWaiveFinding" aria-controls="soWaiverDrawer" aria-expanded="false">豁免此项…</button>';
+      }
+
       const actionsHtml = EDS.InspectorSection('跨空间定位与豁免',
         '<div class="eds-ins-actions">' +
           (canCrossProbeFinding(f)
@@ -1886,9 +2034,7 @@
           (isS4Finding
             ? '<button type="button" class="btn btn-xs" id="btnInsSoEditRuleFromFinding">修改此项规则…</button>'
             : '') +
-          (!f._waived && f.rule_id
-            ? '<button type="button" class="btn btn-xs" id="btnInsSoWaiveFinding" aria-controls="soWaiverDrawer" aria-expanded="false">豁免此项…</button>'
-            : '') +
+          waiverActionButtons +
         '</div>' +
         '<div id="soWaiverDrawer" class="so-waiver-drawer" role="dialog" aria-modal="false" aria-labelledby="soWaiverDrawerTitle" hidden></div>'
       );
@@ -2135,6 +2281,36 @@
         return;
       }
 
+      const waiverExtendBtn = /** @type {HTMLButtonElement | null} */ (target.closest('[data-so-waiver-extend]'));
+      if (waiverExtendBtn && panel.contains(waiverExtendBtn)) {
+        ev.stopPropagation();
+        const fid = waiverExtendBtn.getAttribute('data-so-waiver-extend') || '';
+        const wf = liveState.byFindingId.get(fid);
+        if (wf && wf.waived_by) {
+          runQuickExtendWaiver(wf.waived_by, waiverExtendBtn, { source: 'signoff_banner_waiver_extend' });
+        }
+        return;
+      }
+
+      const waiverRevokeBtn = /** @type {HTMLButtonElement | null} */ (target.closest('[data-so-waiver-revoke]'));
+      if (waiverRevokeBtn && panel.contains(waiverRevokeBtn)) {
+        ev.stopPropagation();
+        const fid = waiverRevokeBtn.getAttribute('data-so-waiver-revoke') || '';
+        const wf = liveState.byFindingId.get(fid);
+        if (wf && wf.waived_by) {
+          runQuickRevokeWaiver(wf.waived_by, waiverRevokeBtn, { source: 'signoff_banner_waiver_revoke' });
+        }
+        return;
+      }
+
+      const waiverChip = target.closest('.so-waiver-item[data-so-waiver-fid]');
+      if (waiverChip && panel.contains(waiverChip)) {
+        const fid = waiverChip.getAttribute('data-so-waiver-fid') || '';
+        const wf = liveState.byFindingId.get(fid);
+        if (wf) pickFindingInPanel(panel, fid, wf);
+        return;
+      }
+
       const findingRow = target.closest('.so-finding-row[data-fid]');
       if (findingRow && panel.contains(findingRow)) {
         const fid = findingRow.getAttribute('data-fid') || '';
@@ -2194,6 +2370,15 @@
         if (!stageIsReady(st)) return;
         ev.preventDefault();
         pickStageInPanel(panel, sid, st);
+        return;
+      }
+
+      if (target.matches('.so-waiver-item[data-so-waiver-fid]') && panel.contains(target)) {
+        const fid = target.getAttribute('data-so-waiver-fid') || '';
+        const wf = liveState.byFindingId.get(fid);
+        if (!wf) return;
+        ev.preventDefault();
+        pickFindingInPanel(panel, fid, wf);
         return;
       }
 
@@ -2667,9 +2852,17 @@
         : fallback;
     }
 
+    function hasLiveSignoffBoard() {
+      if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) {
+        return false;
+      }
+      return Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
+    }
+
     Router.register('signoff', {
       title: provenanceLabel('precheck_zh', '投板预检'),
       getSubtitle(ctx) {
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return '离线演示模式（只读）';
         if (state.vcs.ciBusy) return checkTargetLabel(state.vcs.ciTarget) + ' · 预检中';
         const rep = completedSignoffReport();
         if (!rep) {
@@ -2681,7 +2874,8 @@
         return state.boardDirty ? (base + ' · 画布已变更（上次结果）') : base;
       },
       getPrimaryAction(ctx) {
-        const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return null;
+        const hasBoard = hasLiveSignoffBoard();
         if (state.vcs.ciBusy) {
           const pct = state.vcs.ciProgress && Number.isFinite(Number(state.vcs.ciProgress.percent))
             ? Math.round(Number(state.vcs.ciProgress.percent))
@@ -2754,9 +2948,10 @@
         return null;
       },
       renderSecondaryActions(slotEl) {
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return;
         const rep = completedSignoffReport();
         const hasEmitters = !state.vcs.ciBusy && Boolean(rep && state.vcs.ciEmitters);
-        const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
+        const hasBoard = hasLiveSignoffBoard();
         const targetOptsHtml = getDynamicTargetOptions().map((o) =>
           '<option value="' + escapeHtml(o.value) + '"' + (state.vcs.ciTarget === o.value ? ' selected' : '') + '>' + escapeHtml(o.label) + '</option>'
         ).join('');
@@ -2912,6 +3107,18 @@
       },
       render(panel, ctx) {
         ensurePanelDelegation(panel);
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) {
+          resetLivePatchState();
+          liveState.panel = panel;
+          panel.innerHTML = '<div class="so-root">' +
+            EDS.OfflineDemoGuard({
+              workspace: provenanceLabel('precheck_zh', '投板预检'),
+              description: '当前处于离线演示预览模式（只读），多阶段硬件预检与签核报告需要连接本地引擎后才可运行。可返回物理分析继续体验示例板，或连接本地引擎启用完整功能。',
+            }) +
+          '</div>';
+          EDS.bindOfflineDemoGuard(panel);
+          return;
+        }
         lastSignoffBoardToken = state.boardToken || null;
         const prevCancelBtn = panel.querySelector('#btnSoCancelCi, [data-so-cancel-ci]');
         const refocusCancel = Boolean(prevCancelBtn && prevCancelBtn === document.activeElement);
@@ -2930,7 +3137,7 @@
         if (!rep) {
           resetLivePatchState();
           liveState.panel = panel;
-          const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
+          const hasBoard = hasLiveSignoffBoard();
           panel.innerHTML = '<div class="so-root"><button class="btn" type="button" data-integrity-open="margins">供电电压裕量分析</button>' +
             EDS.EmptyState({
               title: hasBoard ? '尚未运行当前方案' : '尚未加载 PCB 工程',
@@ -3146,30 +3353,37 @@
           btnJump.addEventListener('click', () => navigateToFinding(resolveSelectedItem()));
         }
         const btnWaive = body.querySelector('#btnInsSoWaiveFinding');
+        const btnEditWaiver = /** @type {HTMLButtonElement | null} */ (body.querySelector('#btnInsSoEditWaiver'));
+        const btnExtendWaiver = /** @type {HTMLButtonElement | null} */ (body.querySelector('#btnInsSoExtendWaiver'));
+        const btnRevokeWaiver = /** @type {HTMLButtonElement | null} */ (body.querySelector('#btnInsSoRevokeWaiver'));
+        const btnRenewExpired = /** @type {HTMLButtonElement | null} */ (body.querySelector('#btnInsSoRenewExpiredWaiver'));
+        const btnEditExpired = /** @type {HTMLButtonElement | null} */ (body.querySelector('#btnInsSoEditExpiredWaiver'));
+        const btnDeleteExpired = /** @type {HTMLButtonElement | null} */ (body.querySelector('#btnInsSoDeleteExpiredWaiver'));
         const waiverDrawer = body.querySelector('#soWaiverDrawer');
-        if (btnWaive && waiverDrawer && sel && sel.item) {
+        if (waiverDrawer && sel && sel.item) {
           let unmountWaiverForm = null;
+          let drawerOpener = null;
           const closeWaiverDrawer = (restoreFocus = true) => {
             waiverDrawer.hidden = true;
             waiverDrawer.innerHTML = '';
-            btnWaive.setAttribute('aria-expanded', 'false');
+            if (drawerOpener) drawerOpener.setAttribute('aria-expanded', 'false');
             if (unmountWaiverForm) {
               unmountWaiverForm();
               unmountWaiverForm = null;
             }
-            if (restoreFocus && btnWaive.isConnected !== false && typeof btnWaive.focus === 'function') {
-              try { btnWaive.focus(); } catch (_e) {}
+            const openerToFocus = drawerOpener;
+            drawerOpener = null;
+            if (restoreFocus && openerToFocus && openerToFocus.isConnected !== false && typeof openerToFocus.focus === 'function') {
+              try { openerToFocus.focus(); } catch (_e) {}
             }
           };
-          const openWaiverDrawer = () => {
-            const f = resolveSelectedItem();
-            const parsedLoc = parseFindingMessageAndLocation(f);
-            const prefillRuleId = findingCode(f);
-            const prefillScope = f.net || f.refdes || parsedLoc.fileLoc || '*';
-            const prefillApprover = (state.vcs && state.vcs.owner) || state.defaultOwner || 'human:engineer';
-            const defaultExp = new Date(Date.now() + 30 * 86400 * 1000).toISOString().slice(0, 10);
+          const mountDrawerForm = (opener, prefill, extraOpts) => {
             waiverDrawer.hidden = false;
-            btnWaive.setAttribute('aria-expanded', 'true');
+            if (drawerOpener && drawerOpener !== opener) {
+              drawerOpener.setAttribute('aria-expanded', 'false');
+            }
+            drawerOpener = opener;
+            if (opener) opener.setAttribute('aria-expanded', 'true');
             if (unmountWaiverForm) {
               unmountWaiverForm();
               unmountWaiverForm = null;
@@ -3177,13 +3391,8 @@
             if (typeof WaiverPopover !== 'undefined' && WaiverPopover && typeof WaiverPopover.mountForm === 'function') {
               unmountWaiverForm = WaiverPopover.mountForm(
                 waiverDrawer,
-                {
-                  rule_id: prefillRuleId,
-                  scope: prefillScope,
-                  approved_by: prefillApprover,
-                  expires_on: defaultExp,
-                },
-                {
+                prefill,
+                Object.assign({
                   titleId: 'soWaiverDrawerTitle',
                   formId: 'soWaiverForm',
                   ruleIdInputId: 'soWaiverRuleId',
@@ -3196,16 +3405,131 @@
                   cancelBtnId: 'btnSoWaiverCancel',
                   saveBtnId: 'btnSoWaiverSave',
                   source: 'signoff_waiver_drawer',
-                  successBanner: '已添加豁免（' + prefillRuleId + '），正在刷新签核状态…',
                   onClose: (restore) => closeWaiverDrawer(restore),
-                }
+                }, extraOpts || {})
               );
             }
           };
-          btnWaive.addEventListener('click', () => {
-            if (!waiverDrawer.hidden) closeWaiverDrawer(true);
-            else openWaiverDrawer();
-          });
+
+          if (btnWaive) {
+            btnWaive.addEventListener('click', () => {
+              if (!waiverDrawer.hidden && drawerOpener === btnWaive) {
+                closeWaiverDrawer(true);
+                return;
+              }
+              const f = resolveSelectedItem();
+              const parsedLoc = parseFindingMessageAndLocation(f);
+              const prefillRuleId = findingCode(f);
+              const prefillScope = f.net || f.refdes || parsedLoc.fileLoc || '*';
+              const prefillApprover = (state.vcs && state.vcs.owner) || state.defaultOwner || 'human:engineer';
+              const defaultExp = computeWaiverExtendedExpiry(null, 30);
+              mountDrawerForm(
+                btnWaive,
+                {
+                  rule_id: prefillRuleId,
+                  scope: prefillScope,
+                  approved_by: prefillApprover,
+                  expires_on: defaultExp,
+                },
+                {
+                  successBanner: '已添加豁免（' + prefillRuleId + '），正在刷新签核状态…',
+                }
+              );
+            });
+          }
+
+          if (btnEditWaiver) {
+            btnEditWaiver.addEventListener('click', () => {
+              if (!waiverDrawer.hidden && drawerOpener === btnEditWaiver) {
+                closeWaiverDrawer(true);
+                return;
+              }
+              const f = resolveSelectedItem();
+              const wb = f && f.waived_by;
+              if (!wb) return;
+              mountDrawerForm(
+                btnEditWaiver,
+                wb,
+                {
+                  mode: 'edit',
+                  match: wb,
+                  title: '编辑签核豁免',
+                  submitLabel: '保存修改',
+                  source: 'signoff_waiver_edit',
+                  successBanner: '已更新豁免（' + (wb.rule_id || findingCode(f)) + '），正在刷新签核状态…',
+                }
+              );
+            });
+          }
+
+          if (btnExtendWaiver) {
+            btnExtendWaiver.addEventListener('click', () => {
+              const f = resolveSelectedItem();
+              if (f && f.waived_by) {
+                runQuickExtendWaiver(f.waived_by, btnExtendWaiver, { source: 'signoff_inspector_waiver_extend' });
+              }
+            });
+          }
+
+          if (btnRevokeWaiver) {
+            btnRevokeWaiver.addEventListener('click', () => {
+              const f = resolveSelectedItem();
+              if (f && f.waived_by) {
+                runQuickRevokeWaiver(f.waived_by, btnRevokeWaiver, { source: 'signoff_inspector_waiver_revoke' });
+              }
+            });
+          }
+
+          if (btnRenewExpired) {
+            btnRenewExpired.addEventListener('click', () => {
+              const f = resolveSelectedItem();
+              const info = resolveExpiredWaiverTarget(f);
+              if (info && info.resolved && info.waiver) {
+                runQuickExtendWaiver(info.waiver, btnRenewExpired, {
+                  source: 'signoff_expired_waiver_renew',
+                  isRenew: true,
+                });
+              }
+            });
+          }
+
+          if (btnEditExpired) {
+            btnEditExpired.addEventListener('click', () => {
+              if (!waiverDrawer.hidden && drawerOpener === btnEditExpired) {
+                closeWaiverDrawer(true);
+                return;
+              }
+              const f = resolveSelectedItem();
+              const info = resolveExpiredWaiverTarget(f);
+              if (!info || !info.resolved || !info.waiver) return;
+              const ew = info.waiver;
+              mountDrawerForm(
+                btnEditExpired,
+                Object.assign({}, ew, { expires_on: computeWaiverExtendedExpiry(ew.expires_on, 30) }),
+                {
+                  mode: 'edit',
+                  match: ew,
+                  title: '编辑并续期过期豁免',
+                  submitLabel: '保存修改',
+                  source: 'signoff_expired_waiver_edit',
+                  successBanner: '已更新过期豁免（' + (ew.rule_id || '') + '），正在刷新签核状态…',
+                }
+              );
+            });
+          }
+
+          if (btnDeleteExpired) {
+            btnDeleteExpired.addEventListener('click', () => {
+              const f = resolveSelectedItem();
+              const info = resolveExpiredWaiverTarget(f);
+              if (info && info.resolved && info.waiver) {
+                runQuickRevokeWaiver(info.waiver, btnDeleteExpired, {
+                  source: 'signoff_expired_waiver_delete',
+                  isDelete: true,
+                });
+              }
+            });
+          }
         }
         const btnEditRule = body.querySelector('#btnInsSoEditRuleFromFinding');
         if (btnEditRule && sel && sel.item) {

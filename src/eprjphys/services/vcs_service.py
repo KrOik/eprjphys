@@ -218,7 +218,8 @@ def validate_output_path(
         raise ValueError(f"Path traversal ('..') is forbidden in MCP output path: {safe_raw!r}")
 
     resolved = candidate.resolve()
-    if resolved.suffix.lower() not in allowed_suffixes:
+    resolved_suffix = ".tar.gz" if resolved.name.lower().endswith(".tar.gz") else resolved.suffix.lower()
+    if resolved_suffix not in allowed_suffixes:
         raise ValueError(
             f"MCP output path {safe_raw!r} must have one of extensions {allowed_suffixes}."
         )

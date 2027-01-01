@@ -25,19 +25,16 @@ from eprjphys.pipeline import load_board_cached as load_board
 from eprjphys.pipeline import run_board_diff, run_impedance_scan, scan_all_rails
 from eprjphys.solvers.worker_runner import check_solver_cancelled, current_cancel
 from eprjphys.vcs.ci import stages as _stages
-from eprjphys.vcs.ci.board_inputs import (  # noqa: F401 - compatible re-exports
-    _bom_rows_from_board,
-    _compute_file_sha256,
+from eprjphys.vcs.ci.board_inputs import (
     _compute_path_sha256,
-    _extract_bom,
-    _is_jlc_container_path,
     _resolve_design_json,
-    _resolve_intent_path,
     compute_path_sha256,
-    resolve_design_json,
 )
-from eprjphys.vcs.ci.catalog import (  # noqa: F401 - compatible re-exports
-    _RULE_DESCRIPTIONS,
+from eprjphys.vcs.ci.board_inputs import _extract_bom as _extract_bom
+from eprjphys.vcs.ci.board_inputs import _resolve_intent_path as _resolve_intent_path
+from eprjphys.vcs.ci.board_inputs import resolve_design_json as resolve_design_json
+from eprjphys.vcs.ci.catalog import _RULE_DESCRIPTIONS as _RULE_DESCRIPTIONS
+from eprjphys.vcs.ci.catalog import (
     CI_REPORT_SCHEMA_VERSION,
     DEFAULT_REQUIRED_STAGES,
     PR_COMMENT_MARKER,
@@ -45,78 +42,38 @@ from eprjphys.vcs.ci.catalog import (  # noqa: F401 - compatible re-exports
     SIGNOFF_BLOCKING_POLICY,
     SIGNOFF_LEVELS,
     STAGE_IDS,
-    STAGE_LABELS_ZH,
-    TARGET_LABELS_ZH,
     format_target_label_zh,
 )
-from eprjphys.vcs.ci.constraints import (  # noqa: F401 - compatible re-exports
-    _EDGE_CONNECTOR_META_RE,
-    _EDGE_CONNECTOR_REFDES_RE,
-    _GENERIC_KEEPOUT_TOKENS,
-    _INNER_LAYER_ZH_RE,
-    _INTERFACE_PIN_RE,
-    _build_copper_polygon_geom,
-    _build_outline_polygon,
-    _coerce_constraints,
-    _describe_keepout_location_zh,
-    _describe_keepout_zh,
-    _extract_keepout_label,
-    _find_nearby_components,
-    _format_pad_subject_zh,
-    _format_pour_subject_zh,
-    _format_trace_subject_zh,
-    _format_via_subject_zh,
-    _is_edge_exempt_connector,
-    _keepout_matches_layer,
-    _keepout_prohibits,
-    _layer_zh,
-    _pad_box_or_point,
-    evaluate_constraints,
-)
-from eprjphys.vcs.ci.context import (  # noqa: F401 - compatible re-exports
+from eprjphys.vcs.ci.catalog import STAGE_LABELS_ZH as STAGE_LABELS_ZH
+from eprjphys.vcs.ci.catalog import TARGET_LABELS_ZH as TARGET_LABELS_ZH
+from eprjphys.vcs.ci.constraints import _describe_keepout_zh as _describe_keepout_zh
+from eprjphys.vcs.ci.constraints import _is_edge_exempt_connector as _is_edge_exempt_connector
+from eprjphys.vcs.ci.constraints import _keepout_prohibits as _keepout_prohibits
+from eprjphys.vcs.ci.constraints import evaluate_constraints
+from eprjphys.vcs.ci.context import (
     CiDependencies,
     CiRunContext,
     StageRun,
 )
-from eprjphys.vcs.ci.diff_summary import (  # noqa: F401 - compatible re-exports
-    _compact_semantic_summary,
-    _fallback_semantic_diff,
-)
-from eprjphys.vcs.ci.emitters import (  # noqa: F401 - compatible re-exports
-    _build_ci_watermark_payload,
-    _sarif_level,
-    _status_badge,
+from eprjphys.vcs.ci.emitters import (
     emit_ci_json,
     emit_junit_xml,
     emit_pr_comment_markdown,
     emit_sarif_210,
 )
-from eprjphys.vcs.ci.findings import (  # noqa: F401 - compatible re-exports
-    _RULE_UNIT_OVERRIDES,
-    _SEVERITY_ZH,
-    _gate_location_fields,
-    _make_finding,
-    _plain_language_fields,
-    _q,
-)
-from eprjphys.vcs.ci.gates import (  # noqa: F401 - compatible re-exports
-    _evaluate_diff_gates,
-    _evaluate_impedance_gates,
-    _evaluate_rail_gates,
-    _layout_checks,
-)
-from eprjphys.vcs.ci.preparation import (  # noqa: F401 - compatible re-exports
+from eprjphys.vcs.ci.findings import _make_finding as _make_finding
+from eprjphys.vcs.ci.findings import _q
+from eprjphys.vcs.ci.gates import _evaluate_impedance_gates as _evaluate_impedance_gates
+from eprjphys.vcs.ci.gates import _layout_checks as _layout_checks
+from eprjphys.vcs.ci.preparation import (
     CiConfigError,
     resolve_base,
     resolve_intent_override,
     resolve_settings,
 )
-from eprjphys.vcs.ci.progress import (  # noqa: F401 - compatible re-exports
-    _CI_STAGE_PRIOR_MS,
-    ProgressReporter,
-    _CiProgressClock,
-)
-from eprjphys.vcs.ci.report import (  # noqa: F401 - compatible re-exports
+from eprjphys.vcs.ci.progress import ProgressReporter
+from eprjphys.vcs.ci.progress import _CiProgressClock as _CiProgressClock
+from eprjphys.vcs.ci.report import (
     _config_error_report,
     compute_run_conditions,
     overall_verdict,
@@ -126,14 +83,11 @@ from eprjphys.vcs.ci.report import (  # noqa: F401 - compatible re-exports
     source_mutation_finding,
     write_artifacts,
 )
-from eprjphys.vcs.ci.signoff import (  # noqa: F401 - compatible re-exports
+from eprjphys.vcs.ci.signoff import (
     _annotate_blocking,
-    _apply_waivers,
     _build_signoff,
-    _ci_conditions,
     _release_review,
     _resolve_required_stages,
-    _waiver_matches_finding,
     review_stages,
 )
 from eprjphys.vcs.manifest import ProjectManifest, normalize_stage_ref

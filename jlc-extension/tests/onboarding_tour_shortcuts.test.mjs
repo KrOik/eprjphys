@@ -335,3 +335,151 @@ test('EDS.SpotlightGuide cancels Escape propagation, preserves underlying listen
   EDS.SpotlightGuide.dismiss(true);
   expect(document.activeElement).not.toBe(tempBtn);
 });
+
+test('empty workspace tour via #btnPhysicsGuide and #btnShortcutsReplayGuide uses physics_empty_v1 with distinct setup targets and never blocks physics_v1', async () => {
+  const mod = await import('panel:onboarding');
+  const { state, Router, EDS, PhysicsPanel, bindShellChrome, openShortcutsDialog, showPhysicsGuide } = mod;
+
+  bindShellChrome();
+  PhysicsPanel.init();
+  Router.navigate('physics', { trigger: 'test' });
+  state.boardToken = '';
+  state.analysis = null;
+  state.connected = true;
+  PhysicsPanel.sync();
+  let overlay = byId('phyCanvasGuideOverlay');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'phyCanvasGuideOverlay';
+    document.querySelector('.ws-phy-hero')?.appendChild(overlay);
+  }
+  PhysicsPanel.intro(overlay);
+
+  const connPill = byId('connPill');
+  const openLocalBtn = byId('btnPhyGuideOpenLocal');
+  const demoBtn = byId('btnPhyGuideDemo');
+  expect(connPill).toBeTruthy();
+  expect(openLocalBtn).toBeTruthy();
+  expect(demoBtn).toBeTruthy();
+
+  stubVisibleRect(connPill, { left: 12, top: 680, right: 112, bottom: 702, width: 100, height: 22 });
+  stubVisibleRect(openLocalBtn, { left: 220, top: 420, right: 320, bottom: 452, width: 100, height: 32 });
+  stubVisibleRect(demoBtn, { left: 332, top: 420, right: 448, bottom: 452, width: 116, height: 32 });
+  stubVisibleRect(overlay, { left: 0, top: 40, right: 1208, bottom: 744, width: 1208, height: 704 });
+
+  // 1. Trigger from #btnPhysicsGuide on empty workspace -> 3 distinct pre-board steps.
+  const guideBtn = byId('btnPhysicsGuide');
+  expect(guideBtn).toBeTruthy();
+  guideBtn.click();
+  expect(EDS.SpotlightGuide.isActive()).toBe(true);
+
+  const stepSnapshots = [];
+  const captureStep = () => {
+    const ring = document.querySelector('.eds-spotlight-ring');
+    const card = document.querySelector('.eds-spotlight-card');
+    const text = card?.textContent || '';
+    expect(text).not.toContain('选电源网络');
+    expect(text).not.toContain('定位热点');
+    stepSnapshots.push({
+      count: card?.querySelector('.eds-spotlight-count')?.textContent,
+      title: card?.querySelector('.eds-spotlight-title')?.textContent,
+      box: [ring?.style.left, ring?.style.top, ring?.style.width, ring?.style.height].join(','),
+    });
+  };
+
+  captureStep(); // 1/3 #connPill
+  expect(stepSnapshots[0].count).toBe('1/3');
+  expect(stepSnapshots[0].box).toBe('12px,680px,100px,22px');
+
+  document.querySelector('.eds-spotlight-next')?.click();
+  captureStep(); // 2/3 #btnPhyGuideOpenLocal
+  expect(stepSnapshots[1].count).toBe('2/3');
+  expect(stepSnapshots[1].box).toBe('220px,420px,100px,32px');
+  expect(stepSnapshots[1].box).not.toBe(stepSnapshots[0].box);
+
+  // Clicking #btnPhyGuideOpenLocal executes host action without advancing the tour.
+  const localFileClicks = vi.fn();
+  byId('btnLocalFile')?.addEventListener('click', localFileClicks);
+  openLocalBtn.click();
+  expect(localFileClicks).toHaveBeenCalledTimes(1);
+  expect(document.querySelector('.eds-spotlight-count')?.textContent).toBe('2/3');
+
+  document.querySelector('.eds-spotlight-next')?.click();
+  captureStep(); // 3/3 #btnPhyGuideDemo
+  expect(stepSnapshots[2].count).toBe('3/3');
+  expect(stepSnapshots[2].box).toBe('332px,420px,116px,32px');
+  expect(stepSnapshots[2].box).not.toBe(stepSnapshots[1].box);
+
+  // Completing physics_empty_v1 must not mark physics_v1 complete.
+  document.querySelector('.eds-spotlight-next')?.click();
+  expect(EDS.SpotlightGuide.isActive()).toBe(false);
+  expect(localStorage.getItem('eprjphys_spotlight_physics_empty_v1')).toBe('1');
+  expect(localStorage.getItem('eprjphys_spotlight_physics_v1')).toBeNull();
+
+  // 2. Trigger from #btnShortcutsReplayGuide in disconnected state -> #btnPhyGuideOpenLocal is omitted (2 steps).
+  state.connected = false;
+  PhysicsPanel.sync();
+  PhysicsPanel.intro(overlay);
+  const demoDisconnected = byId('btnPhyGuideDemo');
+  expect(byId('btnPhyGuideOpenLocal')).toBeNull();
+  expect(demoDisconnected).toBeTruthy();
+  stubVisibleRect(demoDisconnected, { left: 260, top: 420, right: 420, bottom: 452, width: 160, height: 32 });
+
+  openShortcutsDialog();
+  byId('btnShortcutsReplayGuide')?.click();
+  expect(byId('edsShortcutsDialog')?.hasAttribute('open')).toBe(false);
+  expect(EDS.SpotlightGuide.isActive()).toBe(true);
+  expect(document.querySelector('.eds-spotlight-count')?.textContent).toBe('1/2');
+  expect(document.querySelector('.eds-spotlight-card')?.textContent).not.toContain('选电源网络');
+
+  // Clicking #btnPhyGuideDemo runs demo handler and dismisses cleanly without persisting physics_v1.
+  const openDemo = vi.fn();
+  vi.stubGlobal('handleOpenBuiltinDemo', openDemo);
+  demoDisconnected.click();
+  expect(openDemo).toHaveBeenCalledTimes(1);
+  expect(EDS.SpotlightGuide.isActive()).toBe(false);
+  expect(localStorage.getItem('eprjphys_spotlight_physics_v1')).toBeNull();
+
+  // 3. After loading a board & analysis, automatic showPhysicsGuide() still runs physics_v1 once
+  //    and interactive analysis steps (#railSelect, #layerTabs) opt in to advanceOnClick while .ws-phy-hero does not.
+  state.boardToken = 'board-token-after-empty';
+  state.analysis = { summary: { net: 'VDD_3V3' } };
+  PhysicsPanel.sync();
+  makeRectsVisibleForTour();
+
+  showPhysicsGuide();
+  expect(EDS.SpotlightGuide.isActive()).toBe(true);
+  expect(document.querySelector('.eds-spotlight-count')?.textContent).toBe('1/3');
+  expect(document.querySelector('.eds-spotlight-card')?.textContent).toContain('选电源网络');
+
+  const railSelect = byId('railSelect');
+  if (railSelect) railSelect.disabled = false;
+  const layerTabs = byId('layerTabs');
+  const hero = document.querySelector('.ws-phy-hero');
+  const railClick = vi.fn();
+  const layerClick = vi.fn();
+  const heroClick = vi.fn();
+  railSelect?.addEventListener('click', railClick);
+  layerTabs?.addEventListener('click', layerClick);
+  hero?.addEventListener('click', heroClick);
+
+  railSelect?.click();
+  expect(railClick).toHaveBeenCalledTimes(1);
+  expect(document.querySelector('.eds-spotlight-count')?.textContent).toBe('2/3');
+
+  layerTabs?.click();
+  expect(layerClick).toHaveBeenCalledTimes(1);
+  expect(document.querySelector('.eds-spotlight-count')?.textContent).toBe('3/3');
+
+  // Step 3 (.ws-phy-hero) has advanceOnClick: false -> click executes host handler without finishing tour.
+  heroClick.mockClear();
+  hero?.click();
+  expect(heroClick).toHaveBeenCalledTimes(1);
+  expect(EDS.SpotlightGuide.isActive()).toBe(true);
+  expect(document.querySelector('.eds-spotlight-count')?.textContent).toBe('3/3');
+
+  document.querySelector('.eds-spotlight-next')?.click();
+  expect(EDS.SpotlightGuide.isActive()).toBe(false);
+  expect(localStorage.getItem('eprjphys_spotlight_physics_v1')).toBe('1');
+});
+

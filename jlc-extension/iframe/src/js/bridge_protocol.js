@@ -23,7 +23,7 @@
 
     const LARGE_CANONICAL_LIMIT_BYTES = 2 * 1024 * 1024;
     const BASE64_CHUNK_BYTES = 12288;
-    const EXPORT_EXT_RE = /\.(?:epro2|epcb2|epru|eprj3|kicad_pcb)$/i;
+    const EXPORT_EXT_RE = /\.(?:epro2|epcb2|epru|eprj3|kicad_pcb|kicad_pro|kicad_sch|xml|cvg|tgz|tar\.gz|zip)$/i;
     const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:49620';
     const OFFICIAL_RELEASE_KEY_ID = '0de81f3d7120800d';
     const LOOPBACK_ORIGIN_RE = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?\/?$/i;
@@ -328,28 +328,52 @@
       return null;
     }
 
-    function sameEditorSourceStreaming(a, b) {
-      let ca = 0;
-      let cb = 0;
-      let compared = 0;
+    function sameEditorSourceStreamingStep(a, b, cursorState, maxChars) {
+      let ca = cursorState.ca;
+      let cb = cursorState.cb;
+      let compared = cursorState.compared;
+      const startCa = ca;
+      const startCb = cb;
       while (true) {
         const ra = nextNonVolatileLine(a, ca);
         const rb = nextNonVolatileLine(b, cb);
-        if (!ra && !rb) return compared > 0;
-        if (!ra || !rb) return false;
+        if (!ra && !rb) {
+          cursorState.ca = ca;
+          cursorState.cb = cb;
+          cursorState.compared = compared;
+          return { done: true, result: compared > 0 };
+        }
+        if (!ra || !rb) {
+          cursorState.ca = ca;
+          cursorState.cb = cb;
+          cursorState.compared = compared;
+          return { done: true, result: false };
+        }
         ca = ra.next;
         cb = rb.next;
         compared += 1;
-        if (ra.line === rb.line) continue;
-        const la = ra.line.endsWith('|') ? ra.line.slice(0, -1) : ra.line;
-        const lb = rb.line.endsWith('|') ? rb.line.slice(0, -1) : rb.line;
-        if (la === lb && ra.line[0] === '{' && ra.line.includes('||')) continue;
-        const fa = canonicalizeSingleLine(ra.line, ra.isLast);
-        if (fa === null) return false;
-        const fb = canonicalizeSingleLine(rb.line, rb.isLast);
-        if (fb === null) return false;
-        if (fa !== fb) return null;
+        if (ra.line !== rb.line) {
+          const la = ra.line.endsWith('|') ? ra.line.slice(0, -1) : ra.line;
+          const lb = rb.line.endsWith('|') ? rb.line.slice(0, -1) : rb.line;
+          if (!(la === lb && ra.line[0] === '{' && ra.line.includes('||'))) {
+            const fa = canonicalizeSingleLine(ra.line, ra.isLast);
+            if (fa === null) return { done: true, result: false };
+            const fb = canonicalizeSingleLine(rb.line, rb.isLast);
+            if (fb === null) return { done: true, result: false };
+            if (fa !== fb) return { done: true, result: null };
+          }
+        }
+        if (maxChars > 0 && ((ca - startCa) >= maxChars || (cb - startCb) >= maxChars)) {
+          cursorState.ca = ca;
+          cursorState.cb = cb;
+          cursorState.compared = compared;
+          return { done: false, result: null };
+        }
       }
+    }
+
+    function sameEditorSourceStreaming(a, b) {
+      return sameEditorSourceStreamingStep(a, b, { ca: 0, cb: 0, compared: 0 }, 0).result;
     }
 
     function sameEditorSource(a, b, opts) {
@@ -1100,6 +1124,7 @@
       zipMemberIndex,
       canvasSignature,
       canonicalizeEditorJsonl,
+      sameEditorSourceStreamingStep,
       sameEditorSource,
       encodePanelLease,
       decodePanelLease,

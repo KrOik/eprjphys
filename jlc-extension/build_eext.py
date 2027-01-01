@@ -66,6 +66,7 @@ ALLOWED_EXTERNAL_DOC_HOSTS = frozenset(
         "www.oshwa.org",
         "www.ipc.org",
         "www.esda.org",
+        "eprjphys.netlify.app",
         "github.com",
         "pypi.tuna.tsinghua.edu.cn",
     }
@@ -475,14 +476,19 @@ def run_iframe_build_check(ext_dir: Path, *, rebuild: bool = False) -> int:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     host_src = ext_dir / "src" / "index.js"
+    task_src = ext_dir / "src" / "task" / "index.js"
     protocol_src = src_dir / "js" / "bridge_protocol.js"
     if rebuild:
         if host_src.is_file() and hasattr(module, "write_host"):
             module.write_host(ext_dir / "dist" / "index.js", host_src, protocol_src)
+        if task_src.is_file() and hasattr(module, "write_task_module"):
+            module.write_task_module(ext_dir / "task_module.js", task_src)
         module.write(ext_dir / "iframe" / "index.html", src_dir)
     problems: list[str] = []
     if host_src.is_file() and hasattr(module, "check_host"):
         problems.extend(module.check_host(ext_dir / "dist" / "index.js", host_src, protocol_src))
+    if task_src.is_file() and hasattr(module, "check_task_module"):
+        problems.extend(module.check_task_module(ext_dir / "task_module.js", task_src))
     problems.extend(module.check(ext_dir / "iframe" / "index.html", src_dir))
     if problems:
         raise ValueError("; ".join(problems))

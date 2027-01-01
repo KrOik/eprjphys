@@ -54,6 +54,20 @@
       if (typeof exportPhysicsHeatmapPng === 'function') exportPhysicsHeatmapPng();
     });
   }
+  if ($('btnCanvasExportReport') && $('phyReportExportMenu') && typeof PhysicsExport !== 'undefined' && PhysicsExport?.bindReportExportMenu) {
+    PhysicsExport.bindReportExportMenu({
+      triggerBtn: $('btnCanvasExportReport'),
+      menuEl: $('phyReportExportMenu'),
+      onExportHtml: () => {
+        if (typeof exportPhysicsHtmlReport === 'function') return exportPhysicsHtmlReport('html');
+        return null;
+      },
+      onPrintPdf: () => {
+        if (typeof exportPhysicsHtmlReport === 'function') return exportPhysicsHtmlReport('print');
+        return null;
+      },
+    });
+  }
   if ($('btnCanvasProbe')) {
     $('btnCanvasProbe').addEventListener('click', () => {
       const engine = typeof getPcbCanvasEngine === 'function' ? getPcbCanvasEngine() : null;
@@ -62,6 +76,12 @@
       if (typeof syncProbeUiState === 'function') syncProbeUiState(engine);
       if (!engine.isProbeMode() && typeof syncPhysicsProbeReadout === 'function') syncPhysicsProbeReadout();
       scheduleHeatmapRender();
+    });
+  }
+  if ($('btnCanvasSearch')) {
+    $('btnCanvasSearch').addEventListener('click', () => {
+      const ctrl = typeof getPhysicsSearchController === 'function' ? getPhysicsSearchController() : null;
+      if (ctrl) ctrl.toggle();
     });
   }
   if ($('btnDropProbeCopy')) {
@@ -93,6 +113,9 @@
   }
   $('chkRefinementOverlay').addEventListener('change', scheduleHeatmapRender);
   $('chkFieldContours').addEventListener('change', scheduleHeatmapRender);
+  if ($('chkCurrentVectors')) {
+    $('chkCurrentVectors').addEventListener('change', scheduleHeatmapRender);
+  }
   if ($('chkShowHeatmapOverlay')) {
     $('chkShowHeatmapOverlay').addEventListener('change', (ev) => {
       setPcbOverlayVisible(/** @type {HTMLInputElement} */ (ev.target).checked);
@@ -261,6 +284,7 @@
   const coordMm = document.createElement('span');
   const coordMil = document.createElement('span');
   const fieldValue = document.createElement('span');
+  const flowAngle = document.createElement('span');
   function handlePhysicsCanvasAction(action) {
     if (action === 'toggle_probe') {
       const engine = typeof getPcbCanvasEngine === 'function' ? getPcbCanvasEngine() : null;
@@ -269,7 +293,12 @@
       scheduleHeatmapRender();
       return;
     }
+    if (action === 'open_search') {
+      if (typeof openPhysicsCanvasSearch === 'function') openPhysicsCanvasSearch();
+      return;
+    }
     if (action === 'clear_selection') {
+      if (typeof clearPhysicsSearchHighlight === 'function') clearPhysicsSearchHighlight();
       const engine = typeof getPcbCanvasEngine === 'function' ? getPcbCanvasEngine() : null;
       if (engine && typeof engine.hasProbe === 'function' && engine.hasProbe()) {
         engine.clearProbe();
@@ -452,7 +481,15 @@
       coordMm.textContent = '(' + pt.xMm.toFixed(2) + ', ' + pt.yMm.toFixed(2) + ') mm';
       coordMil.textContent = '(' + pt.xMil.toFixed(1) + ', ' + pt.yMil.toFixed(1) + ') mil';
       fieldValue.textContent = '当前值: ' + valStr;
-      if (readout.firstChild !== coordMm) readout.replaceChildren(coordMm, coordMil, fieldValue);
+      const hasAngle = pt.flowAngleDeg !== null && pt.flowAngleDeg !== undefined && Number.isFinite(pt.flowAngleDeg);
+      if (hasAngle) {
+        flowAngle.textContent = '流向: ' + Math.round(pt.flowAngleDeg) + '°';
+        if (readout.firstChild !== coordMm || readout.lastChild !== flowAngle) {
+          readout.replaceChildren(coordMm, coordMil, fieldValue, flowAngle);
+        }
+      } else if (readout.firstChild !== coordMm || readout.lastChild !== fieldValue) {
+        readout.replaceChildren(coordMm, coordMil, fieldValue);
+      }
     }
   }
 

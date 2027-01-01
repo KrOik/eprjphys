@@ -191,10 +191,13 @@
       const prefillExpires = String(p.expires_on || defaultExpiryIsoDate()).trim();
       const prefillReason = String(p.reason || '').trim();
       const source = String(o.source || 'physics_table_waiver');
+      const isEdit = o.mode === 'edit';
+      const formTitle = String(o.title || (isEdit ? '编辑签核豁免' : '添加签核豁免'));
+      const submitLabel = String(o.submitLabel || (isEdit ? '保存修改' : '保存豁免'));
 
       container.innerHTML =
         '<div class="so-waiver-drawer-head">' +
-          '<strong id="' + esc(titleId) + '">添加签核豁免</strong>' +
+          '<strong id="' + esc(titleId) + '">' + esc(formTitle) + '</strong>' +
           '<button type="button" class="btn btn-xs btn-ghost" id="' + esc(closeBtnId) + '" aria-label="关闭豁免面板">✕</button>' +
         '</div>' +
         '<form id="' + esc(formId) + '" class="so-waiver-form">' +
@@ -218,7 +221,7 @@
           '<div id="' + esc(errorId) + '" class="so-waiver-error" role="alert" hidden></div>' +
           '<div class="so-waiver-actions">' +
             '<button type="button" class="btn btn-xs" id="' + esc(cancelBtnId) + '">取消</button>' +
-            '<button type="submit" class="btn btn-xs btn-primary" id="' + esc(saveBtnId) + '">保存豁免</button>' +
+            '<button type="submit" class="btn btn-xs btn-primary" id="' + esc(saveBtnId) + '">' + esc(submitLabel) + '</button>' +
           '</div>' +
         '</form>';
 
@@ -271,29 +274,39 @@
           if (errEl) errEl.hidden = true;
           if (saveBtn) saveBtn.disabled = true;
           try {
-            if (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor && typeof ManifestRulesEditor.addWaiverAndSave === 'function') {
-              const res = await ManifestRulesEditor.addWaiverAndSave({
-                rule_id: ruleId,
-                scope,
-                reason,
-                approved_by: approvedBy,
-                expires_on: expiresOn || null,
-              });
-              const domains = Array.isArray(res && res.changedDomains) && res.changedDomains.length
-                ? res.changedDomains
-                : ['manifest'];
-              if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.emitChange === 'function') {
-                EpConfigBus.emitChange(domains, { source });
-              }
-              requestClose(true);
-              if (typeof o.onSaved === 'function') {
-                o.onSaved(res && res.waiver ? res.waiver : { rule_id: ruleId, scope, reason, approved_by: approvedBy, expires_on: expiresOn }, res);
-              }
-              if (typeof showBanner === 'function') {
-                showBanner(o.successBanner || ('已添加豁免（' + ruleId + ' · ' + scope + '）'), 'ok');
-              }
-            } else {
+            const payload = {
+              rule_id: ruleId,
+              scope,
+              reason,
+              approved_by: approvedBy,
+              expires_on: expiresOn || null,
+            };
+            const hasEditor = typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor;
+            const res = isEdit
+              ? (hasEditor && typeof ManifestRulesEditor.updateWaiverAndSave === 'function'
+                  ? await ManifestRulesEditor.updateWaiverAndSave(o.match !== undefined ? o.match : p, payload)
+                  : null)
+              : (hasEditor && typeof ManifestRulesEditor.addWaiverAndSave === 'function'
+                  ? await ManifestRulesEditor.addWaiverAndSave(payload)
+                  : null);
+            if (!res) {
               throw new Error('豁免配置模块未就绪');
+            }
+            const domains = Array.isArray(res && res.changedDomains) && res.changedDomains.length
+              ? res.changedDomains
+              : ['manifest'];
+            if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.emitChange === 'function') {
+              EpConfigBus.emitChange(domains, { source });
+            }
+            requestClose(true);
+            if (typeof o.onSaved === 'function') {
+              o.onSaved(res && res.waiver ? res.waiver : payload, res);
+            }
+            if (typeof showBanner === 'function') {
+              showBanner(
+                o.successBanner || ((isEdit ? '已更新豁免（' : '已添加豁免（') + ruleId + ' · ' + scope + '）'),
+                'ok'
+              );
             }
           } catch (err) {
             if (saveBtn) saveBtn.disabled = false;

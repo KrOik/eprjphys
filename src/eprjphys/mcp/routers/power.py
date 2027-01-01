@@ -145,6 +145,7 @@ def handle_power_solve(
         gnd_net=req.gnd_net,
         roi_zoom=req.roi_zoom,
         roi_bc_mode=req.roi_bc_mode,
+        refine_3d_rois=req.refine_3d_rois,
         calibrate_vias=req.calibrate_vias,
         port_radius_mm=req.port_radius_mm,
         roi_dx_mm=req.roi_dx_mm,
@@ -207,6 +208,7 @@ def handle_power_heatmap(
         gnd_net=req.gnd_net,
         roi_zoom=req.roi_zoom,
         roi_bc_mode=req.roi_bc_mode,
+        refine_3d_rois=req.refine_3d_rois,
         calibrate_vias=req.calibrate_vias,
         port_radius_mm=req.port_radius_mm,
         roi_dx_mm=req.roi_dx_mm,
@@ -571,6 +573,22 @@ def handle_power_thermal_solve(
             "response_detail",
         },
     )
+    if any(raw.get(k) for k in ("step_path", "obj_path", "kicad_3dmodel_dirs")):
+        import tempfile
+
+        from eprjphys.orchestration.thermal_inputs import validate_thermal_3d_paths
+
+        allowed_roots = [source.board_path.parent, Path.cwd(), Path(tempfile.gettempdir())]
+        if getattr(runtime, "workspace_root", None):
+            allowed_roots.insert(0, Path(runtime.workspace_root))
+        try:
+            raw = validate_thermal_3d_paths(
+                raw,
+                allowed_roots=allowed_roots,
+                base_dir=source.board_path.parent,
+            )
+        except ValueError as exc:
+            raise McpToolError(str(exc), error_code="INVALID_PATH") from exc
     call_ctx.report_progress_sync(
         0.3,
         1.0,
@@ -660,6 +678,10 @@ def handle_power_probe_point(
         source.board_path,
         x_mm=req.x_mm,
         y_mm=req.y_mm,
+        z_mm=req.z_mm,
+        time_s=req.time_s,
+        snapshot_index=req.snapshot_index,
+        volume_key=req.volume_key,
         intent_path=Path(req.intent_path) if req.intent_path else None,
         surface="mcp",
     )
@@ -696,6 +718,10 @@ def handle_power_line_profile(
         y1_mm=req.y1_mm,
         layer=req.layer,
         n_samples=req.n_samples,
+        z_mm=req.z_mm,
+        time_s=req.time_s,
+        snapshot_index=req.snapshot_index,
+        volume_key=req.volume_key,
         intent_path=Path(req.intent_path) if req.intent_path else None,
         surface="mcp",
     )
@@ -731,6 +757,10 @@ def handle_power_cross_section(
         x1_mm=req.x1_mm,
         y1_mm=req.y1_mm,
         n_samples=req.n_samples,
+        z_mm=req.z_mm,
+        time_s=req.time_s,
+        snapshot_index=req.snapshot_index,
+        volume_key=req.volume_key,
         intent_path=Path(req.intent_path) if req.intent_path else None,
         surface="mcp",
     )

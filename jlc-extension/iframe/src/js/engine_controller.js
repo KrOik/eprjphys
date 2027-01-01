@@ -1117,6 +1117,167 @@
       renderJobsList(j.items || [], j.recent || []);
       if (typeof refreshPhysicsCanvasGuide === 'function') refreshPhysicsCanvasGuide();
     }
+    function resolveEngineHostClass() {
+      try {
+        const origin = typeof getValidatedBridgeBase === 'function' ? getValidatedBridgeBase() : DEFAULT_BRIDGE_URL;
+        const ep = typeof classifyEngineEndpoint === 'function' ? classifyEngineEndpoint(origin) : null;
+        if (ep) {
+          if (ep.isLoopback) return ep.port ? ('loopback:' + ep.port) : 'loopback';
+          if (ep.isRemotePlainHttp) return 'remote-http';
+          if (ep.isHttps) return 'remote-https';
+        }
+      } catch (_) {}
+      return 'unknown';
+    }
+    function collectEngineDiagnosticsMeta() {
+      const d = current || {};
+      const c = d.clients || {};
+      const j = d.jobs || {};
+      const extVer = typeof EXT_EFFECTIVE_VERSION !== 'undefined' && EXT_EFFECTIVE_VERSION
+        ? EXT_EFFECTIVE_VERSION
+        : (typeof EXTENSION_BASE_VERSION !== 'undefined' && EXTENSION_BASE_VERSION ? EXTENSION_BASE_VERSION : 'unknown');
+      const engineVer = current
+        ? (formatRunningEngineVersion(current) || d.display_version || d.version || 'unknown')
+        : 'disconnected';
+      const hostClass = resolveEngineHostClass();
+      const daemonLogText = ($('cfgDaemonLog')?.textContent || '').trim() ||
+        (typeof daemonLogHint === 'function' && typeof getValidatedBridgeBase === 'function'
+          ? daemonLogHint(getValidatedBridgeBase())
+          : '');
+      const launcherLogEl = $('cfgLauncherLog');
+      const launcherLogText = launcherLogEl && !launcherLogEl.hidden
+        ? (launcherLogEl.textContent || '').trim()
+        : '';
+      const techText = ($('engineTechnical')?.textContent || '').trim();
+      const recentJobs = Array.isArray(j.recent)
+        ? j.recent.slice(0, 10).map((job) => ({
+            label: job?.label || '',
+            state: job?.state || '',
+            error_code: job?.error_code || '',
+            error_summary: job?.error_summary || '',
+          }))
+        : [];
+      const detailLines = [
+        'extension_version: ' + extVer,
+        'engine_package_version: ' + (typeof ENGINE_PACKAGE_VERSION !== 'undefined' ? ENGINE_PACKAGE_VERSION : 'unknown'),
+        'phase: ' + phase,
+        'host_class: ' + hostClass,
+      ];
+      if (d.abi_fingerprint) detailLines.push('abi_fingerprint: ' + d.abi_fingerprint);
+      if (techText) detailLines.push(techText);
+      if (lastMessage) detailLines.push('last_message: ' + lastMessage);
+      if (daemonLogText) detailLines.push('daemon_log: ' + daemonLogText);
+      if (launcherLogText) detailLines.push('launcher_log: ' + launcherLogText);
+      return {
+        errorCode: phase === 'READY' || phase === 'BUSY' ? 'ENGINE_DIAGNOSTICS' : ('ENGINE_' + phase),
+        extensionVersion: extVer,
+        engineVersion: engineVer,
+        hostClass,
+        title: '本地计算引擎连接排查 (' + (labels[phase] || phase) + ')',
+        message: lastMessage || ($('engineMessage')?.textContent || '').trim(),
+        detail: detailLines.join('\n'),
+        engine: {
+          phase,
+          ownership: d.ownership || (current ? 'managed' : 'disconnected'),
+          instance_id: d.instance_id || '',
+          pid: d.pid ?? null,
+          protocol_version: d.protocol_version ?? null,
+          abi_fingerprint: d.abi_fingerprint || '',
+          clients: current ? { eda: c.eda || 0, mcp: c.mcp || 0, cli: c.cli || 0 } : null,
+          recent_jobs: recentJobs,
+          log_hints: {
+            daemon: daemonLogText,
+            launcher: launcherLogText,
+          },
+        },
+      };
+    }
+    function buildEngineDiagnosticText(meta) {
+      if (typeof buildSanitizedDiagnosticReport === 'function') {
+        return buildSanitizedDiagnosticReport(meta);
+      }
+      return [
+        'EprjPhys Diagnostics',
+        'timestamp: ' + new Date().toISOString(),
+        'error_code: ' + (meta.errorCode || 'ENGINE_DIAGNOSTICS'),
+        'engine_version: ' + (meta.engineVersion || 'unknown'),
+        'host_class: ' + (meta.hostClass || 'unknown'),
+        meta.detail ? ('detail:\n' + meta.detail) : '',
+      ].filter(Boolean).join('\n');
+    }
+    async function copyEngineDiagnostics() {
+      const meta = collectEngineDiagnosticsMeta();
+      const report = buildEngineDiagnosticText(meta);
+      const ok = typeof copyTextToClipboard === 'function'
+        ? await copyTextToClipboard(report, { skipWatermark: true, source: 'diagnostics' })
+        : false;
+      text('engineDiagnosticsHint', ok ? '已复制脱敏诊断信息。' : '复制失败，请手动复制下方技术信息。');
+    }
+    function exportEngineDiagnostics() {
+      const meta = collectEngineDiagnosticsMeta();
+      if (typeof exportDiagnosticBundle === 'function') {
+        const res = exportDiagnosticBundle(meta);
+        text('engineDiagnosticsHint', '已导出脱敏诊断包（' + res.filename + '）。');
+        return;
+      }
+      const report = buildEngineDiagnosticText(meta);
+      const jsonText = typeof buildSanitizedDiagnosticBundle === 'function'
+        ? buildSanitizedDiagnosticBundle(Object.assign({}, meta, { reportText: report }))
+        : JSON.stringify({
+            schema: 'eprjphys.diagnostics.v1',
+            timestamp: new Date().toISOString(),
+            extension_version: meta.extensionVersion,
+            engine_version: meta.engineVersion,
+            error_code: meta.errorCode,
+            host_class: meta.hostClass,
+            report,
+            engine: meta.engine,
+          }, null, 2);
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const filename = 'eprjphys-diagnostics-' + stamp + '.json';
+      if (typeof downloadTextBlob === 'function') {
+        downloadTextBlob(jsonText, filename, 'application/json;charset=utf-8');
+      }
+      text('engineDiagnosticsHint', '已导出脱敏诊断包（' + filename + '）。');
+    }
+    function reportEngineIssue() {
+      const meta = collectEngineDiagnosticsMeta();
+      const report = buildEngineDiagnosticText(meta);
+      let url = '';
+      if (typeof buildDiagnosticIssueUrl === 'function') {
+        url = buildDiagnosticIssueUrl(Object.assign({}, meta, { reportText: report }));
+      } else {
+        const base = 'https://github.com/KrOik/eprjphys/issues/new';
+        const title = '[Diagnostics] ' + (meta.errorCode || 'ENGINE_DIAGNOSTICS');
+        const note = '\n\n> 如诊断详情较长，请点击「导出诊断包」并将 JSON 文件附在 Issue 中。';
+        const candidate = base + '?title=' + encodeURIComponent(title) + '&body=' + encodeURIComponent(report);
+        url = candidate.length <= 1800
+          ? candidate
+          : (base + '?title=' + encodeURIComponent(title) + '&body=' + encodeURIComponent(report.slice(0, 400) + '…' + note)).slice(0, 1800);
+      }
+      let opened = false;
+      if (typeof openExternalIssueUrl === 'function') {
+        opened = openExternalIssueUrl(url);
+      } else {
+        try {
+          if (hasEda() && typeof eda !== 'undefined' && eda?.sys_Window && typeof eda.sys_Window.open === 'function') {
+            eda.sys_Window.open(url, '_blank');
+            opened = true;
+          } else if (typeof window !== 'undefined' && typeof window.open === 'function') {
+            window.open(url, '_blank', 'noopener,noreferrer');
+            opened = true;
+          }
+        } catch (_) {
+          opened = false;
+        }
+      }
+      text(
+        'engineDiagnosticsHint',
+        opened
+          ? '已打开问题反馈页面；如诊断详情较长，请附带导出的诊断包。'
+          : '无法打开外部链接，请先复制或导出诊断包后手动提交。'
+      );
+    }
     function failure(err) {
       const info = typeof normalizeError === 'function' ? normalizeError(err, '引擎操作失败') : null;
       text('engineHint', (info && info.message) || truncateErrorText(err, 180));
@@ -2411,13 +2572,18 @@
         Restart: () => stopEngine(true),
         Stop: () => stopEngine(false),
         JobsRefresh: () => fetchAndRenderJobs(),
+        CopyDiagnostics: copyEngineDiagnostics,
+        ExportDiagnostics: exportEngineDiagnostics,
+        ReportIssue: reportEngineIssue,
         Install: () => install(false),
         Offline: () => install(true),
         Repair: () => launch('repair'),
         Check: () => launch('deploy'),
         Apply: () => launch('deploy'),
-      }))
-        $('engine' + id).onclick = () => Promise.resolve().then(fn).catch(failure);
+      })) {
+        const btn = $('engine' + id);
+        if (btn) btn.onclick = () => Promise.resolve().then(fn).catch(failure);
+      }
       $('engineRepair').hidden = !hasBootstrapper || !hasEda() || !eda.sys_Window?.open;
       readPackage().then((info) => {
         hasBootstrapper = Boolean(info);

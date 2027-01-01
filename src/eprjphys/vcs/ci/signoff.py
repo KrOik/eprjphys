@@ -98,6 +98,7 @@ def _apply_waivers(
                         ),
                         measured=today.isoformat(),
                         limit=waiver.expires_on,
+                        extra={"expired_waiver": waiver.to_dict()},
                     )
                 )
                 continue

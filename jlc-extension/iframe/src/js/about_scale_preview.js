@@ -1186,6 +1186,11 @@
 
         const canvasWrap = document.getElementById('canvasWrap');
         const previewCanvas = document.getElementById('previewCanvas');
+        if (EDS && typeof EDS.attachCanvasSemantics === 'function') {
+          EDS.attachCanvasSemantics(document.getElementById('topRulerCanvas'), { label: '顶部毫米标尺', focusable: false });
+          EDS.attachCanvasSemantics(document.getElementById('leftRulerCanvas'), { label: '左侧毫米标尺', focusable: false });
+          EDS.attachCanvasSemantics(previewCanvas, { label: '1:1 物理尺寸 PCB 预览画布', focusable: true });
+        }
 
         canvasWrap.addEventListener('pointerdown', (ev) => {
           if (ev.button !== 0 && ev.button !== 1 && ev.pointerType === 'mouse') return;

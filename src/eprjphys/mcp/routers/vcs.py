@@ -277,7 +277,8 @@ def handle_checkout(req: CheckoutRequest) -> dict[str, Any]:
         repo = HardwareRepo(req.repo_root)
         record = repo.get_commit(req.ref)
         raw_kind = (record.get("summary") or {}).get("raw_kind")
-        suffix = Path(record["board_relpath"]).suffix.lower()
+        relpath = str(record["board_relpath"])
+        suffix = ".tar.gz" if relpath.lower().endswith(".tar.gz") else Path(relpath).suffix.lower()
         if raw_kind != "file" or suffix not in {
             ".epcb",
             ".epcb2",
@@ -287,6 +288,11 @@ def handle_checkout(req: CheckoutRequest) -> dict[str, Any]:
             ".kicad_pcb",
             ".json",
             ".eprj3",
+            ".xml",
+            ".cvg",
+            ".tgz",
+            ".tar.gz",
+            ".zip",
         }:
             raise ValueError("Only a supported PCB file can be extracted")
         clean_out = req.output_path.strip()

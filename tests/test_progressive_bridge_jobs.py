@@ -283,8 +283,10 @@ def _merge(frames, metadata):
 
 
 @pytest.mark.integration
+@pytest.mark.watermark
 @pytest.mark.parametrize("coupled", [False, True])
 def test_analyze_stream_precedes_slow_audit_and_matches_sync(server, rail, monkeypatch, coupled):
+    from conftest import assert_seal_valid
     entered, release = threading.Event(), threading.Event()
     real_layout = bridge._run_layout_audit_with_overrides
 
@@ -340,7 +342,7 @@ def test_analyze_stream_precedes_slow_audit_and_matches_sync(server, rail, monke
     assert "heatmaps" not in meta
     assert sum("heatmaps" in frame["patch"] for frame in frames) == 1 + int(coupled)
     combined = _merge(frames, meta)
-    assert verify_structured_dict(combined).surface == "ext_ui"
+    assert_seal_valid(combined, expected_surface="ext_ui")
     assert combined["cached_analyses"] == 1 and combined["cached_boards"] == 1
     assert combined["provenance"]["source"] == "solved"
     assert not combined["cache"]["hit"]
@@ -373,7 +375,9 @@ def test_analyze_stream_precedes_slow_audit_and_matches_sync(server, rail, monke
 
 
 @pytest.mark.integration
+@pytest.mark.watermark
 def test_scan_rails_stream_and_cancel(server, rail, monkeypatch):
+    from conftest import assert_seal_valid
     params = {"board_token": rail["board_token"], "progressive": True, "performance_mode": True}
     started = _request(server, "scan-rails", params)
     frames, _ = _drain(server, started)
@@ -382,7 +386,7 @@ def test_scan_rails_stream_and_cancel(server, rail, monkeypatch):
     rows = [row["patch"]["rail"] for row in frames if row["item_key"] == "rail_item"]
     assert rows
     result = frames[-1]["patch"]
-    assert verify_structured_dict(result).surface == "ext_ui"
+    assert_seal_valid(result, expected_surface="ext_ui")
     sync = _request(server, "scan-rails", dict(params, progressive=False))
     assert result["rails"] == sync["rails"]
     assert {row["net"] for row in rows} == {row["net"] for row in sync["rails"]}
@@ -463,7 +467,9 @@ def test_shared_scene_and_pinout_across_workspaces(server, monkeypatch):
 
 
 @pytest.mark.integration
+@pytest.mark.watermark
 def test_gnd_scan_complete_and_cache(server, monkeypatch):
+    from conftest import assert_seal_valid
     from eprjphys.solvers import gnd_return
 
     token = _request(server, "inspect?filename=demo.epro2", demo_board_bytes())["board_token"]
@@ -486,13 +492,13 @@ def test_gnd_scan_complete_and_cache(server, monkeypatch):
     _request(server, CANCEL, {"job_id": started["job_id"]}, key=FOREIGN, expected=404)
     result = frames[-1]["patch"]
     assert result["gnd_net"] == "GND"
-    assert verify_structured_dict(result).surface == "ext_ui"
+    assert_seal_valid(result, expected_surface="ext_ui")
     assert len(result["field_snapshots"]["frames"]) == len(result["frequencies_hz"])
     cached = _request(server, "gnd-return/scan", data)
     assert cached["status"] == "done" and cached["cache_hit"] and "job_id" not in cached
     assert cached["curves"] == result["curves"]
     assert cached["frequencies_hz"] == result["frequencies_hz"]
-    assert verify_structured_dict(cached).surface == "ext_ui"
+    assert_seal_valid(cached, expected_surface="ext_ui")
 
 
 @pytest.mark.integration
@@ -587,8 +593,10 @@ def test_registry_capacity_ttl_concurrency_and_replay():
 
 
 @pytest.mark.integration
+@pytest.mark.watermark
 def test_worker_cold_dc_and_separate_cache(server, rail):
     """The opt-in path must not downgrade use_worker or leak a preview-only flag."""
+    from conftest import assert_seal_valid
     # Windows cold-spawn latency under parallel CI is not what this test measures.
     request = dict(rail, coupled=True, progressive=True, use_worker=True, worker_timeout_ms=15_000)
     frames, meta = _drain(server, _request(server, "analyze", request))
@@ -602,7 +610,7 @@ def test_worker_cold_dc_and_separate_cache(server, rail):
     combined = _merge(frames, meta)
     assert combined["summary"]["worker_isolated"] is True
     assert "board_audits_deferred" not in combined["summary"]
-    assert verify_structured_dict(combined).surface == "ext_ui"
+    assert_seal_valid(combined, expected_surface="ext_ui")
     cached = _request(server, "analyze", request)
     assert cached["status"] == "done" and cached["cache"]["hit"]
     assert cached["heatmaps"] == combined["heatmaps"]

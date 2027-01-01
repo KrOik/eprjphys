@@ -122,6 +122,17 @@ class DcIr25DResult:
     contact_calibration: dict[str, Any] | None = None
     # Fragment share of the heat raster, excluding barrel heat outside copper.
     node_joule_power_w: np.ndarray | None = None
+    # Signed 2D in-plane current density components in A/mm^2, aligned with board (x, y).
+    current_density_x_a_per_mm2: np.ndarray | None = None
+    current_density_y_a_per_mm2: np.ndarray | None = None
+
+    @property
+    def Jx(self) -> np.ndarray | None:  # noqa: N802
+        return self.current_density_x_a_per_mm2
+
+    @property
+    def Jy(self) -> np.ndarray | None:  # noqa: N802
+        return self.current_density_y_a_per_mm2
 
     def layer_voltage(self, layer: str) -> np.ndarray:
         return self.voltage_v[self.layer_names.index(layer)]

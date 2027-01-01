@@ -1,83 +1,32 @@
-"""HTTP mixin for hardware VCS, visual diff, ledger, and CI signoff endpoints."""
+"""Domain controller for hardware VCS, visual diff, reviews, and ledger endpoints."""
 
 from __future__ import annotations
 
 import base64
 import contextlib
-import contextvars
-import copy
 import hashlib
-import json
-import threading
 import uuid
-import zipfile
 from collections.abc import Mapping
 from http import HTTPStatus
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import yaml
-
-from eprjphys.core.envelope import EnvelopeError, sanitize_error_details
 from eprjphys.core.intent import PowerIntent
-from eprjphys.core.ir import BoardGeometry
-from eprjphys.core.observability import TimingCollector
 from eprjphys.core.payload import sanitize_error_text
-from eprjphys.core.performance_mode import performance_budget_scope
-from eprjphys.core.vault_crypto import VaultDecryptionError, vault_key_fingerprint
 from eprjphys.pipeline import intent_from_dict
 from eprjphys.server.build_info import detect_git_revision
-from eprjphys.server.jobs import JobRejectedError
 from eprjphys.server.ota import is_loopback_host
-from eprjphys.services.output_paths import reject_protected_metadata_dirs
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
-from eprjphys.solvers.worker_runner import SolverWorkerError
 from eprjphys.vcs.archive import read_board_bytes
-from eprjphys.vcs.ci_runner import (
-    compute_path_sha256 as _compute_path_sha256,
-)
-from eprjphys.vcs.ci_runner import (
-    compute_run_conditions,
-    emit_junit_xml,
-    emit_pr_comment_markdown,
-    emit_sarif_210,
-    resolve_intent_override,
-    resolve_partial_plan_with_reason,
-    resolve_settings,
-    run_ci_pipeline,
-    validate_partial_base_report,
-)
-from eprjphys.vcs.ci_runner import (
-    resolve_design_json as _resolve_design_json,
-)
 from eprjphys.vcs.lifecycle import (
-    editor_source,
     fence_path,
     read_fence,
     rebuilt_copper_summary,
     workspace_lock_for,
 )
-from eprjphys.vcs.manifest import (
-    default_manifest,
-    dump_manifest_yaml,
-    generate_ci_workflow_templates,
-    generate_starter_manifest,
-    load_manifest,
-    normalize_stage_ref,
-    parse_manifest_dict,
-    save_manifest,
-    validate_manifest,
-)
-from eprjphys.vcs.metric_catalog import conditions_hash as _conditions_hash
 from eprjphys.vcs.store import (
     HardwareRepo,
-    IntegrityError,
-    LockConflictError,
-    ProtectedBranchError,
     RefNotFoundError,
-    RepoNotInitializedError,
-    StaleBaseError,
-    TagGateError,
     VcsError,
 )
 from eprjphys.vcs.store import (
@@ -85,36 +34,29 @@ from eprjphys.vcs.store import (
 )
 from eprjphys.vcs.visual_diff import render_visual_diff_html
 
-from .analysis import _build_provenance, _working_revision
 from .common import (
-    MAX_DX_MM,
-    MIN_DX_MM,
-    VAULT_ACCESS_HINT,
     BridgeValidationError,
-    LargeProjectConfirmRequiredError,
-    VaultAccessDeniedError,
     _parse_bounded_int,
-    _parse_finite_float,
-    _stamp_performance_metadata,
     _vcs_opt_dict,
     _vcs_opt_str,
     _vcs_opt_str_list,
     _vcs_require_str,
     _vcs_resolve_path,
-    parse_pcb_index,
 )
 from .context import DomainController
-from .findings import _get_layout_limits_catalog
+from .errors import send_vcs_error
 from .vcs_helpers import (
     _SUPPORTED_CHECKOUT_PCB_SUFFIXES,
+    _accepts_text_html,
+    _build_manifest_summary,
+    _dispatch_vcs_review_action,
+    _populate_managed_revision_response,
     _vcs_compute_diff_bundle,
     _vcs_diff_provenance,
-    _vcs_discover_manifest_path,
     _vcs_validate_output_path,
     _vcs_validate_repo_root,
 )
 from .workspace import (
-    _canonical_upload_digest,
     _ensure_managed_baseline,
     _managed_project_key,
     _managed_workspaces_root,
@@ -125,32 +67,6 @@ from .workspace import (
 
 if TYPE_CHECKING:
     from .server import BridgeServer
-
-
-def _accepts_text_html(accept_header: str | None) -> bool:
-    """Return True when the HTTP Accept header explicitly opts in to ``text/html``."""
-    if not accept_header:
-        return False
-    for raw_part in accept_header.split(","):
-        segments = [seg.strip() for seg in raw_part.split(";") if seg.strip()]
-        if not segments:
-            continue
-        if segments[0].lower() != "text/html":
-            continue
-        rejected = False
-        for param in segments[1:]:
-            if "=" not in param:
-                continue
-            k, v = param.split("=", 1)
-            if k.strip().lower() == "q":
-                try:
-                    if float(v.strip()) <= 0.0:
-                        rejected = True
-                except ValueError:
-                    rejected = True
-        if not rejected:
-            return True
-    return False
 
 
 def _is_checkout_working_tree_dirty(repo: HardwareRepo, cur_status: dict[str, Any]) -> bool:
@@ -184,7 +100,7 @@ def _is_checkout_working_tree_dirty(repo: HardwareRepo, cur_status: dict[str, An
 
 
 class VcsController(DomainController):
-    """Domain controller for hardware VCS, visual diff, ledger, and CI signoff endpoints."""
+    """Domain controller for hardware VCS, visual diff, reviews, and ledger endpoints."""
 
     if TYPE_CHECKING:
         server: BridgeServer
@@ -205,44 +121,6 @@ class VcsController(DomainController):
             context=context,
             allowed_roots=self._allowed_repo_roots(),
         )
-
-    def _handle_ci_progress_get(self, query: dict[str, list[str]]) -> dict[str, Any]:
-        if not self._check_vcs_loopback():
-            return {"ok": False}
-        job_id = (query.get("job_id", [None])[0] or "").strip()
-        if not job_id:
-            raise BridgeValidationError("Missing required query parameter 'job_id'.")
-        with self.server._ci_jobs_lock:
-            job = self.server.ci_jobs.get(job_id)
-            if job is None or job.get("vault") != vault_key_fingerprint():
-                found = False
-                progress_ref = None
-                snapshot = {}
-            else:
-                found = True
-                progress_ref = job["progress"]
-                snapshot = {
-                    "ok": True,
-                    "job_id": job["job_id"],
-                    "status": job["status"],
-                    "report": job["report"],
-                    "provenance": job["provenance"],
-                    "error": job["error"],
-                }
-                if job.get("emitters") is not None:
-                    snapshot["emitters"] = job["emitters"]
-        if not found:
-            self._send_error_json(
-                HTTPStatus.NOT_FOUND,
-                f"Unknown or expired CI job_id: {job_id}",
-                "NotFound",
-            )
-            return {"ok": False, "job_id": job_id}
-        # Deep-copy progress tree outside _ci_jobs_lock so progress callbacks never stall.
-        snapshot["progress"] = copy.deepcopy(progress_ref)
-        self._send_json(HTTPStatus.OK, snapshot)
-        return {"ok": True, "job_id": job_id, "status": snapshot["status"]}
-
     def _send_vcs_error(
         self,
         status: int,
@@ -251,19 +129,7 @@ class VcsController(DomainController):
         message: str,
         details: Mapping[str, Any] | None = None,
     ) -> None:
-        safe_message = sanitize_error_text(message)
-        safe_details = sanitize_error_details(details) if isinstance(details, Mapping) else {}
-        payload: dict[str, Any] = {
-            "ok": False,
-            "error": {
-                "code": code,
-                "message": safe_message,
-                "details": safe_details,
-            },
-            "error_code": code,
-            "message": safe_message,
-        }
-        self._send_json(status, payload)
+        send_vcs_error(self.ctx.handler, status, code=code, message=message, details=details)
 
     def _check_vcs_loopback(self) -> bool:
         client_host = self.client_address[0] if self.client_address else None
@@ -280,185 +146,17 @@ class VcsController(DomainController):
             return False
         return True
 
-    def _dispatch_vcs_or_ci(
-        self,
-        path: str,
-        body: bytes,
-        collector: TimingCollector,
-    ) -> tuple[str, Any, BaseException | None, str | None]:
-        if not self._check_vcs_loopback():
-            return "failed", {"ok": False}, None, "loopback_required"
-
-        try:
-            with self.server.track_active_request(), collector.span(path.lstrip("/")):
-                if body:
-                    with contextlib.suppress(Exception):
-                        peek = self._decode_json_object(body, allow_empty=True)
-                        peek_root = _vcs_opt_str(peek, "repo_root")
-                        peek_board = _vcs_opt_str(peek, "board_path")
-                        if peek_root:
-                            validated_peek = self._validate_repo_root(peek_root)
-                            _ensure_managed_baseline(validated_peek, board_path=peek_board)
-                        else:
-                            self._resolve_board_token_fallback(peek)
-                if path == "/api/v1/vcs/init":
-                    return "completed", self._handle_vcs_init(body), None, None
-                if path == "/api/v1/vcs/status":
-                    return "completed", self._handle_vcs_status(body), None, None
-                if path == "/api/v1/vcs/log":
-                    return "completed", self._handle_vcs_log(body), None, None
-                if path == "/api/v1/vcs/commit":
-                    return "completed", self._handle_vcs_commit(body), None, None
-                if path == "/api/v1/vcs/branches":
-                    return "completed", self._handle_vcs_branches(body), None, None
-                if path == "/api/v1/vcs/tags":
-                    return "completed", self._handle_vcs_tags(body), None, None
-                if path == "/api/v1/vcs/revision":
-                    return "completed", self._handle_vcs_revision(body), None, None
-                if path == "/api/v1/vcs/checkout":
-                    return "completed", self._handle_vcs_checkout(body), None, None
-                if path == "/api/v1/vcs/locks":
-                    return "completed", self._handle_vcs_locks(body), None, None
-                if path == "/api/v1/vcs/diff":
-                    return "completed", self._handle_vcs_diff(body), None, None
-                if path == "/api/v1/vcs/visual-diff":
-                    return "completed", self._handle_vcs_visual_diff(body), None, None
-                if path == "/api/v1/vcs/ledger":
-                    return "completed", self._handle_vcs_ledger(body), None, None
-                if path == "/api/v1/vcs/reviews":
-                    return "completed", self._handle_vcs_reviews(body), None, None
-                if path == "/api/v1/ci/run":
-                    return "completed", self._handle_ci_run(body), None, None
-                if path == "/api/v1/ci/templates":
-                    return "completed", self._handle_ci_templates(body), None, None
-                if path == "/api/v1/ci/manifest/read":
-                    return "completed", self._handle_ci_manifest_read(body), None, None
-                if path == "/api/v1/ci/manifest/save":
-                    return "completed", self._handle_ci_manifest_save(body), None, None
-            self._send_vcs_error(
-                HTTPStatus.NOT_FOUND,
-                code="not_found",
-                message=f"Unknown endpoint: {path}",
-            )
-            return "failed", None, None, "not_found"
-        except LockConflictError as exc:
-            self._send_vcs_error(
-                HTTPStatus.CONFLICT,
-                code="lock_conflict",
-                message=str(exc),
-                details=exc.details,
-            )
-            return "failed", None, exc, "lock_conflict"
-        except LargeProjectConfirmRequiredError as exc:
-            self.ctx.board._send_large_project_confirm_required(exc)
-            return "failed", None, exc, "LARGE_PROJECT_CONFIRM_REQUIRED"
-        except StaleBaseError as exc:
-            self._send_vcs_error(
-                HTTPStatus.CONFLICT,
-                code="stale_base",
-                message=str(exc),
-                details=exc.details,
-            )
-            return "failed", None, exc, "stale_base"
-        except TagGateError as exc:
-            self._send_vcs_error(
-                HTTPStatus.CONFLICT,
-                code="tag_gate_failed",
-                message=str(exc),
-                details=exc.details,
-            )
-            return "failed", None, exc, "tag_gate_failed"
-        except ProtectedBranchError as exc:
-            self._send_vcs_error(
-                HTTPStatus.FORBIDDEN,
-                code="VCS_PROTECTED_BRANCH",
-                message=str(exc),
-                details=exc.details,
-            )
-            return "failed", None, exc, "VCS_PROTECTED_BRANCH"
-        except RepoNotInitializedError as exc:
-            self._send_vcs_error(
-                HTTPStatus.BAD_REQUEST,
-                code="not_initialized",
-                message=str(exc),
-                details=exc.details,
-            )
-            return "failed", None, exc, "not_initialized"
-        except RefNotFoundError as exc:
-            self._send_vcs_error(
-                HTTPStatus.NOT_FOUND,
-                code="ref_not_found",
-                message=str(exc),
-                details=exc.details,
-            )
-            return "failed", None, exc, "ref_not_found"
-        except IntegrityError as exc:
-            self._send_vcs_error(
-                HTTPStatus.INTERNAL_SERVER_ERROR,
-                code="integrity_error",
-                message=str(exc),
-                details=exc.details,
-            )
-            return "failed", None, exc, "integrity_error"
-        except VaultAccessDeniedError as exc:
-            self._send_vcs_error(403, code="VAULT_ACCESS_DENIED", message=VAULT_ACCESS_HINT)
-            return "failed", None, exc, "VAULT_ACCESS_DENIED"
-        except VaultDecryptionError as exc:
-            self._send_vcs_error(403, code="VCS_VAULT_LOCKED", message="Vault locked")
-            return "failed", None, exc, "VCS_VAULT_LOCKED"
-        except VcsError as exc:
-            if exc.error_code == "VCS_VAULT_LOCKED":
-                self._send_vcs_error(403, code=exc.error_code, message=str(exc))
-                return "failed", None, exc, exc.error_code
-            raw_code = exc.error_code.lower()
-            if exc.error_code in {"VCS_BRANCH_EXISTS", "VCS_TAG_EXISTS"}:
-                code = raw_code.removeprefix("vcs_")
-                status = HTTPStatus.CONFLICT
-            elif exc.error_code == "VCS_EXP_NOT_FOUND":
-                code = "exp_not_found"
-                status = HTTPStatus.NOT_FOUND
+    def _prepare_vcs_request_baseline(self, body: bytes) -> None:
+        """Pre-resolve managed workspace baseline or board_token fallback before VCS/CI handling."""
+        with contextlib.suppress(Exception):
+            peek = self._decode_json_object(body, allow_empty=True)
+            peek_root = _vcs_opt_str(peek, "repo_root")
+            peek_board = _vcs_opt_str(peek, "board_path")
+            if peek_root:
+                validated_peek = self._validate_repo_root(peek_root)
+                _ensure_managed_baseline(validated_peek, board_path=peek_board)
             else:
-                code = raw_code
-                status = HTTPStatus.BAD_REQUEST
-            self._send_vcs_error(status, code=code, message=str(exc), details=exc.details)
-            return "failed", None, exc, code
-        except FileNotFoundError as exc:
-            self._send_vcs_error(
-                HTTPStatus.NOT_FOUND,
-                code="file_not_found",
-                message=str(exc),
-            )
-            return "failed", None, exc, "file_not_found"
-        except EnvelopeError as exc:
-            code = exc.error_code.lower()
-            self._send_vcs_error(
-                HTTPStatus.BAD_REQUEST,
-                code=code,
-                message=exc.detail_message,
-            )
-            return "failed", None, exc, code
-        except (
-            BridgeValidationError,
-            ValueError,
-            TypeError,
-            json.JSONDecodeError,
-            zipfile.BadZipFile,
-        ) as exc:
-            self._send_vcs_error(
-                HTTPStatus.BAD_REQUEST,
-                code="bad_request",
-                message=str(exc),
-            )
-            return "failed", None, exc, "bad_request"
-        except SolverWorkerError:
-            raise
-        except Exception as exc:
-            self._send_vcs_error(
-                HTTPStatus.INTERNAL_SERVER_ERROR,
-                code="internal_error",
-                message=str(exc),
-            )
-            return "failed", None, exc, "internal_error"
+                self._resolve_board_token_fallback(peek)
 
     def _resolve_board_token_fallback(
         self, data: Mapping[str, Any]
@@ -547,42 +245,11 @@ class VcsController(DomainController):
         board_path: str | Path | None = None,
         manifest_path: str | None = None,
     ) -> dict[str, Any]:
-        base_root = Path(repo_root).resolve() if repo_root else None
-        cand = _vcs_discover_manifest_path(manifest_path, base_root)
-        if cand is None and board_path:
-            bp = (
-                _vcs_resolve_path(
-                    str(board_path),
-                    base_root,
-                    field_name="board_path",
-                    reject_protected_metadata=True,
-                )
-                if base_root is not None
-                else Path(board_path).resolve()
-            )
-            for name in ("eprjphys.yaml", "eprjphys.yml"):
-                c = bp.parent / name
-                if c.is_file():
-                    cand = c
-                    break
-        if cand is not None and cand.is_file():
-            with contextlib.suppress(Exception):
-                m = load_manifest(cand)
-                return {
-                    "exists": True,
-                    "path": str(cand),
-                    "targets": {name: cfg.to_dict() for name, cfg in m.targets.items()},
-                    "gates": m.gates.to_dict(),
-                    "protected_branches": list(m.project.protected_branches),
-                }
-        dm = default_manifest()
-        return {
-            "exists": False,
-            "path": str(cand) if cand is not None else None,
-            "targets": {name: cfg.to_dict() for name, cfg in dm.targets.items()},
-            "gates": dm.gates.to_dict(),
-            "protected_branches": list(dm.project.protected_branches),
-        }
+        return _build_manifest_summary(
+            repo_root,
+            board_path=board_path,
+            manifest_path=manifest_path,
+        )
 
     def _handle_vcs_status(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body)
@@ -918,92 +585,18 @@ class VcsController(DomainController):
             self._send_json(HTTPStatus.OK, {**response, "transaction_id": tx, "copper": summary})
             return response
         if managed:
-            token = (_vcs_opt_str(data, "board_token") if force_editor_sync
-                     else _vcs_require_str(data, "board_token"))
-            entry = self.server.board_cache.get(token) if token else None
-            if entry is None:
-                if not force_editor_sync or not pending:
-                    raise ValueError("请先同步当前板卡并确认工作区。")
-                req_proj = _vcs_opt_str(data, "project_uuid")
-                req_doc = _vcs_opt_str(data, "document_uuid")
-                if not req_proj or not req_doc:
-                    raise ValueError("请先同步当前板卡并确认工作区。")
-                entry = self.server.board_cache.latest(
-                    project_uuid=req_proj,
-                    document_uuid=req_doc,
-                )
-                token = entry.board_token if entry else None
-            if entry is None:
-                # A restart drops board tokens, but not the verified pending revision.
-                # Re-bind only a confirmed resume to its exact vault/project/document.
-                seed = _workspace_seed(name, req_proj, req_doc, None)
-                key = _managed_project_key(seed, name, req_doc)
-                if board != _managed_workspaces_root() / key / name:
-                    raise ValueError("当前编辑器与目标板卡不匹配。")
-                project_uuid, document_uuid = req_proj, req_doc
-            else:
-                bound = entry.managed_board_path or (entry.pending_board_path if pending else None)
-                if not bound or Path(bound).resolve() != board:
-                    raise ValueError("请先同步当前板卡并确认工作区。")
-                if not pending and not _matches_managed_upload(entry, read_board_bytes(board)):
-                    raise ValueError("画布与工作区内容不一致，请重新同步。")
-                project_uuid, document_uuid = entry.project_uuid, entry.document_uuid
-            if document_uuid:
-                if (not project_uuid or project_uuid != data.get("project_uuid")
-                        or document_uuid != data.get("document_uuid")):
-                    raise ValueError("当前编辑器与目标板卡不匹配。")
-                try:
-                    board_bytes = read_board_bytes(board)
-                    target_raw = repo.get_blob(target["raw_blob"])
-                    expected_sha = pending["from_sha"] if pending else status["source_sha256"]
-                    expected_raw = (
-                        repo.get_blob(expected_sha)
-                        if pending and repo.has_blob(expected_sha)
-                        else (None if pending else board_bytes)
-                    )
-                    expected_digest = (
-                        _canonical_upload_digest(expected_raw) if expected_raw is not None else None
-                    )
-                    target_digest = _canonical_upload_digest(target_raw)
-                    expected_blob = (
-                        pending.get("from_editor_blob") if pending
-                        else repo.editor_blob(expected_sha, working=True)
-                    )
-                    try:
-                        resolved_expected_source = editor_source(
-                            repo,
-                            expected_sha,
-                            canonical_digest=expected_digest,
-                            raw_bytes=expected_raw,
-                            document_uuid=document_uuid,
-                            blob=expected_blob,
-                        )
-                    except (FileNotFoundError, ValueError):
-                        if not force_editor_sync:
-                            raise
-                        resolved_expected_source = ""
-                    editor_payload = dict(
-                        action="restore", board_token=token, project_uuid=project_uuid,
-                        document_uuid=document_uuid,
-                        expected_source=resolved_expected_source,
-                        restore_source=editor_source(
-                            repo,
-                            target["source_sha256"],
-                            canonical_digest=target_digest,
-                            raw_bytes=target_raw,
-                            document_uuid=document_uuid,
-                            blob=target.get("editor_source_blob"),
-                        ),
-                    )
-                    if force_editor_sync:
-                        editor_payload["force"] = True
-                    response["editor"] = editor_payload
-                except (FileNotFoundError, ValueError) as exc:
-                    raise ValueError("缺少编辑器源码，请先同步当前 PCB 或另存历史副本。") from exc
-            else:
-                response.update(filename=name, content_base64=base64.b64encode(
-                    repo.get_blob(target["raw_blob"])
-                ).decode("ascii"))
+            _populate_managed_revision_response(
+                repo=repo,
+                board=board,
+                name=name,
+                target=target,
+                status=status,
+                pending=pending,
+                data=data,
+                board_cache=self.server.board_cache,
+                force_editor_sync=force_editor_sync,
+                response=response,
+            )
 
         if pending and "editor" in response:
             response["editor"]["transaction_id"] = pending["transaction_id"]
@@ -1154,7 +747,8 @@ class VcsController(DomainController):
 
         record = repo.get_commit(ref)
         raw_kind = (record.get("summary") or {}).get("raw_kind")
-        suffix = Path(str(record.get("board_relpath") or "")).suffix.lower()
+        relpath = str(record.get("board_relpath") or "")
+        suffix = ".tar.gz" if relpath.lower().endswith(".tar.gz") else Path(relpath).suffix.lower()
         if raw_kind != "file" or suffix not in _SUPPORTED_CHECKOUT_PCB_SUFFIXES:
             raise BridgeValidationError("Only a supported PCB file can be extracted.")
 
@@ -1491,130 +1085,7 @@ class VcsController(DomainController):
         validated_root = self._validate_repo_root(repo_root)
         action = (_vcs_opt_str(data, "action", "get") or "get").lower()
         repo = HardwareRepo(validated_root)
-
-        base_sha = _vcs_opt_str(data, "base_canonical_sha256")
-        head_sha = _vcs_opt_str(data, "head_canonical_sha256")
-
-        def _require_hashes() -> tuple[str, str]:
-            if not base_sha or not head_sha:
-                raise BridgeValidationError(
-                    "Both 'base_canonical_sha256' and 'head_canonical_sha256' are required."
-                )
-            return base_sha, head_sha
-
-        payload: dict[str, Any] = {"ok": True, "action": action}
-        if action == "get":
-            b_sha, h_sha = _require_hashes()
-            payload["review"] = repo.get_review(b_sha, h_sha)
-        elif action == "upsert_pin":
-            b_sha, h_sha = _require_hashes()
-            if data.get("x_mm") is None or data.get("y_mm") is None:
-                raise BridgeValidationError("'x_mm' and 'y_mm' are required for 'upsert_pin'.")
-            pin_body = _vcs_require_str(data, "body")
-            author = _vcs_opt_str(data, "author", "reviewer") or "reviewer"
-            pin, review = repo.upsert_review_pin(
-                b_sha,
-                h_sha,
-                x_mm=data["x_mm"],
-                y_mm=data["y_mm"],
-                body=pin_body,
-                author=author,
-                pin_id=_vcs_opt_str(data, "pin_id"),
-                ecn_id=_vcs_opt_str(data, "ecn_id"),
-                refdes=_vcs_opt_str(data, "refdes"),
-                layer=_vcs_opt_str(data, "layer"),
-                status=_vcs_opt_str(data, "status", "open") or "open",
-            )
-            payload["pin"] = pin
-            payload["review"] = review
-        elif action == "reply_pin":
-            b_sha, h_sha = _require_hashes()
-            pin_id = _vcs_require_str(data, "pin_id")
-            reply_body = _vcs_require_str(data, "body")
-            author = _vcs_opt_str(data, "author", "reviewer") or "reviewer"
-            reply, review = repo.reply_review_pin(
-                b_sha,
-                h_sha,
-                pin_id,
-                body=reply_body,
-                author=author,
-                reply_id=_vcs_opt_str(data, "reply_id"),
-            )
-            payload["reply"] = reply
-            payload["review"] = review
-        elif action == "set_pin_status":
-            b_sha, h_sha = _require_hashes()
-            pin_id = _vcs_require_str(data, "pin_id")
-            status = _vcs_require_str(data, "status")
-            pin, review = repo.set_review_pin_status(
-                b_sha,
-                h_sha,
-                pin_id,
-                status=status,
-            )
-            payload["pin"] = pin
-            payload["review"] = review
-        elif action == "set_ecn_status":
-            b_sha, h_sha = _require_hashes()
-            ecn_id = _vcs_require_str(data, "ecn_id")
-            status = _vcs_require_str(data, "status")
-            author = _vcs_opt_str(data, "author", "reviewer") or "reviewer"
-            note = _vcs_opt_str(data, "note", "") or ""
-            ecn_status, review = repo.set_ecn_review_status(
-                b_sha,
-                h_sha,
-                ecn_id,
-                status=status,
-                author=author,
-                note=note,
-            )
-            payload["ecn_status"] = ecn_status
-            payload["review"] = review
-        elif action == "update_checklist":
-            b_sha, h_sha = _require_hashes()
-            items = data.get("items")
-            if not isinstance(items, list):
-                raise BridgeValidationError("'items' must be a list for 'update_checklist'.")
-            author = _vcs_opt_str(data, "author", "reviewer") or "reviewer"
-            payload["review"] = repo.update_review_checklist(
-                b_sha,
-                h_sha,
-                items,
-                author=author,
-            )
-        elif action == "record_signoff":
-            b_sha, h_sha = _require_hashes()
-            decision = _vcs_require_str(data, "decision")
-            author = _vcs_require_str(data, "author")
-            note = _vcs_opt_str(data, "note", "") or ""
-            signoff, review = repo.record_review_signoff(
-                b_sha,
-                h_sha,
-                decision=decision,
-                author=author,
-                note=note,
-                signoff_id=_vcs_opt_str(data, "signoff_id"),
-            )
-            payload["signoff"] = signoff
-            payload["review"] = review
-        elif action == "import_bundle":
-            bundle = data.get("bundle")
-            if not isinstance(bundle, Mapping):
-                raise BridgeValidationError("'bundle' must be a JSON object for 'import_bundle'.")
-            review, stats = repo.import_review_bundle(
-                bundle,
-                base_canonical_sha256=base_sha,
-                head_canonical_sha256=head_sha,
-            )
-            payload["review"] = review
-            payload["merge_stats"] = stats
-        else:
-            raise BridgeValidationError(
-                f"Invalid review action '{action}'; expected one of 'get', 'upsert_pin', "
-                "'reply_pin', 'set_pin_status', 'set_ecn_status', 'update_checklist', "
-                "'record_signoff', or 'import_bundle'."
-            )
-
+        payload = _dispatch_vcs_review_action(repo, action, data)
         self._send_json(HTTPStatus.OK, payload)
         review_obj = payload.get("review") or {}
         return {
@@ -1676,912 +1147,6 @@ class VcsController(DomainController):
             f"Invalid ledger action '{action}'; expected 'ledger', 'experiments', or "
             "'record_experiment'."
         )
-
-    def _handle_ci_run(self, body: bytes) -> dict[str, Any]:
-        data = self._decode_json_object(body)
-        fb_root, fb_board = self._resolve_board_token_fallback(data)
-        board_path_raw = _vcs_opt_str(data, "board_path") or fb_board
-        if not board_path_raw:
-            board_path_raw = _vcs_require_str(data, "board_path")
-        repo_root = _vcs_opt_str(data, "repo_root") or fb_root
-        manifest_path_raw = _vcs_opt_str(data, "manifest_path")
-        intent_override: Any | None = None
-        raw_intent_field = data.get("intent")
-        if isinstance(raw_intent_field, Mapping):
-            intent_override = raw_intent_field
-            intent_raw = _vcs_opt_str(data, "power_intent") or _vcs_opt_str(data, "intent_path")
-        else:
-            intent_raw = (
-                _vcs_opt_str(data, "intent")
-                or _vcs_opt_str(data, "power_intent")
-                or _vcs_opt_str(data, "intent_path")
-            )
-            if intent_raw is None:
-                tok = _vcs_opt_str(data, "board_token")
-                if tok:
-                    cached_entry = self.server.board_cache.get(tok)
-                    if cached_entry is not None:
-                        intent_override = cached_entry.intent
-        rule_overrides = _vcs_opt_dict(data, "rule_overrides")
-        layout_limit_overrides = _vcs_opt_dict(data, "layout_limits")
-        if layout_limit_overrides is None and isinstance(rule_overrides, Mapping):
-            nested_ll = rule_overrides.get("layout_limits")
-            if isinstance(nested_ll, Mapping):
-                layout_limit_overrides = dict(nested_ll)
-        target = _vcs_opt_str(data, "target", "pr-fast") or "pr-fast"
-        base_board_raw = _vcs_opt_str(data, "base_board")
-        base_ref = _vcs_opt_str(data, "base_ref")
-        commit_id = _vcs_opt_str(data, "commit_id")
-        out_dir_raw = _vcs_opt_str(data, "out_dir")
-        write_visual_diff = bool(data.get("write_visual_diff", False))
-        include_emitters = bool(data.get("include_emitters", False))
-        require_full_signoff = bool(data.get("require_full_signoff", False))
-        async_job = bool(data.get("async_job", False))
-        host_drc = _vcs_opt_dict(data, "host_drc")
-        pcb_index = parse_pcb_index(data)
-        raw_stages = data.get("stages")
-        requested_stages: list[str] | None = None
-        if raw_stages is not None:
-            if not isinstance(raw_stages, list) or not all(isinstance(s, str) for s in raw_stages):
-                raise BridgeValidationError("'stages' must be a list of stage names.")
-            normalized_stages: list[str] = []
-            for s in raw_stages:
-                norm = normalize_stage_ref(s)
-                if norm is None:
-                    raise BridgeValidationError(f"Unknown stage reference '{s}'.")
-                if norm not in normalized_stages:
-                    normalized_stages.append(norm)
-            if normalized_stages:
-                requested_stages = normalized_stages
-        base_job_id = _vcs_opt_str(data, "base_job_id")
-
-        base_root = (
-            self._validate_repo_root(repo_root, context="CI")
-            if repo_root is not None
-            else None
-        )
-        validated_repo_root_str = str(base_root) if base_root is not None else None
-        allowed_roots = self._allowed_repo_roots()
-        board_p = _vcs_resolve_path(
-            board_path_raw,
-            base_root,
-            field_name="board_path",
-            reject_protected_metadata=True,
-        )
-        if not board_p.exists() and fb_board and Path(fb_board).is_file():
-            board_p = Path(fb_board)
-        effective_root = base_root or board_p.parent
-        manifest_p = _vcs_discover_manifest_path(manifest_path_raw, effective_root)
-        manifest_obj = None
-        if intent_raw is not None:
-            resolved_intent = _vcs_resolve_path(
-                intent_raw,
-                effective_root,
-                field_name="intent",
-                require_root=True,
-                reject_protected_metadata=True,
-            )
-            if manifest_p is not None and manifest_p.is_file():
-                with contextlib.suppress(Exception):
-                    manifest_obj = load_manifest(manifest_p)
-                    manifest_obj.project.intent = str(resolved_intent)
-            elif manifest_p is None:
-                manifest_obj = default_manifest(board_path=board_p.name)
-                manifest_obj.project.intent = str(resolved_intent)
-        elif base_root is not None:
-            fallback_intent = base_root / "power-intent.yaml"
-            if fallback_intent.is_file():
-                if manifest_p is None:
-                    manifest_obj = default_manifest(board_path=board_p.name)
-                    manifest_obj.project.intent = str(fallback_intent)
-                elif manifest_p.is_file():
-                    with contextlib.suppress(Exception):
-                        loaded_m = load_manifest(manifest_p)
-                        if not loaded_m.project.intent:
-                            loaded_m.project.intent = str(fallback_intent)
-                            manifest_obj = loaded_m
-
-        # The panel sends the same pitch and thermal choice as the rail solve.
-        # Overlay a request-local manifest only. Never disable required tapeout thermal checks.
-        if data.get("dx_mm") is not None or data.get("coupled") is not None:
-            if manifest_obj is None:
-                manifest_obj = (
-                    load_manifest(manifest_p) if manifest_p is not None
-                    else default_manifest(board_path=board_p.name)
-                )
-            profile = manifest_obj.targets.get(target)
-            if profile and "physics" in profile.stages:
-                if data.get("dx_mm") is not None:
-                    profile.dx_mm = _parse_finite_float(
-                        data["dx_mm"], "dx_mm", min_val=MIN_DX_MM, max_val=MAX_DX_MM
-                    )
-                if data.get("coupled") is not None:
-                    profile.coupled = bool(data["coupled"]) or (
-                        target == "tapeout-signoff" and profile.coupled
-                    )
-
-        base_p = (
-            _vcs_resolve_path(
-                base_board_raw,
-                effective_root,
-                field_name="base_board",
-                require_root=True,
-                reject_protected_metadata=True,
-            )
-            if base_board_raw is not None
-            else None
-        )
-        out_p: Path | None = (
-            _vcs_validate_output_path(
-                out_dir_raw,
-                repo_root=base_root,
-                field_name="out_dir",
-                context="CI",
-                reject_symlink=True,
-                allowed_roots=allowed_roots,
-            )
-            if out_dir_raw is not None
-            else None
-        )
-
-        ci_board_for_gate: BoardGeometry | None = None
-        inspected_board = None
-        ci_tok = _vcs_opt_str(data, "board_token")
-        if ci_tok:
-            ci_cached = self.server.board_cache.get(ci_tok)
-            if ci_cached is not None:
-                ci_board_for_gate = ci_cached.board
-                if (
-                    ci_cached.source_sha256
-                    and board_p.suffix.lower() in {".epro2", ".eprj3"}
-                    and board_p.suffix.lower() == Path(ci_cached.filename).suffix.lower()
-                ):
-                    inspected_board = ci_cached.source_sha256, ci_cached.board
-        perf_enabled, perf_ratio = self.ctx.board._resolve_performance_mode(
-            data, ci_board_for_gate
-        )
-
-        base_report: dict[str, Any] | None = None
-        if requested_stages is not None:
-            if base_job_id:
-                with self.server._ci_jobs_lock:
-                    base_entry = self.server.ci_jobs.get(base_job_id)
-                    if (
-                        isinstance(base_entry, dict)
-                        and base_entry.get("vault") == vault_key_fingerprint()
-                    ):
-                        if base_entry.get("status") == "done" and isinstance(
-                            base_entry.get("report"), Mapping
-                        ):
-                            base_report = copy.deepcopy(dict(base_entry["report"]))
-                        elif base_entry.get("status") == "cancelled":
-                            raw_rep = base_entry.get("report")
-                            base_report = (
-                                {**copy.deepcopy(dict(raw_rep)), "status": "cancelled", "cancelled": True}
-                                if isinstance(raw_rep, Mapping)
-                                else {"status": "cancelled", "cancelled": True}
-                            )
-            current_sha = ""
-            if board_p.exists():
-                with contextlib.suppress(Exception):
-                    current_sha = _compute_path_sha256(board_p)
-            downgraded = True
-            reject_reason: str | None = None
-            try:
-                precheck_settings = resolve_settings(
-                    board_p,
-                    manifest=manifest_obj,
-                    manifest_path=manifest_p,
-                    target=target,
-                    repo_root=validated_repo_root_str,
-                    now_date=None,
-                    host_schematic=None,
-                    schematic_fetch_diag=None,
-                    rule_overrides=rule_overrides,
-                    layout_limit_overrides=layout_limit_overrides,
-                )
-                precheck_design = _resolve_design_json(
-                    precheck_settings.manifest.constraints,
-                    manifest_path=precheck_settings.manifest_path,
-                    board_path=board_p,
-                )
-                with contextlib.ExitStack() as precheck_stack:
-                    _, precheck_intent_path = resolve_intent_override(
-                        intent_override, precheck_stack
-                    )
-                    precheck_conditions = compute_run_conditions(
-                        manifest=precheck_settings.manifest,
-                        manifest_path=precheck_settings.manifest_path,
-                        board_path=board_p,
-                        target_cfg=precheck_settings.target_cfg,
-                        rules=precheck_settings.rules,
-                        layout_limits=precheck_settings.layout_limits,
-                        layout_stage=precheck_settings.layout_stage,
-                        design=precheck_design,
-                        intent_override_path=precheck_intent_path,
-                        host_drc=host_drc,
-                        host_schematic=precheck_settings.host_schematic,
-                        review=None,
-                        settings_blob=None,
-                    )
-                _, _, _, downgraded, reject_reason = resolve_partial_plan_with_reason(
-                    requested_stages=requested_stages,
-                    target_stages=precheck_settings.target_cfg.stages,
-                    base_report=base_report,
-                    source_sha256=current_sha,
-                    target=target,
-                    pcb_index=pcb_index,
-                    current_conditions=precheck_conditions,
-                    current_conditions_hash=_conditions_hash(precheck_conditions),
-                )
-            except Exception:
-                base_ok, reject_reason = validate_partial_base_report(
-                    base_report,
-                    source_sha256=current_sha,
-                    target=target,
-                    pcb_index=pcb_index,
-                )
-                downgraded = not base_ok
-            if downgraded:
-                if require_full_signoff:
-                    detail = f" ({reject_reason})" if reject_reason else ""
-                    raise BridgeValidationError(
-                        "Partial stage rerun with require_full_signoff=True requires a completed "
-                        f"base_job_id matching the current board, pcb_index, target, and conditions{detail}.",
-                        error_code="PARTIAL_RERUN_BASE_REQUIRED",
-                    )
-                requested_stages = None
-                base_report = None
-                base_job_id = None
-
-        if async_job:
-            job_id = f"ci_{uuid.uuid4().hex[:12]}"
-            cancel_event = threading.Event()
-            initial_progress: dict[str, Any] = {
-                "state": "queued",
-                "current_stage_index": 0,
-                "total_stages": len(requested_stages) if requested_stages else 0,
-                "current_stage": "",
-                "current_stage_id": "",
-                "completed_stages": 0,
-                "percent": 0,
-                "stages": [],
-            }
-            job_entry: dict[str, Any] = {
-                "vault": vault_key_fingerprint(),
-                "job_id": job_id,
-                "status": "running",
-                "cancel_event": cancel_event,
-                "progress": dict(initial_progress),
-                "report": None,
-                "provenance": None,
-                "emitters": None,
-                "error": None,
-            }
-            server_ref = self.server
-            with server_ref._ci_jobs_lock:
-                server_ref.ci_jobs[job_id] = job_entry
-                server_ref.ci_jobs.move_to_end(job_id)
-                while len(server_ref.ci_jobs) > 64:
-                    server_ref.ci_jobs.popitem(last=False)
-
-            def _mark_cancelled() -> None:
-                with server_ref._ci_jobs_lock:
-                    job_entry["status"] = "cancelled"
-                    job_entry["error"] = None
-                    if isinstance(job_entry["progress"], dict):
-                        job_entry["progress"] = {
-                            **job_entry["progress"],
-                            "state": "cancelled",
-                        }
-
-            def _on_progress(prog: dict[str, Any]) -> None:
-                if cancel_event.is_set():
-                    return
-                cloned_prog = copy.deepcopy(prog)
-                with server_ref._ci_jobs_lock:
-                    if job_entry.get("status") != "running":
-                        return
-                    job_entry["progress"] = cloned_prog
-
-            def _run_async_ci() -> None:
-                if cancel_event.is_set():
-                    _mark_cancelled()
-                    return
-                try:
-                    if cancel_event.is_set():
-                        _mark_cancelled()
-                        return
-                    with server_ref.solve_semaphore:
-                        if cancel_event.is_set():
-                            _mark_cancelled()
-                            return
-                        report_async = run_ci_pipeline(
-                            board_p,
-                            pcb_index=pcb_index,
-                            _inspected_board=inspected_board,
-                            manifest_path=manifest_p,
-                            manifest=manifest_obj,
-                            target=target,
-                            base_board=base_p,
-                            repo_root=validated_repo_root_str,
-                            base_ref=base_ref,
-                            out_dir=out_p,
-                            write_visual_diff=write_visual_diff,
-                            commit_id=commit_id,
-                            require_full_signoff=require_full_signoff,
-                            on_progress=_on_progress,
-                            host_drc=host_drc,
-                            intent_override=intent_override,
-                            rule_overrides=rule_overrides,
-                            layout_limit_overrides=layout_limit_overrides,
-                            stages=requested_stages,
-                            base_report=base_report,
-                            base_job_id=base_job_id,
-                            cancel_event=cancel_event,
-                        )
-                    if cancel_event.is_set() or report_async.get("status") == "cancelled":
-                        _mark_cancelled()
-                        return
-                    if commit_id is not None:
-                        ci_rev_async: dict[str, Any] = {
-                            "kind": "commit",
-                            "sha": commit_id,
-                            "dirty": None,
-                        }
-                    else:
-                        ci_rev_async = _working_revision(
-                            validated_repo_root_str,
-                            str(board_p),
-                            allowed_roots=allowed_roots,
-                        )
-                    prov_async = _build_provenance(
-                        scope="board",
-                        net=None,
-                        revision=ci_rev_async,
-                        conditions=dict(report_async.get("conditions") or {}),
-                        geometry_hash=str(report_async.get("source_sha256") or "") or None,
-                        computed_at=None,
-                        source="solved",
-                        geometry_hash_kind="source_sha256",
-                    )
-                    emitters_async = (
-                        {
-                            "sarif_json": emit_sarif_210(report_async),
-                            "junit_xml": emit_junit_xml(report_async),
-                            "pr_comment_md": emit_pr_comment_markdown(report_async),
-                        }
-                        if include_emitters
-                        else None
-                    )
-                    with server_ref._ci_jobs_lock:
-                        if cancel_event.is_set() or job_entry.get("status") == "cancelled":
-                            job_entry["status"] = "cancelled"
-                            job_entry["report"] = None
-                            job_entry["error"] = None
-                            if isinstance(job_entry["progress"], dict):
-                                job_entry["progress"] = {
-                                    **job_entry["progress"],
-                                    "state": "cancelled",
-                                }
-                            return
-                        job_entry["status"] = "done"
-                        job_entry["report"] = report_async
-                        job_entry["provenance"] = prov_async
-                        job_entry["emitters"] = emitters_async
-                        if isinstance(job_entry["progress"], dict):
-                            job_entry["progress"] = {
-                                **job_entry["progress"],
-                                "state": "done",
-                                "percent": 100,
-                            }
-                except SolverWorkerError as exc:
-                    if exc.error_code == "CANCELLED" or cancel_event.is_set():
-                        _mark_cancelled()
-                        return
-                    with server_ref._ci_jobs_lock:
-                        job_entry["status"] = "error"
-                        job_entry["error"] = sanitize_error_text(str(exc))
-                        if isinstance(job_entry["progress"], dict):
-                            job_entry["progress"] = {
-                                **job_entry["progress"],
-                                "state": "error",
-                            }
-                except Exception as exc:
-                    if cancel_event.is_set():
-                        _mark_cancelled()
-                        return
-                    with server_ref._ci_jobs_lock:
-                        if job_entry.get("status") == "cancelled":
-                            return
-                        job_entry["status"] = "error"
-                        job_entry["error"] = sanitize_error_text(str(exc))
-                        if isinstance(job_entry["progress"], dict):
-                            job_entry["progress"] = {
-                                **job_entry["progress"],
-                                "state": "error",
-                            }
-
-            async_owner = self._request_session_id()
-
-            def _queued_ci() -> None:
-                try:
-                    lane = "write" if out_p or write_visual_diff else "background"
-                    server_ref.scheduler.run(
-                        async_owner,
-                        "签核",
-                        _run_async_ci,
-                        lane,
-                        job_id=job_id,
-                        cancel_event=cancel_event,
-                    )
-                except JobRejectedError as exc:
-                    if str(exc) == "CANCELLED" or cancel_event.is_set():
-                        _mark_cancelled()
-                        return
-                    with server_ref._ci_jobs_lock:
-                        if job_entry.get("status") == "cancelled":
-                            return
-                        job_entry.update(status="error", error=str(exc))
-                        if isinstance(job_entry["progress"], dict):
-                            job_entry["progress"] = {
-                                **job_entry["progress"],
-                                "state": "error",
-                            }
-
-            with performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget:
-                worker = threading.Thread(
-                    target=contextvars.copy_context().run,
-                    args=(_queued_ci,),
-                    name=f"eprjphys-{job_id}",
-                    daemon=True,
-                )
-                worker.start()
-            async_payload: dict[str, Any] = {
-                "ok": True,
-                "job_id": job_id,
-                "status": "running",
-                "progress": initial_progress,
-            }
-            _stamp_performance_metadata(async_payload, perf_budget)
-            self._send_json(HTTPStatus.OK, async_payload)
-            return {
-                "ok": True,
-                "target": target,
-                "job_id": job_id,
-                "status": "running",
-            }
-
-        with (
-            self.server.solve_semaphore,
-            performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
-        ):
-            report = run_ci_pipeline(
-                board_p,
-                pcb_index=pcb_index,
-                _inspected_board=inspected_board,
-                manifest_path=manifest_p,
-                manifest=manifest_obj,
-                target=target,
-                base_board=base_p,
-                repo_root=validated_repo_root_str,
-                base_ref=base_ref,
-                out_dir=out_p,
-                write_visual_diff=write_visual_diff,
-                commit_id=commit_id,
-                require_full_signoff=require_full_signoff,
-                host_drc=host_drc,
-                intent_override=intent_override,
-                rule_overrides=rule_overrides,
-                layout_limit_overrides=layout_limit_overrides,
-                stages=requested_stages,
-                base_report=base_report,
-                base_job_id=base_job_id,
-            )
-
-        if commit_id is not None:
-            ci_revision: dict[str, Any] = {"kind": "commit", "sha": commit_id, "dirty": None}
-        else:
-            ci_revision = _working_revision(
-                validated_repo_root_str,
-                str(board_p),
-                allowed_roots=allowed_roots,
-            )
-        payload: dict[str, Any] = {
-            "ok": True,
-            "report": report,
-            "provenance": _build_provenance(
-                scope="board",
-                net=None,
-                revision=ci_revision,
-                conditions=dict(report.get("conditions") or {}),
-                geometry_hash=str(report.get("source_sha256") or "") or None,
-                computed_at=None,
-                source="solved",
-                geometry_hash_kind="source_sha256",
-            ),
-        }
-        _stamp_performance_metadata(payload, perf_budget)
-        if include_emitters:
-            payload["emitters"] = {
-                "sarif_json": emit_sarif_210(report),
-                "junit_xml": emit_junit_xml(report),
-                "pr_comment_md": emit_pr_comment_markdown(report),
-            }
-        self._send_json(HTTPStatus.OK, payload)
-        return {
-            "ok": True,
-            "target": target,
-            "status": report.get("status"),
-            "exit_code": report.get("exit_code"),
-        }
-
-    def _manifest_allowed_roots(self) -> tuple[Path, ...]:
-        """Return resolved workspace roots authorized for CI manifest I/O."""
-        roots: list[Path] = [_managed_workspaces_root()]
-        configured = getattr(self.server, "allowed_workspace_roots", ()) or ()
-        for root in configured:
-            resolved_root = Path(root).expanduser().resolve()
-            if resolved_root not in roots:
-                roots.append(resolved_root)
-        return tuple(roots)
-
-    @staticmethod
-    def _reject_manifest_metadata_dirs(
-        path: Path,
-        *,
-        allowed_root: Path | None = None,
-    ) -> None:
-        """Reject any `.git` or `.eprjphys` segment in manifest paths.
-
-        When `allowed_root` is the managed workspaces root (which defaults to
-        `~/.eprjphys/workspaces`), only segments beneath `allowed_root` are
-        checked so the parent `.eprjphys` directory itself is not rejected.
-        """
-        managed_root = _managed_workspaces_root()
-        candidates: list[Path] = []
-        if allowed_root is not None:
-            if path.is_relative_to(allowed_root):
-                candidates.append(path.relative_to(allowed_root))
-            else:
-                candidates.append(path)
-            if allowed_root.is_relative_to(managed_root):
-                candidates.append(allowed_root.relative_to(managed_root))
-            else:
-                candidates.append(allowed_root)
-        elif path.is_relative_to(managed_root):
-            candidates.append(path.relative_to(managed_root))
-        else:
-            candidates.append(path)
-
-        for candidate in candidates:
-            try:
-                reject_protected_metadata_dirs(candidate, candidate.name or ".")
-            except ValueError as exc:
-                raise BridgeValidationError(
-                    "Manifest path cannot target .git or .eprjphys metadata directories.",
-                    error_code="MANIFEST_INVALID",
-                ) from exc
-
-    def _anchor_manifest_base_root(self, base_root: Path) -> Path:
-        """Ensure `base_root` resides inside an authorized workspace root."""
-        for allowed_root in self._manifest_allowed_roots():
-            if base_root.is_relative_to(allowed_root):
-                self._reject_manifest_metadata_dirs(base_root, allowed_root=allowed_root)
-                return allowed_root
-        raise BridgeValidationError(
-            "Manifest root must be inside an allowed workspace directory.",
-            error_code="MANIFEST_INVALID",
-        )
-
-    @classmethod
-    def _validate_manifest_target(
-        cls,
-        resolved: Path,
-        base_root: Path,
-        *,
-        raw_path: Path | None = None,
-        allowed_root: Path | None = None,
-    ) -> None:
-        if (
-            resolved.suffix.lower() not in {".yaml", ".yml"}
-            or (raw_path is not None and raw_path.suffix.lower() not in {".yaml", ".yml"})
-        ):
-            raise BridgeValidationError(
-                "Manifest path must end with .yaml or .yml.",
-                error_code="MANIFEST_INVALID",
-            )
-        if resolved == base_root or not resolved.is_relative_to(base_root):
-            raise BridgeValidationError(
-                "Manifest path must not escape repo_root.",
-                error_code="MANIFEST_INVALID",
-            )
-        if allowed_root is not None and (
-            not base_root.is_relative_to(allowed_root)
-            or not resolved.is_relative_to(allowed_root)
-        ):
-            raise BridgeValidationError(
-                "Manifest path must stay within an allowed workspace directory.",
-                error_code="MANIFEST_INVALID",
-            )
-        cls._reject_manifest_metadata_dirs(base_root, allowed_root=allowed_root)
-        cls._reject_manifest_metadata_dirs(resolved, allowed_root=allowed_root)
-        if raw_path is not None and not raw_path.is_absolute():
-            cls._reject_manifest_metadata_dirs(raw_path)
-
-    def _send_manifest_invalid(self, errors: list[str] | str) -> dict[str, Any]:
-        err_list = [errors] if isinstance(errors, str) else list(errors)
-        safe_errors = [sanitize_error_text(e) for e in err_list if e]
-        err_msg = "; ".join(safe_errors) or "Invalid manifest."
-        if not safe_errors:
-            safe_errors = [err_msg]
-        self._send_json(
-            HTTPStatus.BAD_REQUEST,
-            {
-                "ok": False,
-                "error": {
-                    "code": "MANIFEST_INVALID",
-                    "message": err_msg,
-                    "details": {"validation_errors": safe_errors},
-                },
-                "error_code": "MANIFEST_INVALID",
-                "message": err_msg,
-                "validation_errors": safe_errors,
-            },
-        )
-        return {"ok": False, "error_code": "MANIFEST_INVALID"}
-
-    def _resolve_manifest_io_path(
-        self,
-        data: Mapping[str, Any],
-        *,
-        for_save: bool,
-    ) -> tuple[Path | None, Path | None, str]:
-        _ = for_save
-        fb_root, fb_board = self._resolve_board_token_fallback(data)
-        repo_root_raw = _vcs_opt_str(data, "repo_root") or fb_root
-        board_path_raw = _vcs_opt_str(data, "board_path") or fb_board
-        manifest_path_raw = _vcs_opt_str(data, "manifest_path")
-        if repo_root_raw:
-            raw_base = Path(repo_root_raw)
-            if raw_base.name.casefold() in {".git", ".eprjphys"}:
-                raise BridgeValidationError(
-                    "Manifest path cannot target .git or .eprjphys metadata directories.",
-                    error_code="MANIFEST_INVALID",
-                )
-            try:
-                base_root: Path | None = raw_base.resolve()
-            except (OSError, ValueError) as exc:
-                raise BridgeValidationError(
-                    "Invalid manifest workspace path.",
-                    error_code="MANIFEST_INVALID",
-                ) from exc
-        elif board_path_raw:
-            try:
-                base_root = Path(board_path_raw).resolve().parent
-            except (OSError, ValueError) as exc:
-                raise BridgeValidationError(
-                    "Invalid manifest board path.",
-                    error_code="MANIFEST_INVALID",
-                ) from exc
-        else:
-            base_root = None
-        board_name = Path(board_path_raw).name if board_path_raw else "board.epro2"
-
-        allowed_root: Path | None = None
-        if base_root is not None:
-            allowed_root = self._anchor_manifest_base_root(base_root)
-
-        if manifest_path_raw is not None:
-            if base_root is None:
-                raise BridgeValidationError(
-                    "Manifest path requires 'repo_root', 'board_token', or 'board_path'.",
-                    error_code="MANIFEST_INVALID",
-                )
-            raw_p = Path(manifest_path_raw)
-            try:
-                resolved = (base_root / raw_p).resolve() if not raw_p.is_absolute() else raw_p.resolve()
-            except (OSError, ValueError) as exc:
-                raise BridgeValidationError(
-                    "Invalid manifest path.",
-                    error_code="MANIFEST_INVALID",
-                ) from exc
-            self._validate_manifest_target(
-                resolved, base_root, raw_path=raw_p, allowed_root=allowed_root
-            )
-            return resolved, base_root, board_name
-
-        if base_root is not None:
-            for fname in ("eprjphys.yaml", "eprjphys.yml"):
-                cand = base_root / fname
-                if cand.is_file() or cand.is_symlink():
-                    resolved_cand = cand.resolve()
-                    self._validate_manifest_target(
-                        resolved_cand, base_root, raw_path=cand, allowed_root=allowed_root
-                    )
-                    if resolved_cand.is_file():
-                        return resolved_cand, base_root, board_name
-            default_cand = (base_root / "eprjphys.yaml").resolve()
-            self._validate_manifest_target(default_cand, base_root, allowed_root=allowed_root)
-            return default_cand, base_root, board_name
-
-        return None, base_root, board_name
-
-    def _handle_ci_manifest_read(self, body: bytes) -> dict[str, Any]:
-        data = self._decode_json_object(body, allow_empty=True)
-        try:
-            target_path, _, board_name = self._resolve_manifest_io_path(data, for_save=False)
-        except BridgeValidationError as exc:
-            return self._send_manifest_invalid(str(exc))
-        catalog = _get_layout_limits_catalog()
-
-        if target_path is not None and target_path.is_file():
-            raw_text = target_path.read_text(encoding="utf-8")
-            manifest_dict: dict[str, Any] | None = None
-            val_errors: list[str] = []
-            try:
-                loaded = yaml.safe_load(raw_text)
-                if not isinstance(loaded, Mapping):
-                    val_errors = ["Manifest root document must be a YAML mapping."]
-                else:
-                    parsed = parse_manifest_dict(loaded)
-                    val_errors = validate_manifest(parsed)
-                    manifest_dict = parsed.to_dict()
-            except Exception as exc:
-                val_errors = [str(exc)]
-            payload: dict[str, Any] = {
-                "ok": True,
-                "exists": True,
-                "path": str(target_path),
-                "manifest": manifest_dict,
-                "yaml_text": raw_text,
-                "validation_errors": val_errors,
-                "layout_limits_catalog": catalog,
-            }
-            self._send_json(HTTPStatus.OK, payload)
-            return {"ok": True, "exists": True, "valid": not val_errors}
-
-        project_name = _vcs_opt_str(data, "project_name") or Path(board_name).stem
-        dm = default_manifest(board_path=board_name, project_name=project_name)
-        starter_yaml = generate_starter_manifest(
-            board_path=board_name, project_name=dm.project.name
-        )
-        payload = {
-            "ok": True,
-            "exists": False,
-            "path": str(target_path) if target_path is not None else None,
-            "manifest": dm.to_dict(),
-            "yaml_text": starter_yaml,
-            "validation_errors": [],
-            "layout_limits_catalog": catalog,
-        }
-        self._send_json(HTTPStatus.OK, payload)
-        return {"ok": True, "exists": False, "valid": True}
-
-    def _handle_ci_manifest_save(self, body: bytes) -> dict[str, Any]:
-        data = self._decode_json_object(body)
-        dry_run = bool(data.get("dry_run"))
-        target_path: Path | None = None
-        if not dry_run:
-            try:
-                target_path, _, _ = self._resolve_manifest_io_path(data, for_save=True)
-            except BridgeValidationError as exc:
-                return self._send_manifest_invalid(str(exc))
-
-            if target_path is None:
-                return self._send_manifest_invalid(
-                    "Unable to resolve target path for eprjphys.yaml."
-                )
-
-        mode = str(
-            data.get("mode") or ("yaml" if data.get("yaml_text") is not None else "structured")
-        ).strip().lower()
-        val_errors: list[str] = []
-        parsed_manifest = None
-        raw_yaml_to_save: str | None = None
-
-        if mode == "yaml":
-            yaml_text = data.get("yaml_text")
-            if not isinstance(yaml_text, str) or not yaml_text.strip():
-                val_errors = ["Missing required string field 'yaml_text' for yaml mode."]
-            else:
-                try:
-                    loaded = yaml.safe_load(yaml_text)
-                    if not isinstance(loaded, Mapping):
-                        val_errors = ["Manifest root document must be a YAML mapping."]
-                    else:
-                        parsed_manifest = parse_manifest_dict(loaded)
-                        val_errors = validate_manifest(parsed_manifest)
-                        raw_yaml_to_save = yaml_text
-                except Exception as exc:
-                    val_errors = [str(exc)]
-        elif mode == "structured":
-            manifest_raw = data.get("manifest")
-            if not isinstance(manifest_raw, Mapping):
-                val_errors = ["Missing required mapping field 'manifest' for structured mode."]
-            else:
-                try:
-                    parsed_manifest = parse_manifest_dict(manifest_raw)
-                    val_errors = validate_manifest(parsed_manifest)
-                except Exception as exc:
-                    val_errors = [str(exc)]
-        else:
-            val_errors = [f"Invalid mode '{mode}'; expected 'structured' or 'yaml'."]
-
-        if val_errors or parsed_manifest is None:
-            safe_errors = [sanitize_error_text(e) for e in val_errors]
-            err_msg = "; ".join(safe_errors) or "Invalid manifest."
-            self._send_json(
-                HTTPStatus.BAD_REQUEST,
-                {
-                    "ok": False,
-                    "error": {
-                        "code": "MANIFEST_INVALID",
-                        "message": err_msg,
-                        "details": {"validation_errors": safe_errors},
-                    },
-                    "error_code": "MANIFEST_INVALID",
-                    "message": err_msg,
-                    "validation_errors": safe_errors,
-                },
-            )
-            return {"ok": False, "error_code": "MANIFEST_INVALID"}
-
-        if dry_run:
-            rendered_yaml = (
-                raw_yaml_to_save
-                if raw_yaml_to_save is not None
-                else dump_manifest_yaml(parsed_manifest)
-            )
-            payload: dict[str, Any] = {
-                "ok": True,
-                "dry_run": True,
-                "manifest": parsed_manifest.to_dict(),
-                "yaml_text": rendered_yaml,
-                "validation_errors": [],
-            }
-            self._send_json(HTTPStatus.OK, payload)
-            return {"ok": True, "dry_run": True, "mode": mode}
-
-        assert target_path is not None
-        created = not target_path.exists()
-        written_yaml = save_manifest(target_path, parsed_manifest, raw_yaml=raw_yaml_to_save)
-        payload = {
-            "ok": True,
-            "exists": True,
-            "created": created,
-            "path": str(target_path),
-            "manifest": parsed_manifest.to_dict(),
-            "yaml_text": written_yaml,
-            "validation_errors": [],
-        }
-        self._send_json(HTTPStatus.OK, payload)
-        return {"ok": True, "created": created, "mode": mode}
-
-    def _handle_ci_templates(self, body: bytes) -> dict[str, Any]:
-        data = self._decode_json_object(body, allow_empty=True)
-        board_path = _vcs_opt_str(data, "board_path", "board.epro2") or "board.epro2"
-        project_name = _vcs_opt_str(data, "project_name") or Path(board_path).stem
-        provider = _vcs_opt_str(data, "provider", "all") or "all"
-        target = _vcs_opt_str(data, "target", "physics-full") or "physics-full"
-        manifest_path = _vcs_opt_str(data, "manifest_path", "eprjphys.yaml") or "eprjphys.yaml"
-
-        manifest_yaml = generate_starter_manifest(
-            board_path=board_path,
-            project_name=project_name,
-        )
-        workflows = generate_ci_workflow_templates(
-            provider=provider,
-            manifest_path=manifest_path,
-            target=target,
-        )
-        payload = {
-            "ok": True,
-            "manifest_yaml": manifest_yaml,
-            "workflows": workflows,
-        }
-        self._send_json(HTTPStatus.OK, payload)
-        return {"ok": True, "provider": provider, "workflow_count": len(workflows)}
 
 
 _VcsHandlersMixin = VcsController

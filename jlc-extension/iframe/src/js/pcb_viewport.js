@@ -190,6 +190,7 @@
     const { engine, hm, fieldArr, unit } = pr;
     const [xMm, yMm] = engine.screenToWorld(px, py);
     let val = null;
+    let flowAngleDeg = null;
     if (hm && fieldArr) {
       const [ox, oy] = hm.origin_mm || [0, 0];
       const x = (xMm - ox) / hm.dx_mm;
@@ -229,12 +230,20 @@
       if (onCopper && x >= 0 && y >= 0 && x < hm.nx && y < hm.ny) {
         const v = PcbCanvasEngine.sampleScalar(fieldArr, hm.nx, hm.ny, x - 0.5, y - 0.5);
         if (Number.isFinite(v)) val = v;
+        if (Array.isArray(hm.jx_a_mm2) && Array.isArray(hm.jy_a_mm2) &&
+            hm.jx_a_mm2.length === hm.nx * hm.ny && hm.jy_a_mm2.length === hm.nx * hm.ny) {
+          const jx = PcbCanvasEngine.sampleScalar(hm.jx_a_mm2, hm.nx, hm.ny, x - 0.5, y - 0.5);
+          const jy = PcbCanvasEngine.sampleScalar(hm.jy_a_mm2, hm.nx, hm.ny, x - 0.5, y - 0.5);
+          if (Number.isFinite(jx) && Number.isFinite(jy) && Math.hypot(jx, jy) > 1e-9) {
+            flowAngleDeg = Math.atan2(jy, jx) * (180 / Math.PI);
+          }
+        }
       }
     }
     const wantHit = !opts || opts.hitTest !== false;
     return {
       px, py, xMm, yMm, xMil: xMm * MIL_PER_MM, yMil: yMm * MIL_PER_MM,
-      val, unit, feature: wantHit ? engine.hitTestFeature(px, py) : null,
+      val, unit, flowAngleDeg, feature: wantHit ? engine.hitTestFeature(px, py) : null,
     };
   }
 

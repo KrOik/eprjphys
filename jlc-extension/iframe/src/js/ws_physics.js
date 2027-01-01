@@ -219,27 +219,54 @@
   // ===== Physics Workspace (Hero Heatmap + MetricAtoms + Issue Sub-Nav + Inspector) =====
   // One short tour per user. A skipped automatic attempt must never block manual replay.
   const showPhysicsGuide = (() => {
-    const steps = [
-      { target: '#railQuickBar', title: '选电源网络', body: '点一路电源，自动计算压降。' },
-      { target: '#layerTabs', title: '看主铜层', body: '“主”标出主铜层，圆点表示该层也有铜。' },
-      { target: '.ws-phy-hero', title: '定位热点', body: '双击热点，回到 EDA 查看位置。' },
+    const emptySteps = [
+      {
+        target: '#connPill',
+        title: '连接计算引擎',
+        body: '点这里查看引擎连接状态、启动本地引擎或配置远程地址。',
+        advanceOnClick: false,
+      },
+      {
+        target: '#btnPhyGuideOpenLocal',
+        title: '打开本地 PCB',
+        body: '引擎就绪后，可直接选择电脑上的工程文件开始检查。',
+        advanceOnClick: false,
+      },
+      {
+        target: '#btnPhyGuideDemo',
+        title: '体验示例板',
+        body: '还没准备板子？点这里即可离线预览内置参考示例板。',
+        advanceOnClick: false,
+      },
+    ];
+    const analysisSteps = [
+      { target: '#railQuickBar', title: '选电源网络', body: '点一路电源，自动计算压降。', advanceOnClick: true },
+      { target: '#layerTabs', title: '看主铜层', body: '“主”标出主铜层，圆点表示该层也有铜。', advanceOnClick: true },
+      { target: '.ws-phy-hero', title: '定位热点', body: '双击热点，回到 EDA 查看位置。', advanceOnClick: false },
     ];
     let shown = false;
     const attempted = new WeakSet();
     return (manual = false) => {
-      if (typeof PhysicsPanel !== 'undefined' && PhysicsPanel.standard()) {
-        steps[0].target = state.boardToken ? '#railSelect' : '#phyCanvasGuideOverlay';
-      } else steps[0].target = '#railQuickBar';
+      const hasBoard = Boolean(state.boardToken);
+      const hasAnalysis = Boolean(state.analysis);
+      const useEmptyTour = !hasBoard;
+      analysisSteps[0].target = (typeof PhysicsPanel !== 'undefined' && PhysicsPanel.standard())
+        ? '#railSelect'
+        : '#railQuickBar';
       const guide = typeof EDS !== 'undefined' && EDS?.SpotlightGuide;
       if (!manual) {
-        if (shown || !state.analysis || attempted.has(state.analysis) || Router.current() !== 'physics') return;
+        if (shown || !hasAnalysis || attempted.has(state.analysis) || Router.current() !== 'physics') return;
         if (document.querySelector('dialog[open], dialog.open, .eds-drawer-backdrop.show, .eds-drawer-backdrop.open, #stitchDrawer.show, #advBar.show, #intentDrawer.show, #readinessDrawer.show')) return;
         attempted.add(state.analysis);
         if (guide?.maybeAutoStart) {
-          shown = guide.maybeAutoStart('physics_v1', steps) !== false;
+          shown = guide.maybeAutoStart('physics_v1', analysisSteps) !== false;
           return;
         }
-      } else if (guide?.start && guide.start('physics_v1', steps) !== false) {
+      } else if (useEmptyTour) {
+        if (guide?.start && guide.start('physics_empty_v1', emptySteps) !== false) return;
+        showBanner('①点击左下角查看引擎连接 → ②打开本地 PCB 文件 → ③或点击体验示例板离线预览', 'info');
+        return;
+      } else if (guide?.start && guide.start('physics_v1', analysisSteps) !== false) {
         shown = true;
         return;
       }

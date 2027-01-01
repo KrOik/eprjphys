@@ -361,6 +361,7 @@ def test_panel_mailbox_pending_and_uncertain_state_accessors(panel):
     assert mailbox.has_uncertain_writes() is False
 
 
+@pytest.mark.integration
 def test_bridge_server_guards_handle_missing_or_none_panel_mailbox():
     import threading
 
