@@ -34,6 +34,7 @@ from eprjphys.solvers.thermal_25d import (
     ThermalEdgeClamp,
     ThermalLayerSpec,
     ThermalMaterialProps,
+    build_thermal_material_props,
     extract_device_heat_sources_from_board,
     solve_thermal_25d,
     solve_transient_thermal_25d,
@@ -1064,3 +1065,141 @@ def test_transient_step_voxel_network_nonuniform_device_waveforms_power_accounti
             f"Step {k} (t={t_k}s): err={tr.heat_balance_error_w[k]} > tol={tol_k}"
         )
 
+
+# ---------------------------------------------------------------------------
+# 8. Vacuum zero-power radiation equilibrium & ambient sink parity
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("t_rad_c", [80.0, -40.0, 25.0])
+def test_vacuum_zero_power_step_voxel_radiation_equilibrium(t_rad_c: float) -> None:
+    """Zero-power STEP 3D voxel solid + PCB in vacuum must equilibrate to T_rad."""
+    dx_mm = 2.0
+    xs = np.arange(1.0, 12.0, dx_mm)
+    ys = np.arange(1.0, 12.0, dx_mm)
+    t_amb_c = 25.0
+
+    layers = [
+        ThermalLayerSpec(name="TopLayer", copper_thickness_m=35e-6, copper_fill=1.0, z_mm=0.0),
+        ThermalLayerSpec(name="BottomLayer", copper_thickness_m=35e-6, copper_fill=1.0, z_mm=-1.6),
+    ]
+    mats = build_thermal_material_props(
+        ambient_temp_c=t_amb_c,
+        convection="vacuum",
+        radiation=True,
+        emissivity=0.85,
+        radiation_sink_temp_c=t_rad_c,
+    )
+    housing = _make_box_solid(3.0, 3.0, 0.0, 9.0, 9.0, 3.0, name="plastic_housing", solid_id=0)
+    spec = Solid3DThermalSpec(
+        solids=(housing,),
+        refdes="U_RAD",
+        power_w=0.0,
+        material_overrides={
+            "plastic_housing": SolidMaterialProps(
+                "plastic_housing",
+                k_w_per_mk=0.25,
+                rho_cp_j_per_m3k=1.5e6,
+                emissivity=0.85,
+            ),
+        },
+        target_voxel_mm=1.0,
+        adiabatic_exterior=False,
+    )
+
+    res = solve_thermal_25d(
+        layers=layers,
+        x_coords_mm=xs,
+        y_coords_mm=ys,
+        dx_mm=dx_mm,
+        dy_mm=dx_mm,
+        ambient_temp_c=t_amb_c,
+        materials=mats,
+        solid_3d_specs=(spec,),
+        rad_tol_c=1e-6,
+    )
+
+    assert res.boundary_converged
+    assert abs(res.peak_temp_c - t_rad_c) < 1e-3
+    assert abs(res.mean_temp_c - t_rad_c) < 1e-3
+    assert len(res.solid_3d_results) == 1
+    s3d = res.solid_3d_results[0]
+    assert abs(s3d.peak_temp_c - t_rad_c) < 1e-3
+    assert abs(s3d.mean_temp_c - t_rad_c) < 1e-3
+    assert res.heat_balance_error_w < 1e-9
+
+
+def test_step_voxel_ambient_radiation_sink_parity() -> None:
+    """Explicit T_rad == T_amb (d_rad == 0) matches default radiation_sink_temp_c=None."""
+    dx_mm = 2.0
+    xs = np.arange(1.0, 12.0, dx_mm)
+    ys = np.arange(1.0, 12.0, dx_mm)
+    t_amb_c = 25.0
+
+    layers = [
+        ThermalLayerSpec(name="TopLayer", copper_thickness_m=35e-6, copper_fill=1.0, z_mm=0.0),
+        ThermalLayerSpec(name="BottomLayer", copper_thickness_m=35e-6, copper_fill=1.0, z_mm=-1.6),
+    ]
+    body = _make_box_solid(3.0, 3.0, 0.0, 9.0, 9.0, 3.0, name="epoxy_body", solid_id=0)
+    spec = Solid3DThermalSpec(
+        solids=(body,),
+        refdes="U_AMB",
+        power_w=1.0,
+        material_overrides={
+            "epoxy_body": SolidMaterialProps(
+                "epoxy_body",
+                k_w_per_mk=0.8,
+                rho_cp_j_per_m3k=1.8e6,
+                emissivity=0.85,
+            ),
+        },
+        target_voxel_mm=1.0,
+        adiabatic_exterior=False,
+    )
+
+    mats_default = build_thermal_material_props(
+        ambient_temp_c=t_amb_c,
+        convection="horizontal",
+        radiation=True,
+        emissivity=0.85,
+        radiation_sink_temp_c=None,
+    )
+    mats_explicit = build_thermal_material_props(
+        ambient_temp_c=t_amb_c,
+        convection="horizontal",
+        radiation=True,
+        emissivity=0.85,
+        radiation_sink_temp_c=t_amb_c,
+    )
+    res_default = solve_thermal_25d(
+        layers=layers,
+        x_coords_mm=xs,
+        y_coords_mm=ys,
+        dx_mm=dx_mm,
+        dy_mm=dx_mm,
+        ambient_temp_c=t_amb_c,
+        materials=mats_default,
+        solid_3d_specs=(spec,),
+        rad_tol_c=1e-6,
+    )
+    res_explicit = solve_thermal_25d(
+        layers=layers,
+        x_coords_mm=xs,
+        y_coords_mm=ys,
+        dx_mm=dx_mm,
+        dy_mm=dx_mm,
+        ambient_temp_c=t_amb_c,
+        materials=mats_explicit,
+        solid_3d_specs=(spec,),
+        rad_tol_c=1e-6,
+    )
+
+    assert res_default.boundary_converged and res_explicit.boundary_converged
+    assert res_explicit.peak_temp_c == pytest.approx(res_default.peak_temp_c, abs=1e-9)
+    assert res_explicit.solid_3d_results[0].peak_temp_c == pytest.approx(
+        res_default.solid_3d_results[0].peak_temp_c, abs=1e-9
+    )
+    assert res_explicit.solid_3d_results[0].mean_temp_c == pytest.approx(
+        res_default.solid_3d_results[0].mean_temp_c, abs=1e-9
+    )
+    assert res_explicit.heat_balance_error_w < 1e-6
