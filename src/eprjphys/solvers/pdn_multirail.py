@@ -33,7 +33,7 @@ from eprjphys.solvers.thermal_25d import (
     ThermalLayerSpec,
     ThermalMaterialProps,
     ThermalViaSpec,
-    _extract_stackup_layer_thermal_k,
+    extract_stackup_layer_thermal_k,
 )
 from eprjphys.solvers.via_check import ViaCheckReport, check_via_currents
 
@@ -150,10 +150,14 @@ def device_intents_to_heat_sources(
     square at the component origin when padless).
     """
     from eprjphys.core.thermal_packages import get_package_template, match_package_template
-    from eprjphys.solvers.thermal_25d import (
-        _contact_pads,
-        _detect_epad_pad,
-        _pad_contact_wkb_hex,
+    from eprjphys.solvers.thermal_contact_overlap import (
+        contact_pads as _contact_pads,
+    )
+    from eprjphys.solvers.thermal_contact_overlap import (
+        detect_epad_pad as _detect_epad_pad,
+    )
+    from eprjphys.solvers.thermal_contact_overlap import (
+        pad_contact_wkb_hex as _pad_contact_wkb_hex,
     )
 
     if default_footprint_mm <= 0.0:
@@ -487,7 +491,7 @@ def solve_multirail_pdn(
         fill = grid.board_copper_fill(dc.fields)
         z = board_layer_z_positions_mm(board)
         props = thermal_props or ThermalMaterialProps()
-        conductivity = _extract_stackup_layer_thermal_k(board, names, props)
+        conductivity = extract_stackup_layer_thermal_k(board, names, props)
         layers = [
             ThermalLayerSpec(
                 layer.name,

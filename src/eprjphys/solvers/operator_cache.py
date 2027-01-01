@@ -204,11 +204,12 @@ class CachedDiscretization(BoardDiscretization):
             return _await_build(b_job)
         try:
             from .mesh_geometry import rasterize_board_copper_fill as _fast_copper_fill
-            from .thermal_25d import _rasterize_board_copper_fill
+            from .thermal_board_extract import resolve_copper_fill_rasterizer
 
+            copper_fill_fn = resolve_copper_fill_rasterizer()
             size = len(layer_names) * len(x_coords_mm) * len(y_coords_mm)
             with geometry_stage("solver.copper_ownership", size):
-                if _rasterize_board_copper_fill is _fast_copper_fill:
+                if copper_fill_fn is _fast_copper_fill:
                     base_arr = _fast_copper_fill(
                         self._snapshot,
                         layer_names,
@@ -220,7 +221,7 @@ class CachedDiscretization(BoardDiscretization):
                         _poly_cache=self._geometry_index().polygon,
                     )
                 else:
-                    base_arr = _rasterize_board_copper_fill(
+                    base_arr = copper_fill_fn(
                         self._snapshot,
                         layer_names,
                         x_coords_mm,
