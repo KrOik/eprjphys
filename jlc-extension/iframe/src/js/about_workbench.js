@@ -516,7 +516,7 @@
 
       if (typeof Router !== 'undefined' && Router && typeof Router.registerFullWidth === 'function') {
         Router.registerFullWidth('mechanical_export', {
-          title: '机械导出',
+          title: '关于',
           bodyClass: 'about-standalone-active',
           activate,
           deactivate,

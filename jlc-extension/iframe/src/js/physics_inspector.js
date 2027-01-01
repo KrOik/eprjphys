@@ -751,7 +751,7 @@
         '<div style="color:var(--text-primary);font-weight:600;margin-bottom:6px;">全板多电源轨一键体检</div>' +
         '<div>自动扫描板卡上全部可分析电源轨，按电流密度集中、压降超标率、温升与过孔负载率综合排序，点击任意电源行即可直达该网络详细分析。</div>' +
         '<div style="margin-top:10px;">' +
-        '<button id="btnScanRailsInline" class="btn btn-primary" type="button"' + (canScan ? '' : ' disabled') + '>一键扫描全部电源轨</button>' +
+        '<button id="btnScanRailsInline" class="btn btn-primary" type="button"' + (canScan ? '' : ' disabled title="同步 PCB 后可扫描全部电源轨"') + '>扫描全部电源轨</button>' +
         '</div></div>';
       const btnInline = $('btnScanRailsInline');
       if (btnInline) btnInline.addEventListener('click', handleScanAllRails);

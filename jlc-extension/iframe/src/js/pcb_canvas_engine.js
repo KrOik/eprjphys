@@ -2878,7 +2878,6 @@
         };
 
         const onKeyDown = (ev) => {
-          if (!this.scene) return;
           const isCanvasFocused = (typeof document !== 'undefined' && document.activeElement === canvas)
             || ev.target === canvas;
           if (!isCanvasFocused && canvas.offsetParent === null) return;
@@ -2893,7 +2892,7 @@
             if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
           }
           if (document.querySelector('.jlc-rules-backdrop.open, #edsSettingsBackdrop.open')) return;
-          if (isCanvasFocused && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+          if (isCanvasFocused && this.scene && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
             const panStep = ev.shiftKey ? 120 : 40;
             if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight' || ev.key === 'ArrowUp' || ev.key === 'ArrowDown') {
               ev.preventDefault();

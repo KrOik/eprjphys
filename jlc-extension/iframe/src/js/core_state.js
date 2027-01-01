@@ -29,7 +29,7 @@
   };
   const CHECK_TARGET_LABELS = {
     'quick-drc': '快速设计规则检查',
-    'signoff': '投板预检',
+    'signoff': '硬件签核',
     'pr-fast': '快速检查',
     'physics-full': '物理检查',
     'tapeout-signoff': '投板终审',

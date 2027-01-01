@@ -309,7 +309,7 @@
       } else if (gitRev && gitRev.display) {
         revEl.innerHTML = '<span class="mono">' + escapeHtml(gitRev.display) + '</span>';
       } else if (br || sha) {
-        revEl.innerHTML = '<span class="mono">' + escapeHtml((br || 'HEAD') + (sha ? (' @' + sha) : '') + (isDirty ? '*' : '')) + '</span>';
+        revEl.innerHTML = '<span class="mono">' + escapeHtml((br || '当前版本') + (sha ? (' @' + sha) : '') + (isDirty ? '*' : '')) + '</span>';
       } else {
         revEl.innerHTML = '<span class="mono">当前未保存修改</span>' + dot;
       }
@@ -318,7 +318,9 @@
     const baseEl = $('ctxBaselineChip');
     if (baseEl) {
       if (c.baseline.ref) {
-        const refShort = c.baseline.ref.length > 14 ? c.baseline.ref.slice(0, 7) : c.baseline.ref;
+        const refShort = c.baseline.ref === 'HEAD'
+          ? '当前版本'
+          : (c.baseline.ref.length > 14 ? c.baseline.ref.slice(0, 7) : c.baseline.ref);
         baseEl.innerHTML = '对比 ' + EDS.RoleBadge('A', refShort);
       } else {
         baseEl.textContent = '基线 未选';
@@ -499,11 +501,15 @@
       : 'unlocked';
     const st = (wm && typeof wm.getSettingsState === 'function')
       ? wm.getSettingsState()
-      : { enabled: false, clipboardWatermarkEnabled: false, lockMode, fields: {} };
+      : { enabled: false, imageEnabled: false, zeroWidthEnabled: false, clipboardWatermarkEnabled: false, lockMode, fields: {} };
+    const imageEnabled = Boolean(st.imageEnabled != null ? st.imageEnabled : st.enabled);
+    const zeroWidthEnabled = Boolean(st.zeroWidthEnabled != null ? st.zeroWidthEnabled : st.clipboardWatermarkEnabled);
     return {
       lockMode,
-      enabled: Boolean(st.enabled),
-      clipboardWatermarkEnabled: Boolean(st.clipboardWatermarkEnabled),
+      enabled: Boolean(imageEnabled || zeroWidthEnabled),
+      imageEnabled,
+      zeroWidthEnabled,
+      clipboardWatermarkEnabled: zeroWidthEnabled,
       fields: normalizeWatermarkDraftFields(st.fields),
     };
   }
@@ -515,7 +521,9 @@
         canvasControls: readPersistedCanvasControls(),
         watermark: {
           enabled: wmPersisted.enabled,
-          clipboardWatermarkEnabled: wmPersisted.clipboardWatermarkEnabled,
+          imageEnabled: wmPersisted.imageEnabled,
+          zeroWidthEnabled: wmPersisted.zeroWidthEnabled,
+          clipboardWatermarkEnabled: wmPersisted.zeroWidthEnabled,
           fields: Object.assign({}, wmPersisted.fields),
         },
       };
@@ -533,13 +541,14 @@
     const wmFields = normalizeWatermarkDraftFields(wmState.fields);
     return {
       cfgThemeMode: $('cfgThemeMode') ? String($('cfgThemeMode').value) : 'auto',
+      cfgPhysicsPanel: $('cfgPhysicsPanel') ? String($('cfgPhysicsPanel').value) : 'standard',
       cfgAutoAnalyze: $('cfgAutoAnalyze') ? Boolean($('cfgAutoAnalyze').checked) : false,
       cfgAutoHotReload: $('cfgAutoHotReload') ? Boolean($('cfgAutoHotReload').checked) : true,
       cfgBridgeTimeoutSec: $('cfgBridgeTimeoutSec') ? String($('cfgBridgeTimeoutSec').value) : '120',
       cfgPerfModeEnabled: $('cfgPerfModeEnabled') ? Boolean($('cfgPerfModeEnabled').checked) : false,
       canvasControls: JSON.stringify(canvasControls),
-      cfgWatermarkEnabled: Boolean(wmState.enabled),
-      cfgWatermarkClipboardEnabled: Boolean(wmState.clipboardWatermarkEnabled),
+      cfgWatermarkImageEnabled: Boolean(wmState.imageEnabled),
+      cfgWatermarkZeroWidthEnabled: Boolean(wmState.zeroWidthEnabled),
       cfgWmBuild: wmFields.build,
       cfgWmChannel: wmFields.channel,
       cfgWmAuthor: wmFields.author,
@@ -867,24 +876,23 @@
   }
 
   function setupMaskedPathControl(inputEl, toggleBtn) {
-    if (!inputEl || !toggleBtn || toggleBtn.dataset.edsMaskBound === '1') return;
-    toggleBtn.dataset.edsMaskBound = '1';
-    const key = 'eprjphys.hide.' + inputEl.id;
+    if (!inputEl || !toggleBtn) return;
     const label = inputEl.id === 'cfgRepoRoot' ? '工程目录' : '板文件';
-    let masked = false;
-    try { masked = sessionStorage.getItem(key) === '1'; } catch (_) {}
-    function applyMask() {
+    function applyMask(masked) {
       inputEl.classList.toggle('eds-path-masked', masked);
       inputEl.dataset.masked = masked ? '1' : '0';
       toggleBtn.setAttribute('aria-pressed', String(masked));
       toggleBtn.title = (masked ? '显示' : '隐藏') + label;
+      toggleBtn.setAttribute('aria-label', toggleBtn.title);
     }
-    toggleBtn.addEventListener('click', () => {
-      masked = !masked;
-      applyMask();
-      try { sessionStorage.setItem(key, masked ? '1' : '0'); } catch (_) {}
-    });
-    applyMask();
+    if (toggleBtn.dataset.edsMaskBound !== '1') {
+      toggleBtn.dataset.edsMaskBound = '1';
+      toggleBtn.addEventListener('click', () => {
+        const nextMasked = inputEl.dataset.masked !== '1';
+        applyMask(nextMasked);
+      });
+    }
+    applyMask(true);
   }
 
   function setPathEditUnlocked(unlocked) {
@@ -917,27 +925,30 @@
     const source = (!isReadonly && settingsDrawerDraft && settingsDrawerDraft.watermark)
       ? settingsDrawerDraft.watermark
       : persisted;
-    const enabled = Boolean(source.enabled);
-    const clipboardEnabled = Boolean(source.clipboardWatermarkEnabled);
-    const chk = $('cfgWatermarkEnabled');
-    if (chk) {
-      chk.checked = enabled;
-      chk.disabled = isReadonly;
+    const imageEnabled = Boolean(source.imageEnabled);
+    const zeroWidthEnabled = Boolean(source.zeroWidthEnabled);
+    const enabled = Boolean(imageEnabled || zeroWidthEnabled);
+    const chkImg = /** @type {HTMLInputElement | null} */ ($('cfgWatermarkImageEnabled'));
+    const chkZw = /** @type {HTMLInputElement | null} */ ($('cfgWatermarkZeroWidthEnabled'));
+    if (chkImg) {
+      chkImg.checked = imageEnabled;
+      chkImg.disabled = isReadonly;
     }
-    const clipChk = $('cfgWatermarkClipboardEnabled');
-    if (clipChk) {
-      clipChk.checked = clipboardEnabled;
-      clipChk.disabled = isReadonly;
+    if (chkZw) {
+      chkZw.checked = zeroWidthEnabled;
+      chkZw.disabled = isReadonly;
     }
     if ($('cfgWatermarkStatus')) {
-      $('cfgWatermarkStatus').textContent = isReadonly
-        ? (enabled ? '已开启（只读）' : '已关闭（只读）')
-        : (enabled ? '已开启' : '已关闭');
+      const activeParts = [];
+      if (imageEnabled) activeParts.push('图片信息嵌入');
+      if (zeroWidthEnabled) activeParts.push('零宽字符嵌入');
+      const baseText = activeParts.length > 0 ? ('已开启：' + activeParts.join(' + ')) : '已关闭';
+      $('cfgWatermarkStatus').textContent = isReadonly ? (baseText + '（只读）') : baseText;
     }
     if ($('cfgWatermarkHint')) {
       $('cfgWatermarkHint').textContent = isReadonly
         ? '当前水印配置已由构建策略锁定为只读。'
-        : '默认关闭。保存设置后将生效于剪贴板、导出文件与画布覆盖层。';
+        : '默认均关闭。可分别开启画布/导出图片隐式信息嵌入与剪贴板/导出文本零宽字符嵌入。';
     }
     const fields = source.fields || {};
     for (const [elId, key] of WATERMARK_FIELD_MAP) {
@@ -1186,14 +1197,18 @@
     }
     if ($('cfgRepoRoot')) $('cfgRepoRoot').value = state.vcs.repoRoot || '';
     if ($('cfgBoardPath')) $('cfgBoardPath').value = state.vcs.boardPath || state.filename || '';
-    if ($('cfgOwner')) $('cfgOwner').value = state.vcs.owner || state.defaultOwner || 'human:engineer';
+    if ($('cfgOwner')) {
+      const rawOwner = String(state.vcs.owner || state.defaultOwner || '').trim();
+      const cleanedOwner = rawOwner.replace(/^human:/i, '');
+      $('cfgOwner').value = (!cleanedOwner || cleanedOwner === 'engineer') ? '' : cleanedOwner;
+    }
     if ($('cfgWorkspaceModeHint')) {
       const source = !state.boardToken ? '' : state.sample ? '内置示例' :
         state.loadedBoardIdentity?.documentUuid || state.loadedBoardIdentity?.projectUuid ? 'EDA 在线画布' : '本地文件';
       const binding = state.vcs.workspaceManaged
         ? ('已自动绑定到 ' + (state.vcs.projectName || '当前 PCB'))
         : (state.vcs.managedRepoRoot
-            ? '当前正在使用手动自定义目录（仅对当前工程生效）。'
+            ? '已使用手动自定义目录（仅对当前工程生效）。'
             : (state.workspaceError || '读取 PCB 后自动绑定工程。'));
       $('cfgWorkspaceModeHint').textContent = (source ? source + ' · ' : '') + binding;
     }
@@ -1212,6 +1227,8 @@
       renderBuildTrustUi();
     }
     setPathEditUnlocked(false);
+    setupMaskedPathControl($('cfgRepoRoot'), $('btnToggleRepoMask'));
+    setupMaskedPathControl($('cfgBoardPath'), $('btnToggleBoardMask'));
     connectDrawerInitialValues = snapshotConnectDrawerValues();
     if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
       EDS.DialogFocus.open(bd);
@@ -1338,6 +1355,8 @@
 
   function closeConnectDrawer() {
     setPathEditUnlocked(false);
+    setupMaskedPathControl($('cfgRepoRoot'), $('btnToggleRepoMask'));
+    setupMaskedPathControl($('cfgBoardPath'), $('btnToggleBoardMask'));
     connectDrawerInitialValues = null;
     const bd = $('edsConnectBackdrop');
     if (bd) {
@@ -1447,7 +1466,9 @@
       canvasControls: readPersistedCanvasControls(),
       watermark: {
         enabled: wmPersisted.enabled,
-        clipboardWatermarkEnabled: wmPersisted.clipboardWatermarkEnabled,
+        imageEnabled: wmPersisted.imageEnabled,
+        zeroWidthEnabled: wmPersisted.zeroWidthEnabled,
+        clipboardWatermarkEnabled: wmPersisted.zeroWidthEnabled,
         fields: Object.assign({}, wmPersisted.fields),
       },
     };
@@ -1461,6 +1482,9 @@
     }
     if ($('cfgThemeMode')) {
       $('cfgThemeMode').value = (typeof currentThemeMode !== 'undefined' && currentThemeMode) ? currentThemeMode : 'auto';
+    }
+    if ($('cfgPhysicsPanel') && globalThis.PhysicsPanel && typeof globalThis.PhysicsPanel.mode === 'function') {
+      $('cfgPhysicsPanel').value = globalThis.PhysicsPanel.mode();
     }
     if ($('cfgAutoAnalyze')) $('cfgAutoAnalyze').checked = Boolean(state.autoAnalyzeOnLoad);
     if ($('cfgAutoHotReload')) $('cfgAutoHotReload').checked = state.autoHotReloadOnConfigChange !== false;
@@ -1609,15 +1633,18 @@
         if (JSON.stringify(nextFields) !== JSON.stringify(persistedWm.fields) && typeof EpWatermark.setEncodeFields === 'function') {
           EpWatermark.setEncodeFields(nextFields);
         }
-        const nextEnabled = Boolean(settingsDrawerDraft.watermark.enabled);
-        if (nextEnabled !== persistedWm.enabled && typeof EpWatermark.setEnabled === 'function') {
-          EpWatermark.setEnabled(nextEnabled);
+        const nextImgEnabled = Boolean(settingsDrawerDraft.watermark.imageEnabled);
+        if (nextImgEnabled !== persistedWm.imageEnabled && typeof EpWatermark.setImageEnabled === 'function') {
+          EpWatermark.setImageEnabled(nextImgEnabled);
         }
-        const nextClipEnabled = Boolean(settingsDrawerDraft.watermark.clipboardWatermarkEnabled);
-        if (nextClipEnabled !== persistedWm.clipboardWatermarkEnabled && typeof EpWatermark.setClipboardWatermarkEnabled === 'function') {
-          EpWatermark.setClipboardWatermarkEnabled(nextClipEnabled);
+        const nextZwEnabled = Boolean(settingsDrawerDraft.watermark.zeroWidthEnabled);
+        if (nextZwEnabled !== persistedWm.zeroWidthEnabled && typeof EpWatermark.setZeroWidthEnabled === 'function') {
+          EpWatermark.setZeroWidthEnabled(nextZwEnabled);
         }
       }
+    }
+    if ($('cfgPhysicsPanel') && globalThis.PhysicsPanel && typeof globalThis.PhysicsPanel.setMode === 'function') {
+      globalThis.PhysicsPanel.setMode($('cfgPhysicsPanel').value);
     }
     closeSettingsDrawer();
     if (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.refresh === 'function') {
@@ -1655,8 +1682,10 @@
             const k = itemKey(el);
             if (!seen.has(k)) ordered.push(el);
           }
+          const divider = railNav.querySelector('.eds-rail-divider');
           for (const el of ordered) {
-            railNav.appendChild(el);
+            if (divider) railNav.insertBefore(el, divider);
+            else railNav.appendChild(el);
           }
         }
       }
@@ -1808,6 +1837,16 @@
   }
 
   function bindToolsLauncher() {
+    const rail = $('edsRail');
+    if (rail && !rail.dataset.railViewsBound) {
+      rail.dataset.railViewsBound = '1';
+      rail.querySelectorAll('.eds-rail-item[data-rail-view]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const viewId = btn.getAttribute('data-rail-view');
+          if (viewId) Router.navigate(viewId, { trigger: 'rail' });
+        });
+      });
+    }
     const btn = $('btnRailTools');
     const popover = $('edsToolsPopover');
     if (!btn || !popover) return;
@@ -2143,28 +2182,31 @@
     }
 
     Bus.on('watermark:config', syncWatermarkSettingsUi);
-    if ($('cfgWatermarkEnabled')) {
-      $('cfgWatermarkEnabled').addEventListener('change', (ev) => {
+    if ($('cfgWatermarkImageEnabled')) {
+      $('cfgWatermarkImageEnabled').addEventListener('change', (ev) => {
         if (readPersistedWatermarkState().lockMode !== 'unlocked') {
           syncWatermarkSettingsUi();
           return;
         }
         if (ev.currentTarget instanceof HTMLInputElement) {
           const draft = ensureSettingsDrawerDraft();
-          draft.watermark.enabled = Boolean(ev.currentTarget.checked);
+          draft.watermark.imageEnabled = Boolean(ev.currentTarget.checked);
+          draft.watermark.enabled = Boolean(draft.watermark.imageEnabled || draft.watermark.zeroWidthEnabled);
         }
         syncWatermarkSettingsUi();
       });
     }
-    if ($('cfgWatermarkClipboardEnabled')) {
-      $('cfgWatermarkClipboardEnabled').addEventListener('change', (ev) => {
+    if ($('cfgWatermarkZeroWidthEnabled')) {
+      $('cfgWatermarkZeroWidthEnabled').addEventListener('change', (ev) => {
         if (readPersistedWatermarkState().lockMode !== 'unlocked') {
           syncWatermarkSettingsUi();
           return;
         }
         if (ev.currentTarget instanceof HTMLInputElement) {
           const draft = ensureSettingsDrawerDraft();
-          draft.watermark.clipboardWatermarkEnabled = Boolean(ev.currentTarget.checked);
+          draft.watermark.zeroWidthEnabled = Boolean(ev.currentTarget.checked);
+          draft.watermark.clipboardWatermarkEnabled = draft.watermark.zeroWidthEnabled;
+          draft.watermark.enabled = Boolean(draft.watermark.imageEnabled || draft.watermark.zeroWidthEnabled);
         }
         syncWatermarkSettingsUi();
       });

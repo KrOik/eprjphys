@@ -14,6 +14,8 @@
     const DEFAULT_TILE_SIZE = 128;
     const DATA_URI_PNG_PREFIX = 'data:image/png;base64,';
     const WM_ENABLED_STORAGE_KEY = 'eprjphys.watermark.enabled';
+    const WM_IMAGE_STORAGE_KEY = 'eprjphys.watermark.image_enabled';
+    const WM_ZW_STORAGE_KEY = 'eprjphys.watermark.zw_enabled';
     const WM_CLIPBOARD_STORAGE_KEY = 'eprjphys.watermark.clipboard_enabled';
     const WM_FIELDS_STORAGE_KEY = 'eprjphys.watermark.fields';
     // Unicode Variation Selectors Supplement (U+E0100..U+E010F) in UTF-16 surrogate form
@@ -21,8 +23,8 @@
     const ZW_BARE_RE = /(?:\uDB40[\uDD00-\uDD0F]){32}/g;
     const NUMERIC_CELL_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 
-    let watermarkEnabled = false; // Default OFF
-    let clipboardWatermarkEnabled = false; // Default OFF (explicit opt-in required)
+    let imageWatermarkEnabled = false; // Default OFF
+    let zeroWidthEnabled = false; // Default OFF (controls zero-width text & clipboard)
     let encodeFields = {
       build: '',
       channel: '',
@@ -77,25 +79,34 @@
     function loadWatermarkPrefs() {
       try {
         if (typeof window === 'undefined' || !window.localStorage) return;
-        const rawEn = window.localStorage.getItem(WM_ENABLED_STORAGE_KEY);
-        watermarkEnabled = rawEn === '1' || rawEn === 'true';
-        const rawClip = window.localStorage.getItem(WM_CLIPBOARD_STORAGE_KEY);
-        clipboardWatermarkEnabled = rawClip === '1' || rawClip === 'true';
+        const rawImg = window.localStorage.getItem(WM_IMAGE_STORAGE_KEY);
+        const rawZw = window.localStorage.getItem(WM_ZW_STORAGE_KEY);
+        if (rawImg !== null || rawZw !== null) {
+          imageWatermarkEnabled = rawImg === '1' || rawImg === 'true';
+          zeroWidthEnabled = rawZw === '1' || rawZw === 'true';
+        } else {
+          const rawEn = window.localStorage.getItem(WM_ENABLED_STORAGE_KEY);
+          const rawClip = window.localStorage.getItem(WM_CLIPBOARD_STORAGE_KEY);
+          imageWatermarkEnabled = rawEn === '1' || rawEn === 'true';
+          zeroWidthEnabled = rawClip === '1' || rawClip === 'true' || imageWatermarkEnabled;
+        }
         const rawFields = window.localStorage.getItem(WM_FIELDS_STORAGE_KEY);
         if (rawFields) {
           encodeFields = normalizeEncodeFields(JSON.parse(rawFields));
         }
       } catch (_e) {
-        watermarkEnabled = false;
-        clipboardWatermarkEnabled = false;
+        imageWatermarkEnabled = false;
+        zeroWidthEnabled = false;
       }
     }
 
     function persistWatermarkPrefs() {
       try {
         if (typeof window === 'undefined' || !window.localStorage) return;
-        window.localStorage.setItem(WM_ENABLED_STORAGE_KEY, watermarkEnabled ? '1' : '0');
-        window.localStorage.setItem(WM_CLIPBOARD_STORAGE_KEY, clipboardWatermarkEnabled ? '1' : '0');
+        window.localStorage.setItem(WM_IMAGE_STORAGE_KEY, imageWatermarkEnabled ? '1' : '0');
+        window.localStorage.setItem(WM_ZW_STORAGE_KEY, zeroWidthEnabled ? '1' : '0');
+        window.localStorage.setItem(WM_ENABLED_STORAGE_KEY, (imageWatermarkEnabled || zeroWidthEnabled) ? '1' : '0');
+        window.localStorage.setItem(WM_CLIPBOARD_STORAGE_KEY, zeroWidthEnabled ? '1' : '0');
         window.localStorage.setItem(WM_FIELDS_STORAGE_KEY, JSON.stringify(encodeFields));
       } catch (_e) {
         // Ignore storage errors
@@ -144,8 +155,8 @@
       });
     }
 
-    function getActiveZeroWidthToken(allowClipboardOnly) {
-      if (!watermarkEnabled && !(allowClipboardOnly && clipboardWatermarkEnabled)) return '';
+    function getActiveZeroWidthToken() {
+      if (!zeroWidthEnabled) return '';
       if (!hasCustomEncodeFields() && currentSpec && currentSpec.zero_width_token) {
         return currentSpec.zero_width_token;
       }
@@ -153,7 +164,7 @@
     }
 
     function getActiveSeal() {
-      if (!watermarkEnabled) return '';
+      if (!imageWatermarkEnabled && !zeroWidthEnabled) return '';
       if (!hasCustomEncodeFields() && currentSpec && currentSpec.seal) {
         return currentSpec.seal;
       }
@@ -191,18 +202,49 @@
       }
     }
 
+    function isImageEnabled() {
+      return Boolean(imageWatermarkEnabled);
+    }
+
+    function isZeroWidthEnabled() {
+      return Boolean(zeroWidthEnabled);
+    }
+
     function isEnabled() {
-      return Boolean(watermarkEnabled);
+      return Boolean(imageWatermarkEnabled || zeroWidthEnabled);
     }
 
     function isClipboardWatermarkEnabled() {
-      return Boolean(clipboardWatermarkEnabled);
+      return Boolean(zeroWidthEnabled);
     }
 
-    function setClipboardWatermarkEnabled(next) {
-      clipboardWatermarkEnabled = Boolean(next);
+    function syncImageOverlayState() {
+      if (imageWatermarkEnabled) {
+        const seal = getActiveSeal();
+        if (typeof document !== 'undefined' && document.documentElement && seal) {
+          try { document.documentElement.setAttribute('data-ep-seal', seal); } catch (_e) { /* ignore */ }
+        }
+        mountOverlay();
+      } else {
+        unmountOverlay();
+      }
+      notifyWatermarkRedraw();
+    }
+
+    function setImageEnabled(next) {
+      imageWatermarkEnabled = Boolean(next);
       persistWatermarkPrefs();
-      if (clipboardWatermarkEnabled) {
+      syncImageOverlayState();
+      if (globalThis.EpTelemetry && typeof globalThis.EpTelemetry.pushWatermarkConfig === 'function') {
+        globalThis.EpTelemetry.pushWatermarkConfig();
+      }
+      return getSettingsState();
+    }
+
+    function setZeroWidthEnabled(next) {
+      zeroWidthEnabled = Boolean(next);
+      persistWatermarkPrefs();
+      if (zeroWidthEnabled) {
         bindCopyHook();
       }
       if (typeof Bus !== 'undefined' && Bus && typeof Bus.emit === 'function') {
@@ -214,19 +256,19 @@
       return getSettingsState();
     }
 
+    function setClipboardWatermarkEnabled(next) {
+      return setZeroWidthEnabled(next);
+    }
+
     function setEnabled(next) {
-      watermarkEnabled = Boolean(next);
+      const on = Boolean(next);
+      imageWatermarkEnabled = on;
+      zeroWidthEnabled = on;
       persistWatermarkPrefs();
-      if (watermarkEnabled) {
-        const seal = getActiveSeal();
-        if (typeof document !== 'undefined' && document.documentElement && seal) {
-          try { document.documentElement.setAttribute('data-ep-seal', seal); } catch (_e) { /* ignore */ }
-        }
-        mountOverlay();
-      } else {
-        unmountOverlay();
+      if (zeroWidthEnabled) {
+        bindCopyHook();
       }
-      notifyWatermarkRedraw();
+      syncImageOverlayState();
       if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.pushWatermarkConfig === 'function') {
         EpTelemetry.pushWatermarkConfig();
       }
@@ -240,7 +282,7 @@
     function setEncodeFields(partial) {
       encodeFields = normalizeEncodeFields(Object.assign({}, encodeFields, partial || {}));
       persistWatermarkPrefs();
-      if (watermarkEnabled) {
+      if (imageWatermarkEnabled) {
         const seal = getActiveSeal();
         if (typeof document !== 'undefined' && document.documentElement && seal) {
           try { document.documentElement.setAttribute('data-ep-seal', seal); } catch (_e) { /* ignore */ }
@@ -256,20 +298,24 @@
 
     function applyServerWatermarkState(wmState) {
       if (!wmState || typeof wmState !== 'object') return getSettingsState();
-      if (typeof wmState.enabled === 'boolean') {
-        watermarkEnabled = Boolean(wmState.enabled);
+      if (typeof wmState.image_enabled === 'boolean') {
+        imageWatermarkEnabled = Boolean(wmState.image_enabled);
+      } else if (typeof wmState.enabled === 'boolean') {
+        imageWatermarkEnabled = Boolean(wmState.enabled);
       }
-      if (typeof wmState.clipboard_enabled === 'boolean') {
-        clipboardWatermarkEnabled = Boolean(wmState.clipboard_enabled);
+      if (typeof wmState.zero_width_enabled === 'boolean') {
+        zeroWidthEnabled = Boolean(wmState.zero_width_enabled);
+      } else if (typeof wmState.clipboard_enabled === 'boolean') {
+        zeroWidthEnabled = Boolean(wmState.clipboard_enabled);
       }
       if (wmState.fields && typeof wmState.fields === 'object') {
         encodeFields = normalizeEncodeFields(wmState.fields);
       }
       persistWatermarkPrefs();
-      if (clipboardWatermarkEnabled) {
+      if (zeroWidthEnabled) {
         bindCopyHook();
       }
-      if (watermarkEnabled) {
+      if (imageWatermarkEnabled) {
         const seal = getActiveSeal();
         if (typeof document !== 'undefined' && document.documentElement && seal) {
           try { document.documentElement.setAttribute('data-ep-seal', seal); } catch (_e) { /* ignore */ }
@@ -285,6 +331,8 @@
     function getSettingsState() {
       return {
         enabled: isEnabled(),
+        imageEnabled: isImageEnabled(),
+        zeroWidthEnabled: isZeroWidthEnabled(),
         clipboardWatermarkEnabled: isClipboardWatermarkEnabled(),
         lockMode: getSettingsLockMode(),
         fields: getEncodeFields(),
@@ -430,7 +478,7 @@
     }
 
     function mountOverlay() {
-      if (!watermarkEnabled) {
+      if (!imageWatermarkEnabled) {
         unmountOverlay();
         return false;
       }
@@ -523,9 +571,9 @@
       }
       if (typeof document !== 'undefined' && document.documentElement) {
         try {
-          if (watermarkEnabled && normalized.seal) {
+          if (imageWatermarkEnabled && normalized.seal) {
             document.documentElement.setAttribute('data-ep-seal', getActiveSeal());
-          } else if (!watermarkEnabled) {
+          } else if (!imageWatermarkEnabled) {
             document.documentElement.removeAttribute('data-ep-seal');
           }
         } catch (_e) {
@@ -535,7 +583,7 @@
       if (normalized.overlay_data_uri) {
         loadTileImage(normalized.overlay_data_uri);
       }
-      if (watermarkEnabled) {
+      if (imageWatermarkEnabled) {
         mountOverlay();
       } else {
         unmountOverlay();
@@ -562,7 +610,7 @@
     }
 
     function stampCanvasTile(ctx, width, height) {
-      if (!watermarkEnabled) return false;
+      if (!imageWatermarkEnabled) return false;
       if (!ctx || typeof ctx.createPattern !== 'function' || typeof ctx.fillRect !== 'function') {
         return false;
       }
@@ -606,7 +654,7 @@
     }
 
     function applyToCanvas(canvas) {
-      if (!watermarkEnabled) return false;
+      if (!imageWatermarkEnabled) return false;
       if (!canvas || typeof canvas.getContext !== 'function') return false;
       const ctx = canvas.getContext('2d');
       if (!ctx) return false;
@@ -701,9 +749,8 @@
 
     function weaveText(text, opts) {
       const raw = String(text == null ? '' : text);
-      const allowClipboard = Boolean(opts && opts.clipboard && clipboardWatermarkEnabled);
-      if (!watermarkEnabled && !allowClipboard) return raw;
-      const token = getActiveZeroWidthToken(allowClipboard);
+      if (!zeroWidthEnabled) return raw;
+      const token = getActiveZeroWidthToken();
       if (!token) return raw;
       const base = stripTextWatermark(raw);
       if (!base) return token;
@@ -825,7 +872,7 @@
 
     function weaveCsv(csvText, opts) {
       const raw = String(csvText == null ? '' : csvText);
-      if (!watermarkEnabled) return raw;
+      if (!zeroWidthEnabled) return raw;
       const token = getActiveZeroWidthToken();
       if (!token) return raw;
       const base = stripTextWatermark(raw);
@@ -865,7 +912,7 @@
 
     function weaveStructuredJson(jsonText) {
       const raw = String(jsonText == null ? '' : jsonText);
-      if (!watermarkEnabled) return raw;
+      if (!zeroWidthEnabled) return raw;
       const seal = getActiveSeal();
       if (!seal || !raw.trim()) return raw;
       try {
@@ -903,10 +950,10 @@
     }
 
     function bindCopyHook() {
-      if (!clipboardWatermarkEnabled || copyHookBound || typeof document === 'undefined') return;
+      if (!zeroWidthEnabled || copyHookBound || typeof document === 'undefined') return;
       copyHookBound = true;
       document.addEventListener('copy', (ev) => {
-        if (internalCopyDepth > 0 || !clipboardWatermarkEnabled) return;
+        if (internalCopyDepth > 0 || !zeroWidthEnabled) return;
         try {
           const activeEl = document.activeElement;
           let selected = '';
@@ -960,10 +1007,10 @@
 
     function init() {
       loadWatermarkPrefs();
-      if (clipboardWatermarkEnabled) {
+      if (zeroWidthEnabled) {
         bindCopyHook();
       }
-      if (watermarkEnabled) {
+      if (imageWatermarkEnabled) {
         mountOverlay();
       } else {
         unmountOverlay();
@@ -979,6 +1026,10 @@
       hasSpec,
       isEnabled,
       setEnabled,
+      isImageEnabled,
+      setImageEnabled,
+      isZeroWidthEnabled,
+      setZeroWidthEnabled,
       isClipboardWatermarkEnabled,
       setClipboardWatermarkEnabled,
       getEncodeFields,

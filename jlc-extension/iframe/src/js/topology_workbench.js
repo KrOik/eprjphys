@@ -51,7 +51,7 @@
         btn.removeAttribute('aria-busy');
       }
       btn.title = exporting ? '正在导出拓扑报告…' :
-        !data ? '请先点击「解析板级拓扑」生成拓扑后再导出' :
+        !data ? '解析板级拓扑后可导出' :
         waiting ? '拓扑解析与寻路完成后可导出' : changed ? '请按新的去耦邻近半径重新解析' :
           '导出拓扑报告（Markdown / CSV / JSON）';
       btn.setAttribute('aria-label', btn.disabled ? btn.title : '导出拓扑报告');

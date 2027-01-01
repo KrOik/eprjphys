@@ -2253,7 +2253,7 @@
 
     async function runSilkscreenCanvasWrite(handlerName, payload, board, targetMessage) {
       if (state.txRunning) {
-        throw new Error('当前正在执行其他画布写回操作，请稍后重试。');
+        throw new Error('已有其他画布写回操作正在执行，请稍后重试。');
       }
       async function assertWriteTarget() {
         const ctx = await readEdaProjectContext();

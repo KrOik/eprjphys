@@ -334,8 +334,8 @@
           });
         };
         metric('gndKpiCrossover', '直流自阻', 'mΩ', s.z_dc_self_mohm);
-        metric('gndKpiResonance', '当前 |Z| 峰值', 'mΩ', s.z_peak_self_mohm);
-        metric('gndKpiTransferZ', '当前最大 |Z21|', 'mΩ', s.peak_gnd_transfer_z_mohm);
+        metric('gndKpiResonance', '当前阻抗峰值', 'mΩ', s.z_peak_self_mohm);
+        metric('gndKpiTransferZ', '当前最大转移阻抗', 'mΩ', s.peak_gnd_transfer_z_mohm);
         metric('gndKpiVictimNoise', '敏感端峰值地弹', 'mV', null, '等待完整频响');
         return;
       }

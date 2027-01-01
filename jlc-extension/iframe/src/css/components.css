@@ -889,7 +889,7 @@
   width: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--bg-surface);
+  background: var(--surface);
   border: 1px solid var(--border-control);
   border-radius: var(--radius);
   text-align: left;

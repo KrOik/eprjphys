@@ -16,14 +16,14 @@
         <span class="eds-rail-label">审查</span>
         <span class="eds-rail-badge" id="railBadgeReview"></span>
       </button>
-      <button class="eds-rail-item" type="button" data-ws="signoff" title="投板预检（Alt+3）" data-base-label="投板预检" aria-label="投板预检">
+      <button class="eds-rail-item" type="button" data-ws="signoff" title="硬件签核（Alt+3）" data-base-label="硬件签核" aria-label="硬件签核">
         <span class="eds-rail-icon" aria-hidden="true">
           <svg data-icon="signoff" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5ZM8 12l3 3 5-6"/></svg>
         </span>
-        <span class="eds-rail-label">预检</span>
+        <span class="eds-rail-label">签核</span>
         <span class="eds-rail-badge" id="railBadgeSignoff"></span>
       </button>
-      <button class="eds-rail-item" type="button" data-ws="versions" title="版本管理 (Git)（Alt+4）" data-base-label="版本管理 (Git)" aria-label="版本管理 (Git)">
+      <button class="eds-rail-item" type="button" data-ws="versions" title="版本管理（Alt+4）" data-base-label="版本管理" aria-label="版本管理">
         <span class="eds-rail-icon" aria-hidden="true">
           <svg data-icon="versions" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8v8m3 3q9 0 9-10M3 5a3 3 0 1 0 6 0 3 3 0 1 0-6 0M3 19a3 3 0 1 0 6 0 3 3 0 1 0-6 0M15 6a3 3 0 1 0 6 0 3 3 0 1 0-6 0"/></svg>
         </span>
@@ -37,6 +37,35 @@
         <span class="eds-rail-label">趋势</span>
         <span class="eds-rail-badge" id="railBadgeAnalytics"></span>
       </button>
+      <div class="eds-rail-divider" role="separator"></div>
+      <button class="eds-rail-item" id="btnRailGndReturn" type="button" data-rail-view="gnd_return" aria-pressed="false" title="铜层 GND 地回流与噪声扫描独立面板（Alt+6）" aria-label="地回流分析">
+        <span class="eds-rail-icon" aria-hidden="true">
+          <svg data-icon="return" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v6M3 9h12M5 12h8M7 15h4M15 4a8 8 0 0 1-1 16H5m3-3-3 3 3 3"/></svg>
+        </span>
+        <span class="eds-rail-label">地回流</span>
+        <span class="eds-rail-badge" id="railBadgeGndReturn"></span>
+      </button>
+      <button class="eds-rail-item" id="btnRailTopology" type="button" data-rail-view="topology" aria-pressed="false" title="板级拓扑（Alt+7）" aria-label="板级拓扑">
+        <span class="eds-rail-icon" aria-hidden="true">
+          <svg data-icon="topology" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 9h6v6H2zM16 2h6v6h-6zM16 16h6v6h-6zM8 12h4V5h4m-4 7v7h4"/></svg>
+        </span>
+        <span class="eds-rail-label">拓扑</span>
+        <span class="eds-rail-badge" id="railBadgeTopology"></span>
+      </button>
+      <button class="eds-rail-item" id="btnRailSilkscreen" type="button" data-rail-view="silkscreen" aria-pressed="false" title="合规认证与丝印标识（Alt+8）" aria-label="合规认证与丝印标识">
+        <span class="eds-rail-icon" aria-hidden="true">
+          <svg data-icon="silk" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18M4 17v-2a3 3 0 0 1 3-3h2c2-2-1-4-1-6a4 4 0 1 1 8 0c0 2-3 4-1 6h2a3 3 0 0 1 3 3v2Z"/></svg>
+        </span>
+        <span class="eds-rail-label">丝印</span>
+        <span class="eds-rail-badge" id="railBadgeSilkscreen"></span>
+      </button>
+      <button class="eds-rail-item" id="btnRailFilter" type="button" data-rail-view="filter" aria-pressed="false" title="滤波计算与端口 ESD 防护（Alt+9）" aria-label="滤波与端口防护">
+        <span class="eds-rail-icon" aria-hidden="true">
+          <svg data-icon="port" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3v5m6-5v5M2 8h12v2a6 6 0 0 1-12 0ZM8 16v1a4 4 0 0 0 4 4h4a4 4 0 0 0 4-4V8"/></svg>
+        </span>
+        <span class="eds-rail-label">端口</span>
+        <span class="eds-rail-badge" id="railBadgeFilter"></span>
+      </button>
     </div>
     <div class="eds-rail-foot">
       <button class="eds-rail-item" id="btnRailRules" type="button" title="设计规则配置" aria-label="设计规则">
@@ -45,66 +74,14 @@
         </span>
         <span class="eds-rail-label">规则</span>
       </button>
-      <button class="eds-rail-item" id="btnRailTools" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="edsToolsPopover" title="工具箱（分析、交付物与实用工具）" aria-label="工具">
+      <button class="eds-rail-item" id="btnRailAbout" type="button" data-rail-view="mechanical_export" aria-pressed="false" title="关于与板卡工具" aria-label="关于">
         <span class="eds-rail-icon" aria-hidden="true">
-          <svg data-icon="tools" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.2"/><rect x="14" y="3" width="7" height="7" rx="1.2"/><rect x="3" y="14" width="7" height="7" rx="1.2"/><rect x="14" y="14" width="7" height="7" rx="1.2"/></svg>
+          <svg data-icon="about" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 10v6M12 7h.01"/></svg>
         </span>
-        <span class="eds-rail-label">工具</span>
+        <span class="eds-rail-label">关于</span>
       </button>
     </div>
   </nav>
-
-  <!-- Grouped Tools Launcher Popover (Analysis / Deliverables / Utilities) -->
-  <div class="eds-tools-popover" id="edsToolsPopover" role="menu" aria-label="工具箱" hidden>
-    <div class="eds-tools-group" role="group" aria-labelledby="edsToolsGrpAnalysis">
-      <div class="eds-tools-group-label" id="edsToolsGrpAnalysis">分析</div>
-      <button class="eds-tools-item" type="button" role="menuitem" tabindex="-1" data-tool-view="gnd_return" title="铜层 GND 地回流与噪声扫描（Alt+6）">
-        <span class="eds-tools-item-icon" aria-hidden="true">
-          <svg data-icon="return" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v6M3 9h12M5 12h8M7 15h4M15 4a8 8 0 0 1-1 16H5m3-3-3 3 3 3"/></svg>
-        </span>
-        <span class="eds-tools-item-text">地回流分析</span>
-        <span class="eds-tools-item-badge" id="toolsBadgeGndReturn"></span>
-        <span class="eds-tools-item-kbd mono">Alt+6</span>
-      </button>
-      <button class="eds-tools-item" type="button" role="menuitem" tabindex="-1" data-tool-view="topology" title="板级拓扑（Alt+7）">
-        <span class="eds-tools-item-icon" aria-hidden="true">
-          <svg data-icon="topology" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 9h6v6H2zM16 2h6v6h-6zM16 16h6v6h-6zM8 12h4V5h4m-4 7v7h4"/></svg>
-        </span>
-        <span class="eds-tools-item-text">板级拓扑</span>
-        <span class="eds-tools-item-badge" id="toolsBadgeTopology"></span>
-        <span class="eds-tools-item-kbd mono">Alt+7</span>
-      </button>
-    </div>
-    <div class="eds-tools-sep" role="separator"></div>
-    <div class="eds-tools-group" role="group" aria-labelledby="edsToolsGrpDeliverables">
-      <div class="eds-tools-group-label" id="edsToolsGrpDeliverables">交付物</div>
-      <button class="eds-tools-item" type="button" role="menuitem" tabindex="-1" data-tool-view="mechanical_export" title="3D 模型导出、顶/背板图纸与 1:1 尺寸预览">
-        <span class="eds-tools-item-icon" aria-hidden="true">
-          <svg data-icon="export" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0-12 4 4m-4-4-4 4"/><path d="M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>
-        </span>
-        <span class="eds-tools-item-text">机械导出</span>
-      </button>
-    </div>
-    <div class="eds-tools-sep" role="separator"></div>
-    <div class="eds-tools-group" role="group" aria-labelledby="edsToolsGrpUtilities">
-      <div class="eds-tools-group-label" id="edsToolsGrpUtilities">实用工具</div>
-      <button class="eds-tools-item" type="button" role="menuitem" tabindex="-1" data-tool-view="silkscreen" title="合规认证与丝印标识（Alt+8）">
-        <span class="eds-tools-item-icon" aria-hidden="true">
-          <svg data-icon="silk" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18M4 17v-2a3 3 0 0 1 3-3h2c2-2-1-4-1-6a4 4 0 1 1 8 0c0 2-3 4-1 6h2a3 3 0 0 1 3 3v2Z"/></svg>
-        </span>
-        <span class="eds-tools-item-text">合规丝印</span>
-        <span class="eds-tools-item-badge" id="toolsBadgeSilkscreen"></span>
-        <span class="eds-tools-item-kbd mono">Alt+8</span>
-      </button>
-      <button class="eds-tools-item" type="button" role="menuitem" tabindex="-1" data-tool-view="filter" title="滤波计算与端口 ESD 防护（Alt+9）">
-        <span class="eds-tools-item-icon" aria-hidden="true">
-          <svg data-icon="port" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3v5m6-5v5M2 8h12v2a6 6 0 0 1-12 0ZM8 16v1a4 4 0 0 0 4 4h4a4 4 0 0 0 4-4V8"/></svg>
-        </span>
-        <span class="eds-tools-item-text">滤波与端口防护</span>
-        <span class="eds-tools-item-kbd mono">Alt+9</span>
-      </button>
-    </div>
-  </div>
 
   <!-- Anchored Help & Documentation Popover Menu (above bottom-right StatusBar) -->
   <div class="eds-help-popover" id="edsHelpPopover" role="menu" aria-label="文档与帮助" hidden>
@@ -166,12 +143,12 @@
       <span class="eds-ctx-chip ctx-fixed" id="ctxConditionsChip" title="当前求解工况">2.0 A · 3.3 V · 25 °C</span>
     </div>
     <div class="eds-ctx-right">
-      <span class="eds-ctx-chip offline-demo" id="ctxOfflineDemoBadge" hidden role="status" title="当前正在浏览离线预计算示例板快照，连接本地引擎后可修改参数并分析自己的 PCB">
+      <span class="eds-ctx-chip offline-demo" id="ctxOfflineDemoBadge" hidden role="status" title="离线预计算示例板快照，连接本地引擎后可修改参数并分析自己的 PCB">
         <span class="eds-offline-dot" aria-hidden="true"></span>
         <span>演示预览模式 · 离线快照</span>
         <button type="button" class="btn btn-xs btn-primary eds-ctx-resync-btn" id="btnOfflineDemoConnect" title="打开本地引擎设置并升级为实时求解">连接本地引擎</button>
       </span>
-      <span class="eds-ctx-chip" id="ctxLockChip" title="独占文件锁状态">未加锁</span>
+      <span class="eds-ctx-chip" id="ctxLockChip" title="多人编辑锁定状态">未加锁</span>
       <span class="eds-ctx-chip stale" id="ctxStaleChip" hidden role="status" title="画布已修改，请重新同步并检查">
         <span id="ctxStaleText">⚠ 画布已变更</span>
         <button type="button" class="btn btn-xs eds-ctx-resync-btn" id="btnCtxResync" title="重新同步当前 PCB 画布">重新同步</button>
@@ -331,7 +308,7 @@
         <label for="cfgRepoRoot">工程目录</label>
         <div style="display:flex;gap:var(--sp-1);align-items:center;">
           <input id="cfgRepoRoot" type="text" readonly placeholder="例如 . 或本地工程文件夹路径" autocomplete="off" spellcheck="false" style="flex:1;min-width:0;" class="eds-path-masked" data-masked="1" />
-          <button type="button" class="btn btn-xs btn-ghost" id="btnToggleRepoMask" aria-pressed="false" title="隐藏工程目录" aria-label="隐藏工程目录">
+          <button type="button" class="btn btn-xs btn-ghost" id="btnToggleRepoMask" aria-pressed="true" title="显示工程目录" aria-label="显示工程目录">
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8s2.4-4 6.5-4 6.5 4 6.5 4-2.4 4-6.5 4-6.5-4-6.5-4z"/><circle cx="8" cy="8" r="1.8"/></svg>
           </button>
           <button type="button" class="btn btn-xs btn-ghost" id="btnResetRepoPath" title="恢复默认工程目录" aria-label="恢复默认工程目录">
@@ -343,7 +320,7 @@
         <label for="cfgBoardPath">板文件</label>
         <div style="display:flex;gap:var(--sp-1);align-items:center;">
           <input id="cfgBoardPath" type="text" readonly placeholder="例如 board.eprj3 或相对工程目录的路径" autocomplete="off" spellcheck="false" style="flex:1;min-width:0;" class="eds-path-masked" data-masked="1" />
-          <button type="button" class="btn btn-xs btn-ghost" id="btnToggleBoardMask" aria-pressed="false" title="隐藏板文件" aria-label="隐藏板文件">
+          <button type="button" class="btn btn-xs btn-ghost" id="btnToggleBoardMask" aria-pressed="true" title="显示板文件" aria-label="显示板文件">
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8s2.4-4 6.5-4 6.5 4 6.5 4-2.4 4-6.5 4-6.5-4-6.5-4z"/><circle cx="8" cy="8" r="1.8"/></svg>
           </button>
           <button type="button" class="btn btn-xs btn-ghost" id="btnResetBoardPath" title="恢复默认板文件" aria-label="恢复默认板文件">
@@ -360,7 +337,7 @@
       </div>
     </div>
     <div class="eds-drawer-foot">
-      <button type="button" class="btn" id="btnDrawerInitRepo">初始化工程仓库</button>
+      <button type="button" class="btn" id="btnDrawerInitRepo">初始化版本记录</button>
       <button type="button" class="btn" id="btnRestoreAutoWorkspace" style="display:none">恢复自动绑定</button>
       <span class="spacer"></span>
       <button type="button" class="btn" id="btnCancelConnectDrawer">取消</button>
@@ -386,6 +363,13 @@
             <option value="dark">深色工作台</option>
           </select>
         </div>
+        <div class="eds-form-row">
+          <label for="cfgPhysicsPanel">工作台布局</label>
+          <select id="cfgPhysicsPanel">
+            <option value="standard">标准（推荐）</option>
+            <option value="advanced">高级（全部面板与选项）</option>
+          </select>
+        </div>
         <details class="eds-tech-details" id="cfgInteractionSection">
           <summary>画布交互与快捷键</summary>
           <div class="eds-tech-details-body">
@@ -397,14 +381,14 @@
           </div>
         </details>
         <div class="eds-form-row">
-          <label for="cfgAutoAnalyze">自动检查与热重载</label>
+          <label for="cfgAutoAnalyze">自动检查与刷新</label>
           <label style="display:flex;gap:var(--sp-1);align-items:center;">
             <input id="cfgAutoAnalyze" type="checkbox" checked />
             <span>打开面板或切换 PCB 时自动运行检查</span>
           </label>
           <label style="display:flex;gap:var(--sp-1);align-items:center;margin-top:4px;">
             <input id="cfgAutoHotReload" type="checkbox" checked />
-            <span>修改规则后自动热重载当前视图</span>
+            <span>修改规则后自动刷新当前视图</span>
           </label>
           <span class="eds-form-hint">默认开启：修改设计规则、版图阈值、项目签核或电源意图后，自动重算当前工作区并在切换标签时刷新后台视图。</span>
         </div>
@@ -412,9 +396,9 @@
       <section class="eds-settings-section" aria-labelledby="edsSettingsSolverHeading">
         <h3 class="eds-settings-section-title" id="edsSettingsSolverHeading">求解与维护</h3>
         <div class="eds-form-row">
-          <label for="cfgBridgeTimeoutSec">求解请求超时 (秒)</label>
+          <label for="cfgBridgeTimeoutSec">请求超时上限 (秒)</label>
           <input id="cfgBridgeTimeoutSec" type="number" min="15" max="600" step="15" value="120" style="width:110px;" />
-          <span class="eds-form-hint">单次物理求解或签核 HTTP 请求的等待上限（15–600 秒，默认 120 秒）。</span>
+          <span class="eds-form-hint">单次物理求解或签核请求超时上限（15–600 秒，默认 120 秒）。</span>
         </div>
         <div class="eds-form-row" id="cfgPerfModeRow">
           <label for="cfgPerfModeEnabled">性能模式</label>
@@ -424,38 +408,39 @@
           </label>
           <span class="eds-form-hint">默认关闭。开启后解除大型工程的网格粗化与扫描截断，以原生精度全量求解，占用更高 CPU 与内存。</span>
         </div>
-        <div class="eds-form-row" id="cfgWatermarkSection">
-          <strong>隐式水印</strong>
-          <div style="display:flex;flex-wrap:wrap;gap:var(--sp-2);align-items:center;">
+        <details class="eds-tech-details" id="cfgWatermarkDetails">
+          <summary>高级：隐式水印（默认关闭）</summary>
+          <div class="eds-form-row" id="cfgWatermarkSection" style="margin-top:var(--sp-1);">
+            <div style="display:flex;flex-wrap:wrap;gap:var(--sp-2);align-items:center;">
               <label style="display:inline-flex;gap:4px;align-items:center;"><input id="cfgWatermarkImageEnabled" type="checkbox" /> 图片信息嵌入</label>
               <label style="display:inline-flex;gap:4px;align-items:center;"><input id="cfgWatermarkZeroWidthEnabled" type="checkbox" /> 零宽字符嵌入</label>
             </div>
-          <label><input id="cfgWatermarkClipboardEnabled" type="checkbox" /> 启用剪贴板零宽水印</label>
-          <span id="cfgWatermarkStatus" role="status"></span>
-          <span class="eds-form-hint" id="cfgWatermarkHint">默认关闭。保存设置后将生效于导出文件与画布覆盖层；剪贴板零宽水印需单独开启。</span>
-          <div id="cfgWatermarkFields" style="display:grid;grid-template-columns:1fr 1fr;gap:var(--sp-1);margin-top:var(--sp-1);">
-            <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);">
-              <span>构建标识</span>
-              <input id="cfgWmBuild" type="text" placeholder="默认当前构建" spellcheck="false" disabled />
-            </label>
-            <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);">
-              <span>分发渠道</span>
-              <input id="cfgWmChannel" type="text" placeholder="例如 internal / release" spellcheck="false" disabled />
-            </label>
-            <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);">
-              <span>作者署名</span>
-              <input id="cfgWmAuthor" type="text" placeholder="例如 engineer" spellcheck="false" disabled />
-            </label>
-            <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);">
-              <span>工程标识</span>
-              <input id="cfgWmProject" type="text" placeholder="例如 rev-a" spellcheck="false" disabled />
-            </label>
-            <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);grid-column:1 / -1;">
-              <span>自定义载荷</span>
-              <input id="cfgWmCustom" type="text" placeholder="可选附加编码信息" spellcheck="false" disabled />
-            </label>
+            <span id="cfgWatermarkStatus" role="status"></span>
+            <span class="eds-form-hint" id="cfgWatermarkHint">默认均关闭。可分别开启画布/导出图片隐式信息嵌入与剪贴板/导出文本零宽字符嵌入。</span>
+            <div id="cfgWatermarkFields" style="display:grid;grid-template-columns:1fr 1fr;gap:var(--sp-1);margin-top:var(--sp-1);">
+              <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);">
+                <span>构建标识</span>
+                <input id="cfgWmBuild" type="text" placeholder="默认当前构建" spellcheck="false" disabled />
+              </label>
+              <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);">
+                <span>分发渠道</span>
+                <input id="cfgWmChannel" type="text" placeholder="例如 internal / release" spellcheck="false" disabled />
+              </label>
+              <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);">
+                <span>作者署名</span>
+                <input id="cfgWmAuthor" type="text" placeholder="例如 engineer" spellcheck="false" disabled />
+              </label>
+              <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);">
+                <span>工程标识</span>
+                <input id="cfgWmProject" type="text" placeholder="例如 rev-a" spellcheck="false" disabled />
+              </label>
+              <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);grid-column:1 / -1;">
+                <span>自定义载荷</span>
+                <input id="cfgWmCustom" type="text" placeholder="可选附加编码信息" spellcheck="false" disabled />
+              </label>
+            </div>
           </div>
-        </div>
+        </details>
         <div class="eds-form-row">
           <strong>本地缓存</strong>
           <div style="display:flex;flex-wrap:wrap;gap:var(--sp-2);align-items:center;margin:4px 0;">

@@ -341,7 +341,7 @@
       let cls = 'state-unlocked';
       let icon = UNLOCK_SVG;
       let primary = '当前板卡未锁定（多人协作可选）';
-      let sub = '单人改板可直接在上方提交版本 (Commit)；多人协作时可锁定当前板卡以防并发修改。';
+      let sub = '单人改板可直接在上方保存版本；多人协作时可锁定当前板卡以防并发修改。';
       let actionsHtml = '';
 
       if (lock.status !== 'conflict') forceUnlockPending = false;
@@ -489,7 +489,7 @@
       if (composerMode === 'tag') {
         const refShort = tagTargetRef === 'HEAD' ? 'HEAD' : shortSha(tagTargetRef);
         const tagHeader = refShort === 'HEAD'
-          ? '发布版本 (Git Tag)'
+          ? '标记发布版'
           : ('发布版本 (Git Tag · ' + refShort + ')');
         const gateOptsHtml = getTagGateTargetOptions().map((o) =>
           '<option value="' + escapeHtml(o.value) + '"' + ((v.tagGateTarget || '') === o.value ? ' selected' : '') + '>' + escapeHtml(o.label) + '</option>'
@@ -642,7 +642,7 @@
                 : '<span class="wsv-pill mono">' + escapeHtml(revLabel) + '</span>') +
               '<span class="wsv-row-msg"' + (showDirty ? '' : ' title="HEAD：当前分支检出的最新提交版本"') + '>' + escapeHtml(boardLbl + ' · ' + statusLbl) + '</span>' +
             '</div>' +
-            (r.isDirty && !editorPending ? '<div class="wsv-row-meta"><span>在上方填写提交说明后，点击「提交版本 (Commit)」。</span></div>' : '') +
+            (r.isDirty && !editorPending ? '<div class="wsv-row-meta"><span>在上方填写版本说明后，点击「保存版本」。</span></div>' : '') +
           '</div>';
         }
 
@@ -656,7 +656,7 @@
         const isHeadRef = Boolean(headCommitId && headCommitId === cid);
 
         const pills = [];
-        if (r.isHead) pills.push('<span class="wsv-pill pill-head" title="HEAD：当前分支检出的最新提交版本（工作区基于此提交）">HEAD</span>');
+        if (r.isHead) pills.push('<span class="wsv-pill pill-head" title="当前分支检出的最新保存版本（工作区基于此版本）">当前版本</span>');
         for (let i = 0; i < cBranches.length; i += 1) {
           const b = cBranches[i];
           const bLane = model.branchLaneMap.has(b.name) ? model.branchLaneMap.get(b.name) : 0;
@@ -664,7 +664,7 @@
         }
         for (let i = 0; i < cTags.length; i += 1) {
           const t = cTags[i];
-          pills.push('<span class="wsv-pill pill-tag' + (t.checks_verified ? '' : ' unverified') + '" title="' + escapeHtml(t.checks_verified ? '已通过物理与 DRC 检查' : '发布版本 (Git Tag)') + '">' +
+          pills.push('<span class="wsv-pill pill-tag' + (t.checks_verified ? '' : ' unverified') + '" title="' + escapeHtml(t.checks_verified ? '已通过物理与 DRC 检查' : '发布版本标记') + '">' +
             (t.checks_verified ? '✓ ' : '') + escapeHtml(t.name) + '</span>');
         }
         if (verdict) {
@@ -1124,14 +1124,14 @@
     }
 
     return {
-      title: '版本管理 (Git)',
+      title: '版本管理',
       getSubtitle(ctx) {
         if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return '离线演示模式（只读）';
         if (!ctx.project.connected) return '未连接工程';
         if (!ctx.project.initialized) return '尚未初始化版本库';
         const cnt = Array.isArray(state.vcs.commits) ? state.vcs.commits.length : 0;
-        const br = ctx.revision.branch || 'HEAD';
-        return br + ' · ' + cnt + ' 条提交';
+        const br = ctx.revision.branch || '当前版本';
+        return br + ' · ' + cnt + ' 个已保存版本';
       },
       getBadge(ctx) {
         if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return null;
@@ -1156,7 +1156,7 @@
         }
         const isConflict = Boolean(ctx.lock && ctx.lock.status === 'conflict');
         return {
-          label: '提交版本 (Commit)',
+          label: '保存版本',
           busy: Boolean(v.commitBusy),
           busyLabel: '提交中…',
           disabled: Boolean(isConflict || v.revisionBusy || v.statusBusy || v.editorPending || v.historyOnly),
@@ -1195,7 +1195,7 @@
           mkBtn(v.statusBusy ? '刷新中…' : '刷新', () => vcsRefreshAll({ silent: false }), v.statusBusy, '刷新分支、提交记录、发布版本与锁定状态');
         }
         if (v.initialized) {
-          mkBtn('发布版本 (Git Tag)', () => openComposer('tag', 'HEAD'), v.commitBusy || v.revisionBusy || v.statusBusy, '为当前 HEAD 创建发布版本号 (Git Tag)');
+          mkBtn('标记发布版', () => openComposer('tag', 'HEAD'), v.commitBusy || v.revisionBusy || v.statusBusy, '为当前版本创建发布版本标记');
         }
         mkBtn('工程设置', () => EDS.openConnectWizard(), false, '修改工程目录、板文件与协作者标识');
       },
@@ -1209,7 +1209,7 @@
         initBusOnce();
         if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) {
           panel.innerHTML = EDS.OfflineDemoGuard({
-            workspace: '版本管理 (Git)',
+            workspace: '版本管理',
             description: '当前处于离线演示预览模式（只读），版本管理与 Git 提交需要连接本地引擎并关联本地工程目录。可返回物理分析继续体验示例板，或连接本地引擎启用完整功能。',
           });
           EDS.bindOfflineDemoGuard(panel);
@@ -1255,9 +1255,9 @@
 
         const graphBodyHtml = commitsCount === 0
           ? EDS.EmptyState({
-              title: '尚无提交记录 (Git Log)',
-              description: '在上方「提交当前改动 (Git Commit)」中输入提交说明并点击「提交版本 (Commit)」，即可保存首个 PCB 版本。',
-              actionHtml: '<button type="button" class="btn" id="btnWsvFirstCommit">填写提交说明</button>',
+              title: '尚无版本记录',
+              description: '在上方「保存版本」中输入说明并点击「保存版本」，即可保存首个 PCB 版本。',
+              actionHtml: '<button type="button" class="btn" id="btnWsvFirstCommit">填写版本说明</button>',
             })
           : '<div class="wsv-graph-canvas">' +
               renderGraphSvg(model) +
@@ -1277,9 +1277,9 @@
                 '<div class="wsv-graph-header">' +
                   '<span class="wsv-graph-header-left">' +
                     '<button type="button" class="btn btn-xs wsv-adv-only' + (!sidebarCollapsed ? ' active' : '') + '" id="btnWsvToggleSidebar" aria-expanded="' + String(!sidebarCollapsed) + '" title="收起或展开左侧分支与发布版本栏">' + (sidebarCollapsed ? '展开分支与标签 ▸' : '分支与标签 ◂') + '</button>' +
-                    '<span>提交记录 (Git Log) · 分支 <strong class="mono">' + escapeHtml(v.branch || 'HEAD') + '</strong></span>' +
+                    '<span>版本记录 · 分支 <strong class="mono">' + escapeHtml(v.branch || '当前版本') + '</strong></span>' +
                   '</span>' +
-                  '<span class="num">' + commitsCount + ' 条提交 · ' + (v.tags ? v.tags.length : 0) + ' 个发布版本</span>' +
+                  '<span class="num">' + commitsCount + ' 个已保存版本 · ' + (v.tags ? v.tags.length : 0) + ' 个发布版本</span>' +
                 '</div>' +
                 '<div class="wsv-graph-scroll">' + graphBodyHtml + '</div>' +
               '</div>' +

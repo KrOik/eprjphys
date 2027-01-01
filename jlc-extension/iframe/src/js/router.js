@@ -63,6 +63,14 @@
           if (isAct) btn.setAttribute('aria-current', 'page');
           else btn.removeAttribute('aria-current');
         });
+        rail.querySelectorAll('.eds-rail-item[data-rail-view]').forEach((btn) => {
+          const viewId = resolveViewId(btn.getAttribute('data-rail-view'));
+          const isAct = fullWidthActive && viewId === activeView;
+          btn.classList.toggle('active', isAct);
+          btn.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+          if (isAct) btn.setAttribute('aria-current', 'page');
+          else btn.removeAttribute('aria-current');
+        });
       }
       const toolsBtn = $('btnRailTools');
       if (toolsBtn) {

@@ -1093,7 +1093,7 @@
         : (s0Failed
             ? '<span class="so-verdict-chip is-fail" title="S0 文件结构解析或完整性检查未通过">完整性校验未通过</span>'
             : (report.source_integrity_verified === true
-                ? '<span class="' + hashChipCls + '" title="' + escapeHtml(integrityTooltip) + '">报告摘要哈希校验有效</span>'
+                ? '<span class="' + hashChipCls + '" title="' + escapeHtml(integrityTooltip) + '">报告完整性校验通过</span>'
                 : ''));
 
       const blockerChip = groups.blockers.length > 0
@@ -1185,18 +1185,26 @@
       ].join('|');
     }
 
+    const STAGE_DISPLAY_ORDER = ['integrity', 'bom_netlist', 'semantic_diff', 'physics', 'constraints', 'native_drc', 'netcheck'];
+    function stageOrderIndex(stageOrName) {
+      const canon = canonicalStageName(stageOrName);
+      const idx = STAGE_DISPLAY_ORDER.indexOf(canon);
+      return idx >= 0 ? idx : 99;
+    }
+
     function renderStagePipeline(stages, sel, groups) {
       const selStageId = sel && sel.kind === 'stage' ? sel.id : null;
-      const executedCount = stages.filter((s) =>
+      const orderedStages = stages.slice().sort((a, b) => stageOrderIndex(a) - stageOrderIndex(b));
+      const executedCount = orderedStages.filter((s) =>
         stageIsReady(s) && (s.executed !== undefined ? Boolean(s.executed) : String(s.status || '').toLowerCase() !== 'skipped')
       ).length;
 
-      const cardsHtml = stages.map((st, idx) => renderSingleStageCardHtml(st, selStageId, groups, idx)).join('');
+      const cardsHtml = orderedStages.map((st, idx) => renderSingleStageCardHtml(st, selStageId, groups, idx)).join('');
 
       return '<section class="so-section" data-so-section="stages">' +
         '<div class="so-section-head">' +
-          '<h3 class="so-section-title">流水线阶段</h3>' +
-          '<span class="so-section-sub" data-so-stage-summary="1">已执行 ' + executedCount + ' / ' + stages.length + ' · 点击阶段卡查看指标与发现</span>' +
+          '<h3 class="so-section-title">检查阶段</h3>' +
+          '<span class="so-section-sub" data-so-stage-summary="1">已执行 ' + executedCount + ' / ' + orderedStages.length + ' · 点击阶段卡查看指标与发现</span>' +
         '</div>' +
         '<div class="so-stage-grid">' + cardsHtml + '</div>' +
       '</section>';
@@ -1497,7 +1505,7 @@
       const canCancel = Boolean(state.vcs && (state.vcs.ciBusy || activeJobId));
       const cancelBtnHtml = '<button type="button" class="btn btn-xs" id="btnSoCancelCi" data-so-cancel-ci="' + escapeHtml(activeJobId) + '"' +
         (canCancel ? '' : ' disabled') +
-        ' title="取消当前正在运行的签核任务">取消签核</button>';
+        ' title="取消运行中的签核任务">取消签核</button>';
 
       return '<section class="so-progress-card" id="soLiveProgress" aria-live="polite">' +
         '<div class="so-progress-head">' +
@@ -1588,7 +1596,7 @@
         '<svg viewBox="0 0 16 16"><path d="M3 8h10M9.5 4.5L13 8l-3.5 3.5"/></svg>' +
         '</span>';
       const required = state.vcs.manifestGates?.required_stages;
-      const steps = selectedCheckStages().map(name => {
+      const steps = selectedCheckStages().slice().sort((a, b) => stageOrderIndex(a) - stageOrderIndex(b)).map(name => {
         const code = PROGRESS_STAGES.find(st => st.name === name)?.id.split(':')[0];
         const step = PIPELINE_FLOW_STEPS.find(item => item.code === code);
         if (!step || !Array.isArray(required)) return step;
@@ -2860,15 +2868,15 @@
     }
 
     Router.register('signoff', {
-      title: provenanceLabel('precheck_zh', '投板预检'),
+      title: '硬件签核',
       getSubtitle(ctx) {
         if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return '离线演示模式（只读）';
-        if (state.vcs.ciBusy) return checkTargetLabel(state.vcs.ciTarget) + ' · 预检中';
+        if (state.vcs.ciBusy) return checkTargetLabel(state.vcs.ciTarget) + ' · 检查中';
         const rep = completedSignoffReport();
         if (!rep) {
           return ctx.board.displayName
-            ? ('方案 ' + checkTargetLabel(state.vcs.ciTarget) + ' · 待运行预检')
-            : '流水线阶段 · 分级预检判定 · 阻断项定位';
+            ? ('方案 ' + checkTargetLabel(state.vcs.ciTarget) + ' · 待运行签核')
+            : '检查阶段 · 分级签核判定 · 阻断项定位';
         }
         const base = checkTargetLabel(rep.target || state.vcs.ciTarget);
         return state.boardDirty ? (base + ' · 画布已变更（上次结果）') : base;
@@ -2959,29 +2967,30 @@
         const exportDisabledAttr = (!hasEmitters || state.boardDirty || ui.exportBusy) ? ' disabled' : '';
         const exportAriaBusyAttr = ui.exportBusy ? ' aria-busy="true"' : '';
 
+        const collisionTip = '基于器件 3D 封装与板框/限高区核查元器件之间及与外壳的空间碰撞干涉。';
         slotEl.innerHTML =
           '<select id="soTargetSelect" class="so-target-select" aria-label="检查方案"' + (state.vcs.ciBusy ? ' disabled' : '') + '>' +
             targetOptsHtml +
           '</select>' +
-          '<button type="button" class="btn btn-xs" id="btnSoCollision3d"' + (ui.collision3dBusy ? ' disabled' : '') + '>' + (ui.collision3dBusy ? '3D 核验中…' : '3D 实体干涉核验') + '</button>' +
-          '<button type="button" class="btn btn-xs" id="btnSoMechanicalExport" title="打开机械导出（3D 模型、顶/背板图纸与 1:1 尺寸预览）">机械导出</button>' +
+          '<button type="button" class="btn btn-xs" id="btnSoCollision3d" data-check-tip="' + collisionTip + '" data-check-tip-align="right" title="' + collisionTip + '" aria-label="3D 实体干涉核验：' + collisionTip + '"' + (ui.collision3dBusy ? ' disabled' : '') + '>' + (ui.collision3dBusy ? '3D 核验中…' : '3D 实体干涉核验') + '</button>' +
+          '<button type="button" class="btn btn-xs" id="btnSoMechanicalExport" title="打开板卡导出与工具（3D 模型、顶/背板图纸与 1:1 尺寸预览）">板卡工具</button>' +
           '<button type="button" class="btn btn-xs" id="btnSoEditRules">编辑项目规则</button>' +
           (rep
-            ? '<button type="button" class="btn btn-xs" id="btnSoRerun"' + (state.vcs.ciBusy || !hasBoard ? ' disabled' : '') + '>重新预检</button>'
+            ? '<button type="button" class="btn btn-xs" id="btnSoRerun"' + (state.vcs.ciBusy || !hasBoard ? ' disabled' : '') + '>重新检查</button>'
             : '') +
           '<div class="so-menu-wrap">' +
             '<button type="button" class="btn btn-xs" id="btnSoMoreMenu" aria-haspopup="menu" aria-controls="soMoreMenuPop" aria-expanded="' + (ui.menuOpen ? 'true' : 'false') + '">更多 ▾</button>' +
             '<div class="so-menu-pop' + (ui.menuOpen ? ' open' : '') + '" id="soMoreMenuPop" role="menu" aria-label="更多操作">' +
               '<div class="so-menu-group" role="group" aria-labelledby="soMoreGrpArtifacts">' +
-                '<div class="so-menu-heading" id="soMoreGrpArtifacts">预检产物</div>' +
-                '<button type="button" class="so-menu-item" id="btnSoCopyPrMd" role="menuitem" tabindex="-1"' + exportDisabledAttr + exportAriaBusyAttr + '><span>复制 PR 评审汇总</span><span class="mono">MD</span></button>' +
-                '<button type="button" class="so-menu-item" id="btnSoDlSarif" role="menuitem" tabindex="-1"' + exportDisabledAttr + exportAriaBusyAttr + '><span>下载 SARIF 2.1.0</span><span class="mono">.sarif</span></button>' +
-                '<button type="button" class="so-menu-item" id="btnSoDlJunit" role="menuitem" tabindex="-1"' + exportDisabledAttr + exportAriaBusyAttr + '><span>下载 JUnit XML</span><span class="mono">.xml</span></button>' +
+                '<div class="so-menu-heading" id="soMoreGrpArtifacts">签核产物</div>' +
+                '<button type="button" class="so-menu-item" id="btnSoCopyPrMd" role="menuitem" tabindex="-1"' + exportDisabledAttr + exportAriaBusyAttr + '><span>复制评审摘要</span><span class="mono">.md</span></button>' +
+                '<button type="button" class="so-menu-item" id="btnSoDlSarif" role="menuitem" tabindex="-1"' + exportDisabledAttr + exportAriaBusyAttr + '><span>导出标准问题清单</span><span class="mono">.sarif</span></button>' +
+                '<button type="button" class="so-menu-item" id="btnSoDlJunit" role="menuitem" tabindex="-1"' + exportDisabledAttr + exportAriaBusyAttr + '><span>导出测试结果</span><span class="mono">.xml</span></button>' +
               '</div>' +
               '<div class="so-menu-sep" role="separator"></div>' +
               '<div class="so-menu-group" role="group" aria-labelledby="soMoreGrpTemplates">' +
-                '<div class="so-menu-heading" id="soMoreGrpTemplates">流水线模板</div>' +
-                '<button type="button" class="so-menu-item" id="btnSoGenTpl" role="menuitem" tabindex="-1"' + (state.vcs.ciTplBusy ? ' disabled' : '') + '><span>' + (state.vcs.ciTplBusy ? '正在生成模板…' : '生成 CI 配置模板') + '</span><span class="mono">配置</span></button>' +
+                '<div class="so-menu-heading" id="soMoreGrpTemplates">自动化模板</div>' +
+                '<button type="button" class="so-menu-item" id="btnSoGenTpl" role="menuitem" tabindex="-1"' + (state.vcs.ciTplBusy ? ' disabled' : '') + '><span>' + (state.vcs.ciTplBusy ? '正在生成模板…' : '生成自动化检查模板') + '</span><span class="mono">配置</span></button>' +
               '</div>' +
             '</div>' +
           '</div>';
@@ -3064,8 +3073,8 @@
               const md = state.vcs.ciEmitters && state.vcs.ciEmitters.pr_comment_md;
               if (!md) return;
               const ok = await copyTextToClipboard(md);
-              showBanner(ok ? '已复制 PR 评审汇总（Markdown）到剪贴板。' : '复制失败，请检查剪贴板权限。', ok ? 'ok' : 'warn');
-            }, '复制 PR 评审汇总失败');
+              showBanner(ok ? '已复制评审摘要（Markdown）到剪贴板。' : '复制失败，请检查剪贴板权限。', ok ? 'ok' : 'warn');
+            }, '复制评审摘要失败');
           });
         }
         const btnSarif = slotEl.querySelector('#btnSoDlSarif');
@@ -3077,7 +3086,7 @@
               const s = state.vcs.ciEmitters && state.vcs.ciEmitters.sarif_json;
               if (s) {
                 downloadTextBlob(s, 'eprjphys-ci.sarif.json', 'application/json;charset=utf-8');
-                showBanner('已下载 SARIF 2.1.0 报告（eprjphys-ci.sarif.json）。', 'ok');
+                showBanner('已导出标准问题清单（eprjphys-ci.sarif.json）。', 'ok');
               }
             }, '下载 SARIF 报告失败');
           });
@@ -3091,9 +3100,9 @@
               const x = state.vcs.ciEmitters && state.vcs.ciEmitters.junit_xml;
               if (x) {
                 downloadTextBlob(x, 'eprjphys-ci.junit.xml', 'application/xml;charset=utf-8');
-                showBanner('已下载 JUnit XML 测试报告（eprjphys-ci.junit.xml）。', 'ok');
+                showBanner('已导出测试结果报告（eprjphys-ci.junit.xml）。', 'ok');
               }
-            }, '下载 JUnit XML 报告失败');
+            }, '导出测试结果报告失败');
           });
         }
         const btnGenTpl = slotEl.querySelector('#btnSoGenTpl');
@@ -3112,7 +3121,7 @@
           liveState.panel = panel;
           panel.innerHTML = '<div class="so-root">' +
             EDS.OfflineDemoGuard({
-              workspace: provenanceLabel('precheck_zh', '投板预检'),
+              workspace: '硬件签核',
               description: '当前处于离线演示预览模式（只读），多阶段硬件预检与签核报告需要连接本地引擎后才可运行。可返回物理分析继续体验示例板，或连接本地引擎启用完整功能。',
             }) +
           '</div>';
@@ -3138,14 +3147,15 @@
           resetLivePatchState();
           liveState.panel = panel;
           const hasBoard = hasLiveSignoffBoard();
-          panel.innerHTML = '<div class="so-root"><button class="btn" type="button" data-integrity-open="margins">供电电压裕量分析</button>' +
+          const marginsTip = '估算各电源轨到用电芯片的压降与供电裕量，识别欠压、走线过细或过孔不足风险。';
+          panel.innerHTML = '<div class="so-root"><button class="btn" type="button" data-integrity-open="margins" data-check-tip="' + marginsTip + '" data-check-tip-align="right" title="' + marginsTip + '" aria-label="供电电压裕量分析：' + marginsTip + '">供电电压裕量分析</button>' +
             EDS.EmptyState({
               title: hasBoard ? '尚未运行当前方案' : '尚未加载 PCB 工程',
               description: hasBoard
                 ? (state.vcs.ciReport
                   ? '已保留上次签核结果。切回「' + checkTargetLabel(state.vcs.ciReport.target || state.vcs.ciBinding?.target) + '」即可查看。'
-                  : '点击「运行预检」执行所选检查。可在设计规则的「检查方案」中调整检查项。')
-                : '同步当前 PCB、打开本地工程或体验内置示例板后，即可运行投板预检。',
+                  : '点击「运行签核」执行所选检查。可在设计规则的「检查方案」中调整检查项。')
+                : '同步当前 PCB、打开本地工程或体验内置示例板后，即可运行硬件签核。',
               actionHtml: hasBoard
                 ? '<button type="button" class="btn btn-primary" id="btnSoEmptyRun">运行预检</button>'
                 : (typeof EDS.BoardLoadActions === 'function' ? EDS.BoardLoadActions({ autoAnalyze: false }) : ''),
@@ -3200,10 +3210,11 @@
         const staleStrip = !rep._live && state.boardDirty
           ? '<div class="si-warn-strip so-stale-strip" role="status" aria-live="polite" style="margin-bottom:var(--sp-2);"><span class="badge warn">画布已变更</span><span>当前显示上次预检结果（仅供参考），点击右上角「同步并重新预检」以同步最新画布并导出。</span></div>'
           : '';
+        const marginsTip2 = '估算各电源轨到用电芯片的压降与供电裕量，识别欠压、走线过细或过孔不足风险。';
         const header = rep._live
           ? renderLiveProgressBanner()
           : staleStrip +
-            '<button class="btn" type="button" data-integrity-open="margins">供电电压裕量分析</button>' +
+            '<button class="btn" type="button" data-integrity-open="margins" data-check-tip="' + marginsTip2 + '" data-check-tip-align="right" title="' + marginsTip2 + '" aria-label="供电电压裕量分析：' + marginsTip2 + '">供电电压裕量分析</button>' +
             renderVerdictBanner(rep, deriveSignoffInfo(rep), groups) +
             (skippedS6 ? renderS6SkippedDiagnosticCard(skippedS6, rep, false) : '');
         panel.innerHTML = '<div class="so-root">' +

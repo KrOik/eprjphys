@@ -125,8 +125,8 @@
               <select id="gndMapLayerSelect" aria-label="选择 GND 铜层" title="选择要显示的 GND 铜层"></select>
               <label for="gndMapModeSelect">场量</label>
               <select id="gndMapModeSelect" data-term="j_mag" aria-label="选择场图模式" title="选择回流场显示的物理量">
-                <option value="j_a_mm2" title="电流密度 |J| (A/mm²)">电流密度 |J|</option>
-                <option value="v_mv" title="1 A 注入时的地电位幅值，实际地弹见组3">地电位 |V|</option>
+                <option value="j_a_mm2" title="电流密度 |J| (A/mm²)">电流密度</option>
+                <option value="v_mv" title="1 A 注入时的地电位幅值，实际地弹见组3">地电位</option>
               </select>
               <label for="gndVectorMode">叠加</label>
               <select id="gndVectorMode" title="底图为场量幅值，矢量和流线表示当前相位下的电流">
@@ -236,7 +236,7 @@
         <div class="gnd-cursor-bar">
           <span class="gnd-cursor-chip" id="gndCursorBadge" title="当前同步游标频率">游标: --</span>
           <button type="button" class="btn btn-xs" id="btnGndJumpDc" title="跳转到 DC (0 Hz) 观察直流铺开分布">DC</button>
-          <button type="button" class="btn btn-xs" id="btnGndJumpRl" data-term="f_rl" title="跳转到阻感交越频率 f_RL">交越 f_RL</button>
+          <button type="button" class="btn btn-xs" id="btnGndJumpRl" data-term="f_rl" title="跳转到阻感交越频率 f_RL">阻感交越点</button>
           <button type="button" class="btn btn-xs" id="btnGndJumpRes" title="等待有效的完整扫频结果" disabled>阻抗峰值</button>
         </div>
       </div>

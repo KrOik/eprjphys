@@ -216,7 +216,7 @@
         pill.style.display = 'inline-flex';
         pill.className = 'pill eds-perf-status-pill is-perf-active';
         pill.textContent = '性能模式';
-        pill.title = '当前正在以性能模式执行全量求解（' + activeCount + ' 项任务）';
+        pill.title = '已启用性能模式执行全量求解（' + activeCount + ' 项任务）';
         pill.disabled = true;
         pill.onclick = null;
         return;

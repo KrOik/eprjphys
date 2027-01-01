@@ -219,7 +219,7 @@
         rt.invalidateOffscreenCaches(true);
         panel.innerHTML = EDS.OfflineDemoGuard({
           workspace: '设计审查',
-          description: '当前处于离线演示预览模式（只读），2D 几何 Diff 与物理归因审查需要连接本地引擎并读取工程版本历史。可返回物理分析继续体验示例板，或连接本地引擎启用完整功能。',
+          description: '当前处于离线演示预览模式（只读），2D 版图差异与物理归因审查需要连接本地引擎并读取工程版本历史。可返回物理分析继续体验示例板，或连接本地引擎启用完整功能。',
         });
         EDS.bindOfflineDemoGuard(panel);
         return;
@@ -629,7 +629,7 @@
       title: '设计审查',
       getSubtitle(ctx) {
         if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return '离线演示模式（只读）';
-        if (!ctx.project.connected) return '连接工程后进行 2D 几何 Diff 与物理归因审查';
+        if (!ctx.project.connected) return '连接工程后进行 2D 版图差异与物理归因审查';
         const diff = vcsCurrentDiff();
         if (diff) {
           const sum = diff.summary || {};

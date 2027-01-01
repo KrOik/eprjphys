@@ -1543,7 +1543,7 @@
           '<div class="pi-status" role="status"></div>'+
           '<footer class="pi-actions-row">'+
             '<button type="submit" form="piParameters" class="pi-run">计算</button><button type="button" data-save>保存配置到意图</button>'+
-            '<button type="button" data-pi-smart-fill title="按数据手册与板卡拓扑重新智能填写所有未手动编辑和未确认的参数">智能填写 / 重新识别</button>'+
+            '<button type="button" data-pi-smart-fill title="按数据手册与板卡拓扑重新识别并填充未手动编辑和未确认的参数">自动识别并填充</button>'+
             '<button type="button" data-import>导入功率树与模型</button>'+
             '<button type="button" data-pi-jump title="也可滚动页面或拖动结果区空白处" hidden></button>'+
             '<button type="button" data-export disabled>导出结果</button>'+

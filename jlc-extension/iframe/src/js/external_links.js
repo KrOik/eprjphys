@@ -13,7 +13,7 @@
     const WORKSPACE_GUIDES = Object.freeze({
       physics: { id: 'physics', label: '物理预检与电热分析', path: '/physics/heatmap-and-layers.html' },
       review: { id: 'review', label: '设计审查', path: '/review/canvas-diff-modes.html' },
-      signoff: { id: 'signoff', label: '硬件预检', path: '/signoff/pipeline-and-stages.html' },
+      signoff: { id: 'signoff', label: '硬件签核', path: '/signoff/pipeline-and-stages.html' },
       versions: { id: 'versions', label: '版本与协作锁', path: '/versions/repo-branches-snapshots.html' },
       analytics: { id: 'analytics', label: '质量趋势', path: '/analytics/trends-and-filters.html' },
       gnd_return: { id: 'gnd_return', label: '地回流与噪声分析', path: '/gnd-return/controls-and-sweep.html' },
@@ -21,7 +21,7 @@
       silkscreen: { id: 'silkscreen', label: '合规认证与丝印标识', path: '/silkscreen/library-and-single-mode.html' },
       filter: { id: 'filter', label: '滤波计算与端口防护', path: '/filter-esd/filter-calculator-presets.html' },
       rules: { id: 'rules', label: '规则配置与自动化接口', path: '/rules/rule-management.html' },
-      mechanical_export: { id: 'mechanical_export', label: '机械导出', path: '/interface/export-3d.html' },
+      mechanical_export: { id: 'mechanical_export', label: '关于', path: '/interface/export-3d.html' },
     });
 
     /**
