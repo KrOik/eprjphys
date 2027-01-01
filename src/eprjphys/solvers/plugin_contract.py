@@ -828,6 +828,9 @@ def serialize_solver_result(value: Any, *, include_fields: bool = False) -> Any:
             "residual_norm": _json_safe_float(value.residual_norm),
             "reference_voltage_v": _json_safe_float(value.reference_voltage_v),
             "skipped_sinks": list(value.skipped_sinks),
+            "sink_voltages_v": {
+                str(k): _json_safe_float(v) for k, v in value.sink_voltages_v.items()
+            },
             "dc_reference": dc_reference(value),
         }
         if include_fields:
@@ -1256,6 +1259,7 @@ class ReturnPathPlugin:
                     payload.get("max_transition_via_dist_mm", 2.5)
                 ),
                 require_all_stripline_refs=bool(payload.get("require_all_stripline_refs", False)),
+                merge_radius_mm=float(payload.get("merge_radius_mm", 3.0)),
             )
         if action == "check_trace":
             trace_coords = [_pt_from_seq(p) for p in payload["trace_coords_mm"]]

@@ -62,6 +62,12 @@
       scheduleHeatmapRender();
     });
   }
+  if ($('btnCanvasSearch')) {
+    $('btnCanvasSearch').addEventListener('click', () => {
+      const ctrl = typeof getPhysicsSearchController === 'function' ? getPhysicsSearchController() : null;
+      if (ctrl) ctrl.toggle();
+    });
+  }
   if ($('btnDropProbeCopy')) {
     $('btnDropProbeCopy').addEventListener('click', async () => {
       const btn = $('btnDropProbeCopy');
@@ -267,7 +273,12 @@
       scheduleHeatmapRender();
       return;
     }
+    if (action === 'open_search') {
+      if (typeof openPhysicsCanvasSearch === 'function') openPhysicsCanvasSearch();
+      return;
+    }
     if (action === 'clear_selection') {
+      if (typeof clearPhysicsSearchHighlight === 'function') clearPhysicsSearchHighlight();
       const engine = typeof getPcbCanvasEngine === 'function' ? getPcbCanvasEngine() : null;
       if (engine && typeof engine.hasProbe === 'function' && engine.hasProbe()) {
         engine.clearProbe();

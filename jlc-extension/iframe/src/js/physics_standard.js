@@ -267,7 +267,7 @@
       let actionsHtml = '';
       if (isReady) {
         actionsHtml = button('同步并检查', 'data-std-click="btnPhysicsPrimary" id="btnPhyGuideSync"', 'btn-primary') +
-          button('打开文件…', 'data-std-click="btnLocalFile"') +
+          button('打开文件…', 'id="btnPhyGuideOpenLocal" data-std-click="btnLocalFile"') +
           button('体验示例板', 'id="btnPhyGuideDemo"') +
           button('引擎设置', 'id="btnPhyGuideEngineSetup"');
       } else if (isProbing) {
@@ -306,6 +306,7 @@
       if (demoBtn instanceof HTMLButtonElement) {
         demoBtn.onclick = () => {
           if (state.txRunning || state.activeBusyTasks > 0) return;
+          if (typeof EDS !== 'undefined' && EDS?.SpotlightGuide?.dismiss) EDS.SpotlightGuide.dismiss(false);
           if (typeof handleOpenBuiltinDemo === 'function') handleOpenBuiltinDemo();
         };
       }
@@ -320,6 +321,7 @@
       const setupBtn = overlay.querySelector('#btnPhyGuideEngineSetup');
       if (setupBtn instanceof HTMLButtonElement) {
         setupBtn.onclick = () => {
+          if (typeof EDS !== 'undefined' && EDS?.SpotlightGuide?.dismiss) EDS.SpotlightGuide.dismiss(false);
           if (typeof EngineController !== 'undefined' && typeof EngineController.open === 'function') {
             EngineController.open({ expandSetup: true });
           }

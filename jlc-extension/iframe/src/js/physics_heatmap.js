@@ -764,6 +764,49 @@
     scheduleHeatmapRender();
   }
 
+  let physicsSearchCtrl = null;
+  /** @type {{ kind: string, name: string, boardToken: string } | null} */
+  let physicsSearchHighlight = null;
+
+  function clearPhysicsSearchHighlight() {
+    if (!physicsSearchHighlight) return;
+    physicsSearchHighlight = null;
+    _cachedHighlightsSig = null;
+  }
+
+  function getPhysicsSearchController() {
+    if (physicsSearchCtrl) return physicsSearchCtrl;
+    const api = (typeof EDS !== 'undefined' && EDS && EDS.CanvasSearch)
+      || (typeof globalThis !== 'undefined' && globalThis.__EDS_CANVAS_SEARCH__)
+      || null;
+    if (!api || typeof api.create !== 'function') return null;
+    physicsSearchCtrl = api.create({
+      id: 'phyCanvasSearch',
+      getTrigger: () => (typeof $ === 'function' ? $('btnCanvasSearch') : null),
+      getEngine: () => (typeof getPcbCanvasEngine === 'function' ? getPcbCanvasEngine() : null),
+      onSelect: (item) => {
+        if (!item) return;
+        const engine = typeof getPcbCanvasEngine === 'function' ? getPcbCanvasEngine() : null;
+        physicsSearchHighlight = {
+          kind: item.kind,
+          name: item.name,
+          boardToken: state.boardToken || '',
+        };
+        _cachedHighlightsSig = null;
+        if (engine && typeof engine.setHighlights === 'function') {
+          engine.setHighlights(buildPcbHighlightsFromState(typeof getActiveHeatmap === 'function' ? getActiveHeatmap() : null));
+        }
+        focusPcbCanvasAt(item.xMm, item.yMm, item.spanMm);
+      },
+    });
+    return physicsSearchCtrl;
+  }
+
+  function openPhysicsCanvasSearch() {
+    const ctrl = getPhysicsSearchController();
+    if (ctrl) ctrl.open();
+  }
+
   function focusPcbCanvasAt(xMm, yMm, spanMm) {
     const engine = getPcbCanvasEngine();
     if (!engine || !Number.isFinite(Number(xMm)) || !Number.isFinite(Number(yMm))) return;
@@ -827,6 +870,9 @@
       limits ? (String(limits.jWarnAMm2 ?? '') + '/' + String(limits.jErrorAMm2 ?? '')) : '',
       state.hoveredPatchId == null ? '' : String(state.hoveredPatchId),
       state.hoveredComponentRef || '',
+      physicsSearchHighlight && physicsSearchHighlight.boardToken === (state.boardToken || '')
+        ? (physicsSearchHighlight.kind + ':' + physicsSearchHighlight.name)
+        : '',
       _setDigest(state.selectedPatchIds),
       _setDigest(state.appliedPatchIds),
     ].join('|');
@@ -1124,6 +1170,22 @@
     }
     if (netSeen.size === 0 && state.analysis && state.analysis.summary && state.analysis.summary.net) {
       addNet(state.analysis.summary.net);
+    }
+    if (physicsSearchHighlight && physicsSearchHighlight.boardToken === (state.boardToken || '')) {
+      if (physicsSearchHighlight.kind === 'component') {
+        const ref = String(physicsSearchHighlight.name || '').trim();
+        if (ref) {
+          const existing = components.find((c) => c && c.ref === ref);
+          if (existing) {
+            existing.active = true;
+          } else {
+            compSeen.add(ref);
+            components.push({ ref, label: ref, active: true, priority: 10 });
+          }
+        }
+      } else if (physicsSearchHighlight.kind === 'net') {
+        addNet(physicsSearchHighlight.name);
+      }
     }
 
     const result = Object.freeze({ modifiedPoints, components, copperNets, copperSegments, vias });

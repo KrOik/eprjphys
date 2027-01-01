@@ -673,3 +673,230 @@ def test_backward_compatibility_pure_25d_and_scalar_heatsink_unchanged() -> None
     res = model.solve_with_joule()
     assert res.solid_results == {}
     assert res.heat_balance_error_w / 2.0 < 1.0e-6
+
+
+def _make_closed_box_solid3d(
+    x0: float,
+    y0: float,
+    z0: float,
+    x1: float,
+    y1: float,
+    z1: float,
+    *,
+    name: str = "box",
+    solid_id: int = 0,
+) -> Solid3D:
+    from eprjphys.solvers.collision_3d import _signed_tetrahedral_volume, check_solid_manifold
+
+    verts = np.array(
+        [
+            [x0, y0, z0],
+            [x1, y0, z0],
+            [x1, y1, z0],
+            [x0, y1, z0],
+            [x0, y0, z1],
+            [x1, y0, z1],
+            [x1, y1, z1],
+            [x0, y1, z1],
+        ],
+        dtype=np.float64,
+    )
+    faces = np.array(
+        [
+            (0, 2, 1), (0, 3, 2),
+            (0, 1, 5), (0, 5, 4),
+            (1, 2, 6), (1, 6, 5),
+            (2, 3, 7), (2, 7, 6),
+            (3, 0, 4), (3, 4, 7),
+            (4, 5, 6), (4, 6, 7),
+        ],
+        dtype=np.int64,
+    )
+    is_mf, _, _ = check_solid_manifold(verts, faces)
+    return Solid3D(
+        solid_id=solid_id,
+        vertices=verts,
+        faces=faces,
+        aabb_min=(x0, y0, z0),
+        aabb_max=(x1, y1, z1),
+        xy_area_mm2=(x1 - x0) * (y1 - y0),
+        signed_volume_mm3=_signed_tetrahedral_volume(verts, faces),
+        name=name,
+        is_manifold=is_mf,
+    )
+
+
+def test_vacuum_cold_wall_zero_power_radiation_for_solids_3d_and_voxel_network() -> None:
+    """0 W vacuum cold-wall benchmark: both solids_3d and voxel_network converge to T_rad = -270 C."""
+    from eprjphys.solvers.thermal_3d_mesh_voxel import Solid3DThermalSpec, SolidMaterialProps
+    from eprjphys.solvers.thermal_25d import build_thermal_material_props
+
+    layers, x_c, y_c, dx, dy, _ = _minimal_pcb_specs(20.0, 20.0, nx=4, ny=4, n_layers=1)
+    t_amb_c = 25.0
+    t_rad_c = -270.0
+    mats = build_thermal_material_props(
+        ambient_temp_c=t_amb_c,
+        convection="vacuum",
+        radiation=True,
+        emissivity=0.85,
+        radiation_sink_temp_c=t_rad_c,
+    )
+    solid_blk = ThermalSolid3DSpec(
+        name="vac_solid",
+        box_mm=(0.0, 0.0, 0.0, 10.0, 10.0, 2.0),
+        k_w_per_mk=100.0,
+        rho_cp_j_per_m3k=RHO_CP_ALUMINUM_J_PER_M3K,
+        emissivity=0.85,
+        voxel_size_mm=(5.0, 5.0, 2.0),
+    )
+    box_v = _make_closed_box_solid3d(10.0, 10.0, 0.0, 20.0, 20.0, 2.0, name="vac_vox", solid_id=1)
+    spec_v = Solid3DThermalSpec(
+        solids=(box_v,),
+        refdes="V_VAC",
+        power_w=0.0,
+        material_overrides={
+            "vac_vox": SolidMaterialProps(
+                "al", k_w_per_mk=100.0, rho_cp_j_per_m3k=RHO_CP_ALUMINUM_J_PER_M3K, emissivity=0.85
+            )
+        },
+        target_voxel_mm=5.0,
+    )
+
+    res = solve_thermal_25d(
+        layers,
+        x_c,
+        y_c,
+        dx,
+        dy,
+        ambient_temp_c=t_amb_c,
+        materials=mats,
+        solids_3d=(solid_blk,),
+        solid_3d_specs=(spec_v,),
+        rad_tol_c=1.0e-4,
+        rad_max_iter=40,
+    )
+    assert res.boundary_converged
+    assert res.mean_temp_c == pytest.approx(t_rad_c, abs=1.0e-3)
+    assert res.solid_results["vac_solid"].mean_temp_c == pytest.approx(t_rad_c, abs=1.0e-3)
+    assert res.solid_results["vac_solid"].peak_temp_c == pytest.approx(t_rad_c, abs=1.0e-3)
+    assert len(res.solid_3d_results) == 1
+    assert res.solid_3d_results[0].mean_temp_c == pytest.approx(t_rad_c, abs=1.0e-3)
+    assert res.solid_3d_results[0].peak_temp_c == pytest.approx(t_rad_c, abs=1.0e-3)
+    assert res.heat_balance_error_w < 1.0e-8
+
+
+def test_powered_stefan_boltzmann_half_voxel_radiation_for_solids_3d_and_voxel_network() -> None:
+    """Powered vacuum radiation matches exact Stefan-Boltzmann + half-voxel conduction resistance."""
+    from eprjphys.solvers.thermal_3d_mesh_voxel import (
+        Solid3DThermalSpec,
+        SolidMaterialProps,
+        TimInterfaceSpec,
+    )
+    from eprjphys.solvers.thermal_25d import (
+        CELSIUS_TO_KELVIN,
+        STEFAN_BOLTZMANN,
+        build_thermal_material_props,
+    )
+
+    # Single 10x10x4 mm low-k block (k=0.5 W/(m*K)) radiating in vacuum.
+    # For solids_3d: insulate sides and z_min so all power leaves through z_max (A = 1e-4 m^2).
+    lx_mm, ly_mm, lz_mm = 10.0, 10.0, 4.0
+    k_blk = 0.5
+    eps = 0.9
+    power_w = 0.25
+    t_amb_c = 25.0
+
+    layers, x_c, y_c, dx, dy, _ = _minimal_pcb_specs(lx_mm, ly_mm, nx=2, ny=2, n_layers=1)
+
+    for t_rad_c in (-150.0, 150.0):
+        mats = build_thermal_material_props(
+            ambient_temp_c=t_amb_c,
+            convection="vacuum",
+            radiation=True,
+            emissivity=eps,
+            radiation_sink_temp_c=t_rad_c,
+        )
+        t_rad_k = t_rad_c + CELSIUS_TO_KELVIN
+
+        # 1) solids_3d: single z-voxel, only z_max radiates -> exact T_center = T_surf + q'' * (dz / (2*k))
+        area_top_m2 = (lx_mm * 1.0e-3) * (ly_mm * 1.0e-3)
+        r_half = (0.5 * lz_mm * 1.0e-3) / k_blk
+        t_surf_exact_k = (t_rad_k**4 + power_w / (eps * STEFAN_BOLTZMANN * area_top_m2)) ** 0.25
+        t_center_exact_c = (t_surf_exact_k - CELSIUS_TO_KELVIN) + (power_w / area_top_m2) * r_half
+
+        solid_s = ThermalSolid3DSpec(
+            name="rad_1d",
+            box_mm=(0.0, 0.0, 0.0, lx_mm, ly_mm, lz_mm),
+            k_w_per_mk=k_blk,
+            rho_cp_j_per_m3k=RHO_CP_ALUMINUM_J_PER_M3K,
+            emissivity=eps,
+            adiabatic_faces=frozenset({"x_min", "x_max", "y_min", "y_max", "z_min"}),
+            heat_patches=(
+                SolidHeatPatch(
+                    name="src",
+                    power_w=power_w,
+                    box_mm=(0.0, 0.0, 0.0, lx_mm, ly_mm, lz_mm),
+                    face="z_min",
+                ),
+            ),
+            voxel_size_mm=(lx_mm, ly_mm, lz_mm),
+        )
+        res_s = solve_thermal_25d(
+            layers,
+            x_c,
+            y_c,
+            dx,
+            dy,
+            ambient_temp_c=t_amb_c,
+            materials=mats,
+            solids_3d=(solid_s,),
+            rad_tol_c=1.0e-6,
+            rad_max_iter=40,
+        )
+        assert res_s.boundary_converged
+        assert res_s.solid_results["rad_1d"].mean_temp_c == pytest.approx(
+            t_center_exact_c, abs=1.0e-3
+        )
+        assert res_s.solid_results["rad_1d"].radiation_heat_w == pytest.approx(power_w, rel=1.0e-6)
+        assert res_s.solid_results["rad_1d"].convection_heat_w == pytest.approx(0.0, abs=1.0e-12)
+        assert res_s.heat_balance_error_w < 1.0e-6 * power_w
+
+        # 2) voxel_network (Solid3DThermalSpec): single 10x10x10 mm cube isolated from PCB by
+        #    ultra-high TIM resistance so all power radiates from its 5 exposed faces (top + 4 sides).
+        cube_mm = 10.0
+        box_v = _make_closed_box_solid3d(0.0, 0.0, 0.0, cube_mm, cube_mm, cube_mm, name="rad_cube", solid_id=1)
+        spec_v = Solid3DThermalSpec(
+            solids=(box_v,),
+            refdes="V_RAD",
+            power_w=power_w,
+            tim=TimInterfaceSpec(thickness_mm=1.0, k_w_per_mk=1.0e-9, contact_resistance_k_per_w=1.0e9),
+            material_overrides={
+                "rad_cube": SolidMaterialProps(
+                    "lowk", k_w_per_mk=k_blk, rho_cp_j_per_m3k=2.0e6, emissivity=eps
+                )
+            },
+            target_voxel_mm=cube_mm,
+        )
+        res_v = solve_thermal_25d(
+            layers,
+            x_c,
+            y_c,
+            dx,
+            dy,
+            ambient_temp_c=t_amb_c,
+            materials=mats,
+            solid_3d_specs=(spec_v,),
+            rad_tol_c=1.0e-6,
+            rad_max_iter=40,
+        )
+        assert res_v.boundary_converged
+        assert len(res_v.solid_3d_results) == 1
+        # 5 identical exposed faces of area (10mm)^2 and half-voxel thickness 5mm
+        area_5_m2 = 5.0 * (cube_mm * 1.0e-3) ** 2
+        r_half_cube = (0.5 * cube_mm * 1.0e-3) / k_blk
+        t_surf_cube_k = (t_rad_k**4 + power_w / (eps * STEFAN_BOLTZMANN * area_5_m2)) ** 0.25
+        t_center_cube_c = (t_surf_cube_k - CELSIUS_TO_KELVIN) + (power_w / area_5_m2) * r_half_cube
+        assert res_v.solid_3d_results[0].mean_temp_c == pytest.approx(t_center_cube_c, abs=2.0e-2)
+        assert res_v.solid_3d_results[0].heat_to_ambient_w == pytest.approx(power_w, rel=1.0e-3)
+        assert res_v.heat_balance_error_w < 1.0e-6 * power_w
+

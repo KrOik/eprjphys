@@ -107,13 +107,78 @@ describe('CanvasScaleController math & validation helpers', () => {
     expect(CanvasScaleController.computeLogFloor([100, 100], 100)).toBeCloseTo(0.1, 8);
   });
 
-  test('validateManualBounds rejects Min >= Max, non-numeric, and max <= 0 in log mode', () => {
-    expect(CanvasScaleController.validateManualBounds('10', '10', false).ok).toBe(false);
+  test('validateManualBounds rejects Min >= Max, non-numeric, and min/max <= 0 in log mode with Chinese copy', () => {
+    const eq = CanvasScaleController.validateManualBounds('10', '10', false);
+    expect(eq.ok).toBe(false);
+    expect(eq.error).toBe('下限须严格小于上限');
+    expect(eq.error).not.toContain('Min < Max');
+
     expect(CanvasScaleController.validateManualBounds('20', '10', false).ok).toBe(false);
     expect(CanvasScaleController.validateManualBounds('abc', '10', false).ok).toBe(false);
     expect(CanvasScaleController.validateManualBounds('', '10', false).ok).toBe(false);
-    expect(CanvasScaleController.validateManualBounds('-5', '0', true).ok).toBe(false);
-    expect(CanvasScaleController.validateManualBounds('0', '50', true)).toMatchObject({ ok: true, min: 0, max: 50 });
+    expect(CanvasScaleController.validateManualBounds('0', '50', false)).toMatchObject({ ok: true, min: 0, max: 50 });
+
+    const negBoth = CanvasScaleController.validateManualBounds('-5', '0', true);
+    expect(negBoth.ok).toBe(false);
+    expect(negBoth.error).toContain('大于 0');
+
+    const zeroMin = CanvasScaleController.validateManualBounds('0', '50', true);
+    expect(zeroMin.ok).toBe(false);
+    expect(zeroMin.error).toContain('大于 0');
+
+    const negMin = CanvasScaleController.validateManualBounds('-1', '50', true);
+    expect(negMin.ok).toBe(false);
+
+    expect(CanvasScaleController.validateManualBounds('0.5', '50', true)).toMatchObject({ ok: true, min: 0.5, max: 50, error: '' });
+  });
+
+  test('resolveScaleState emits Chinese log badge only when effectiveLog is true and returns logFallbackReason on fallback', () => {
+    const baseState = {
+      rangeMode: 'auto',
+      manualMin: null,
+      manualMax: null,
+      logScale: true,
+      opacity: null,
+      paletteId: CanvasScaleController.DEFAULT_PALETTE_ID,
+    };
+
+    // Valid positive field starting at 0 -> auto mode uses computeLogFloor and enables effectiveLog
+    const posRes = CanvasScaleController.resolveScaleState(baseState, {
+      fieldArr: [0, 0.5, 10],
+      rawMin: 0,
+      rawMax: 10,
+      hasData: true,
+      defaultOpacity: 0.58,
+    });
+    expect(posRes.logScale).toBe(true);
+    expect(posRes.wantLog).toBe(true);
+    expect(posRes.logFallbackReason).toBe('');
+    expect(posRes.badgeText).toBe('对数');
+    expect(posRes.isCustom).toBe(true);
+
+    // Non-positive field -> linear fallback, no log badge, non-empty fallback reason
+    const nonPosRes = CanvasScaleController.resolveScaleState(baseState, {
+      fieldArr: [-5, -1, 0],
+      rawMin: -5,
+      rawMax: 0,
+      hasData: true,
+      defaultOpacity: 0.58,
+    });
+    expect(nonPosRes.logScale).toBe(false);
+    expect(nonPosRes.wantLog).toBe(true);
+    expect(nonPosRes.logFallbackReason).toContain('回退为线性刻度');
+    expect(nonPosRes.badgeText).toBe('');
+    expect(nonPosRes.isCustom).toBe(false);
+
+    // Manual mode with non-positive lower bound does not silently clamp with computeLogFloor
+    const manualNonPos = CanvasScaleController.resolveScaleState(
+      { ...baseState, rangeMode: 'manual', manualMin: 0, manualMax: 50 },
+      { fieldArr: [0, 1, 50], rawMin: 0, rawMax: 50, hasData: true, defaultOpacity: 0.58 },
+    );
+    expect(manualNonPos.logScale).toBe(false);
+    expect(manualNonPos.vmin).toBe(0);
+    expect(manualNonPos.badgeText).toBe('手动');
+    expect(manualNonPos.logFallbackReason).toContain('回退为线性刻度');
   });
 });
 
@@ -217,10 +282,12 @@ describe('Physics canvas scale popover integration', () => {
     minInput.dispatchEvent(new Event('input', { bubbles: true }));
     const errEl = pop.querySelector('[data-scale-error]');
     expect(errEl.hidden).toBe(false);
-    expect(errEl.textContent).toContain('Min < Max');
+    expect(errEl.textContent).toContain('下限须严格小于上限');
+    expect(errEl.textContent).not.toContain('Min < Max');
     plot = scalarPlot(hmTop);
     expect(plot.vmin).toBe(5);
     expect(plot.vmax).toBe(40);
+    expect(document.querySelector('#btnPhyScale .scale-pop-badge').textContent).toBe('手动·对数');
 
     // Legend pointer shows overflow when hovered value exceeds manual vmax
     state.plotRect = { engine: { overlay: plot } };
@@ -427,6 +494,132 @@ describe('Physics canvas scale popover integration', () => {
     expect(legendMin.textContent).toContain('mV');
     expect(legendMax.textContent).toContain('25');
     expect(legendMax.textContent).toContain('mV');
+  });
+
+  test('unifies Chinese labels, syncs axis UI and inline notice on linear fallback, and clears notice on recovery/linear/reset', () => {
+    mountPhysicsDom();
+    const renderSpy = vi.fn();
+    vi.stubGlobal('scheduleHeatmapRender', renderSpy);
+
+    const nonPosHm = { layer: 'Top', nx: 2, ny: 2, drop_mv: [0, 0, 0, 0], j_a_mm2: [0, 0, 0, 0], temp_c: [-10, 0] };
+    const posHm = { layer: 'Top', nx: 2, ny: 2, drop_mv: [0, 2, 5, 10], j_a_mm2: [0, 1, 2, 3], temp_c: [25, 60] };
+    state.analysis = { summary: { net: 'GND' }, heatmaps: [nonPosHm] };
+    state.activeMode = 'drop_mv';
+
+    scalarPlot(nonPosHm);
+    document.getElementById('btnPhyScale').click();
+    const pop = document.getElementById('phyScalePopover');
+
+    // Verify unified Chinese control copy
+    expect(pop.querySelector('[data-scale-range="auto"]').textContent).toBe('自动');
+    expect(pop.querySelector('[data-scale-range="p98"]').textContent).toBe('P2-P98');
+    expect(pop.querySelector('[data-scale-range="manual"]').textContent).toBe('手动');
+    expect(pop.querySelector('[data-scale-axis="linear"]').textContent).toBe('线性');
+    expect(pop.querySelector('[data-scale-axis="log"]').textContent).toBe('对数');
+    const numLabels = Array.from(pop.querySelectorAll('.scale-num-field span')).map((el) => el.textContent);
+    expect(numLabels).toEqual(['下限', '上限']);
+
+    const linearBtn = pop.querySelector('[data-scale-axis="linear"]');
+    const logBtn = pop.querySelector('[data-scale-axis="log"]');
+    const noticeEl = /** @type {HTMLElement} */ (pop.querySelector('[data-scale-notice]'));
+    const badge = /** @type {HTMLElement} */ (document.querySelector('#btnPhyScale .scale-pop-badge'));
+    expect(noticeEl.getAttribute('role')).toBe('status');
+    expect(noticeEl.hidden).toBe(true);
+
+    // Click Log on non-positive field -> falls back to linear, notice visible, Linear stays active, no Log badge
+    logBtn.click();
+    scalarPlot(nonPosHm);
+    expect(nonPosHm.logScale).toBe(false);
+    expect(linearBtn.classList.contains('active')).toBe(true);
+    expect(linearBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(logBtn.classList.contains('active')).toBe(false);
+    expect(logBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(noticeEl.hidden).toBe(false);
+    expect(noticeEl.textContent).toContain('回退为线性刻度');
+    expect(badge.hidden).toBe(true);
+    expect(badge.textContent).toBe('');
+    expect(document.getElementById('btnPhyScale').classList.contains('is-active')).toBe(false);
+
+    // Loading positive field data immediately activates Log and clears notice
+    state.analysis = { summary: { net: 'VCC' }, heatmaps: [posHm] };
+    scalarPlot(posHm);
+    expect(posHm.logScale).toBe(true);
+    expect(logBtn.classList.contains('active')).toBe(true);
+    expect(logBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(linearBtn.classList.contains('active')).toBe(false);
+    expect(noticeEl.hidden).toBe(true);
+    expect(badge.hidden).toBe(false);
+    expect(badge.textContent).toBe('对数');
+
+    // Back to non-positive field -> fallback notice reappears; clicking Linear clears it immediately
+    state.analysis = { summary: { net: 'GND' }, heatmaps: [nonPosHm] };
+    scalarPlot(nonPosHm);
+    expect(noticeEl.hidden).toBe(false);
+    linearBtn.click();
+    expect(noticeEl.hidden).toBe(true);
+    expect(linearBtn.classList.contains('active')).toBe(true);
+
+    // Re-trigger fallback, then click Reset -> clears notice immediately
+    logBtn.click();
+    scalarPlot(nonPosHm);
+    expect(noticeEl.hidden).toBe(false);
+    pop.querySelector('[data-scale-reset]').click();
+    expect(noticeEl.hidden).toBe(true);
+    expect(linearBtn.classList.contains('active')).toBe(true);
+  });
+
+  test('blocks manual log toggle when bounds are non-positive without mutating state or emitting change', () => {
+    mountPhysicsDom();
+    const renderSpy = vi.fn();
+    vi.stubGlobal('scheduleHeatmapRender', renderSpy);
+
+    const hm = { layer: 'Top', nx: 2, ny: 2, drop_mv: [0, 5, 10, 20] };
+    state.analysis = { summary: { net: 'VCC' }, heatmaps: [hm] };
+    state.activeMode = 'drop_mv';
+
+    scalarPlot(hm);
+    document.getElementById('btnPhyScale').click();
+    const pop = document.getElementById('phyScalePopover');
+    const ctrl = getPhysicsScaleController();
+
+    // Switch to manual mode with min=0, max=20 (valid in linear mode)
+    pop.querySelector('[data-scale-range="manual"]').click();
+    const minInput = /** @type {HTMLInputElement} */ (pop.querySelector('[data-scale-min]'));
+    const maxInput = /** @type {HTMLInputElement} */ (pop.querySelector('[data-scale-max]'));
+    minInput.value = '0';
+    maxInput.value = '20';
+    maxInput.dispatchEvent(new Event('input', { bubbles: true }));
+    scalarPlot(hm);
+
+    renderSpy.mockClear();
+
+    const linearBtn = pop.querySelector('[data-scale-axis="linear"]');
+    const logBtn = pop.querySelector('[data-scale-axis="log"]');
+    const errEl = /** @type {HTMLElement} */ (pop.querySelector('[data-scale-error]'));
+    const badge = /** @type {HTMLElement} */ (document.querySelector('#btnPhyScale .scale-pop-badge'));
+
+    // Attempt to switch to Log while min === 0 -> blocked
+    logBtn.click();
+    expect(ctrl.getState('drop_mv').logScale).toBe(false);
+    expect(renderSpy).not.toHaveBeenCalled();
+    expect(errEl.hidden).toBe(false);
+    expect(errEl.textContent).toContain('大于 0');
+    expect(linearBtn.classList.contains('active')).toBe(true);
+    expect(logBtn.classList.contains('active')).toBe(false);
+    expect(badge.textContent).toBe('手动');
+
+    // Fix lower bound to positive value, then toggle Log -> succeeds
+    minInput.value = '1';
+    minInput.dispatchEvent(new Event('input', { bubbles: true }));
+    renderSpy.mockClear();
+    logBtn.click();
+    expect(ctrl.getState('drop_mv').logScale).toBe(true);
+    expect(renderSpy).toHaveBeenCalledTimes(1);
+    expect(errEl.hidden).toBe(true);
+    scalarPlot(hm);
+    expect(hm.logScale).toBe(true);
+    expect(logBtn.classList.contains('active')).toBe(true);
+    expect(badge.textContent).toBe('手动·对数');
   });
 });
 
