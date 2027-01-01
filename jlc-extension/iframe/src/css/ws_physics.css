@@ -1240,6 +1240,7 @@ canvas.is-probe-mode {
   line-height: 1;
   font-weight: var(--fw-strong);
 }
+.scale-pop-badge[hidden] { display: none; }
 
 .scale-pop {
   position: fixed;
@@ -1341,6 +1342,10 @@ canvas.is-probe-mode {
   background: var(--bg-control);
   color: var(--text-secondary);
 }
+.scale-num-field span {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
 .scale-num-field input {
   width: 100%;
   min-width: 0;
@@ -1371,6 +1376,13 @@ canvas.is-probe-mode {
   font-size: var(--fs-meta);
   line-height: 1.35;
 }
+.scale-pop-error[hidden] { display: none; }
+.scale-pop-notice {
+  color: var(--verdict-warn-fg);
+  font-size: var(--fs-meta);
+  line-height: 1.35;
+}
+.scale-pop-notice[hidden] { display: none; }
 .scale-pop-slider {
   width: 100%;
   margin: 0;
