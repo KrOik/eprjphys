@@ -601,5 +601,81 @@ def shared_bridge_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]
     from bridge_helpers import running_bridge
 
     cache_root = tmp_path_factory.mktemp("shared_bridge")
-    with running_bridge(cache_root) as base_url:
+    with running_bridge(
+        cache_root,
+        allowed_repo_roots=(tmp_path_factory.getbasetemp(),),
+    ) as base_url:
         yield base_url
+
+
+@pytest.fixture(scope="session")
+def synthetic_multi_rev_mcu_board(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Session-scoped multi-revision + multi-hop MCU synthetic ``.epro2`` archive."""
+    from helpers.synthetic_epro2 import build_multi_rev_mcu_epro2
+
+    root = tmp_path_factory.mktemp("synthetic_epro2_mcu")
+    return build_multi_rev_mcu_epro2(root / "synthetic_multi_rev_mcu.epro2")
+
+
+@pytest.fixture(scope="session")
+def synthetic_isolated_power_board(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Session-scoped isolated-power + optocoupler synthetic ``.epro2`` archive."""
+    from helpers.synthetic_epro2 import build_isolated_power_epro2
+
+    root = tmp_path_factory.mktemp("synthetic_epro2_iso")
+    return build_isolated_power_epro2(root / "synthetic_isolated_power.epro2")
+
+
+@pytest.fixture(scope="session")
+def synthetic_fpga_buck_hdmi_board(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Session-scoped multi-buck FPGA + HDMI ESD synthetic ``.epro2`` archive."""
+    from helpers.synthetic_epro2 import build_fpga_buck_hdmi_epro2
+
+    root = tmp_path_factory.mktemp("synthetic_epro2_fpga")
+    return build_fpga_buck_hdmi_epro2(root / "synthetic_fpga_buck_hdmi.epro2")
+
+
+@pytest.fixture(scope="session")
+def synthetic_scaled_soc_board(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Session-scoped scaled SoC (>100 nodes, >30 power stages) synthetic ``.epro2`` archive."""
+    from helpers.synthetic_epro2 import build_scaled_soc_epro2
+
+    root = tmp_path_factory.mktemp("synthetic_epro2_soc")
+    return build_scaled_soc_epro2(root / "synthetic_scaled_soc.epro2")
+
+
+@pytest.fixture(scope="session")
+def synthetic_thermal_catalog_board(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Session-scoped schematic-annotated catalog MPN synthetic ``.epro2`` archive."""
+    from helpers.synthetic_epro2 import build_thermal_catalog_epro2
+
+    root = tmp_path_factory.mktemp("synthetic_epro2_tcat")
+    return build_thermal_catalog_epro2(root / "synthetic_thermal_catalog.epro2")
+
+
+@pytest.fixture(scope="session")
+def synthetic_autofill_boards(tmp_path_factory: pytest.TempPathFactory) -> list[Path]:
+    """Session-scoped 6-board synthetic ``.epro2`` corpus for converter & thermal autofill."""
+    from helpers.synthetic_epro2 import build_autofill_corpus_epro2s
+
+    root = tmp_path_factory.mktemp("synthetic_epro2_autofill")
+    return build_autofill_corpus_epro2s(root)
+
+
+@pytest.fixture(scope="session")
+def synthetic_routed_unrouted_pair(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+    """Session-scoped routed and unrouted ``.epro2`` board pair with identical pads."""
+    from helpers.synthetic_epro2 import build_routed_unrouted_pair
+
+    root = tmp_path_factory.mktemp("synthetic_epro2_ratlines")
+    return build_routed_unrouted_pair(root)
+
+
+@pytest.fixture(scope="session")
+def synthetic_eval_manifest(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Session-scoped synthetic eval manifest with high-speed diff pairs and probe entries."""
+    from helpers.synthetic_epro2 import build_synthetic_eval_manifest
+
+    root = tmp_path_factory.mktemp("synthetic_eval_manifest")
+    return build_synthetic_eval_manifest(root)
+

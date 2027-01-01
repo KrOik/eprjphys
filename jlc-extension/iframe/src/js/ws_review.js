@@ -45,6 +45,7 @@
         Bus: typeof Bus !== 'undefined' ? Bus : null,
         vcsCurrentDiff: typeof vcsCurrentDiff === 'function' ? vcsCurrentDiff : () => null,
         getCanvasControls: typeof getCanvasControls === 'function' ? getCanvasControls : null,
+        locateTarget: typeof locateTarget === 'function' ? locateTarget : null,
       };
       return o ? Object.assign(base, o) : base;
     }
@@ -64,7 +65,7 @@
 
     const revUi = {
       panel: null,
-      activeTab: 'ecn', // 'ecn' | 'physics' | 'bom' | 'reviews'
+      activeTab: 'ecn', // 'ecn' | 'schematic' | 'physics' | 'bom' | 'reviews'
       drawerCollapsed: false,
       filtersCollapsed: false,
       drawerSplitter: null,
@@ -72,6 +73,11 @@
       pinMode: false,
       pendingPin: null,
       ecnQuery: '',
+      schQuery: '',
+      schSheet: 'all',
+      schKind: 'all', // 'all' | 'added' | 'removed' | 'modified'
+      selectedSchId: null,
+      schSearchTimer: null,
       bomQuery: '',
       bomDomain: 'all', // 'all' | 'bom' | 'placement' | 'netlist'
       bomKind: 'all', // 'all' | 'added' | 'removed' | 'modified'
@@ -91,10 +97,12 @@
       dragStart: { x: 0, y: 0, ox: 0, oy: 0 },
       rafId: null,
       blinkTimerId: null,
+      disposeBlinkEnvListeners: null,
       tokens: null,
       themeRev: 0,
       selectedEcnId: null,
       selectedPinId: null,
+      inspectorFingerprint: null,
       disposeCanvasInteraction: null,
       invalidateRects: null,
       cache: {
@@ -115,6 +123,26 @@
     const geomBoundsCache = new WeakMap();
     const diffOverlayBoundsCache = new WeakMap();
     const diffSpatialCache = new WeakMap();
+    const diffFingerprintIds = new WeakMap();
+    let nextDiffFingerprintId = 1;
+
+    function getDiffFingerprintId(diff) {
+      if (!diff || typeof diff !== 'object') return 0;
+      let id = diffFingerprintIds.get(diff);
+      if (!id) {
+        id = nextDiffFingerprintId++;
+        diffFingerprintIds.set(diff, id);
+      }
+      return id;
+    }
+
+    function safeJsonFingerprint(val) {
+      try {
+        return JSON.stringify(val);
+      } catch (_e) {
+        return '';
+      }
+    }
 
     function computeDiffSpatialBbox(diff) {
       let minX = Infinity;
@@ -802,6 +830,7 @@
     function categoryZh(cat) {
       const map = {
         bom: 'BOM',
+        schematic: '原理图',
         placement: '布局',
         netlist: '网表',
         routing: '布线',
@@ -966,8 +995,8 @@
         showBanner('请先运行当前版本的对比，再导出 ECN。', 'warn');
         return;
       }
-      const bLbl = String(state.vcs.diffBaseRef).slice(0, 12).replace(/[^a-zA-Z0-9._-]/g, '_');
-      const hLbl = String(state.vcs.diffHeadRef).slice(0, 12).replace(/[^a-zA-Z0-9._-]/g, '_');
+      const bLbl = formatRefFilenameSegment(state.vcs.diffBaseRef);
+      const hLbl = formatRefFilenameSegment(state.vcs.diffHeadRef);
       const fname = 'eprjphys_ecn_' + bLbl + '_vs_' + hLbl + '.csv';
       downloadTextBlob(buildEcnCsv(diff), fname, 'text/csv;charset=utf-8');
       showBanner('ECN 变更表已导出：' + fname, 'ok');
@@ -1216,12 +1245,8 @@
         showBanner('请先运行当前版本的对比，再导出 BOM 与网表变更。', 'warn');
         return;
       }
-      const sanitizeRef = (ref) => String(ref || '')
-        .replace(/^refs\/(heads|tags)\//, '')
-        .slice(0, 24)
-        .replace(/[^a-zA-Z0-9._-]/g, '_');
-      const bLbl = sanitizeRef(state.vcs.diffBaseRef);
-      const hLbl = sanitizeRef(state.vcs.diffHeadRef);
+      const bLbl = formatRefFilenameSegment(state.vcs.diffBaseRef);
+      const hLbl = formatRefFilenameSegment(state.vcs.diffHeadRef);
       const suffix = opts && opts.all ? '_all' : '';
       const fname = 'eprjphys_bom_' + bLbl + '_vs_' + hLbl + suffix + '.csv';
       downloadTextBlob(buildBomNetlistCsv(diff, opts), fname, 'text/csv;charset=utf-8');
@@ -1355,7 +1380,7 @@
       if (!bbox || bbox.length !== 4) return;
       const pad = Math.max(2.0, 0.4 * Math.max(bbox[2] - bbox[0], bbox[3] - bbox[1]));
       fitBbox([bbox[0] - pad, bbox[1] - pad, bbox[2] + pad, bbox[3] + pad], true);
-      d.AppStore.patchVcs({ diffFocusBox: bbox });
+      d.AppStore.patchVcs({ diffFocusBox: bbox }, { silent: true });
     }
 
     function worldToScreen(wx, wy, h) {
@@ -2358,6 +2383,31 @@
       });
     }
 
+    function syncBlinkControls(panelEl) {
+      const root = panelEl || revUi.panel;
+      if (!root) return;
+      const playing = Boolean(state.vcs.blinkPlaying);
+      const toggleBtn = root.querySelector('#wsRevBlinkToggle');
+      if (toggleBtn) {
+        toggleBtn.textContent = playing ? '暂停' : '播放';
+        toggleBtn.setAttribute('aria-pressed', playing ? 'true' : 'false');
+      }
+      const clampedHz = BlinkUtils.clampBlinkHz(state.vcs.blinkHz);
+      const hzInput = root.querySelector('#wsRevBlinkHz');
+      if (hzInput) {
+        hzInput.value = BlinkUtils.formatBlinkHzValue(clampedHz);
+      }
+      const hzVal = root.querySelector('#wsRevBlinkHzVal');
+      if (hzVal) {
+        hzVal.textContent = BlinkUtils.formatBlinkHz(clampedHz);
+      }
+      const badge = root.querySelector('#wsRevBlinkRole');
+      if (badge) {
+        badge.textContent = state.vcs.blinkShowHead ? 'B' : 'A';
+        badge.className = 'eds-role-badge ' + (state.vcs.blinkShowHead ? 'role-b' : 'role-a');
+      }
+    }
+
     function stopBlinkLoop() {
       if (revUi.blinkTimerId != null) {
         clearInterval(revUi.blinkTimerId);
@@ -2365,19 +2415,64 @@
       }
     }
 
+    function pauseBlinkPlayback() {
+      if (state.vcs.blinkPlaying) {
+        resolveDeps().AppStore.patchVcs({ blinkPlaying: false }, { silent: true });
+      }
+      stopBlinkLoop();
+      syncBlinkControls(revUi.panel);
+    }
+
+    function stepBlinkFrame() {
+      const nextShowHead = !state.vcs.blinkShowHead;
+      resolveDeps().AppStore.patchVcs({ blinkShowHead: nextShowHead }, { silent: true });
+      syncBlinkControls(revUi.panel);
+      scheduleDraw();
+    }
+
+    function bindBlinkEnvListeners() {
+      revUi.disposeBlinkEnvListeners?.();
+      const unsubMotion = BlinkUtils.subscribeReducedMotion((matches) => {
+        if (matches) pauseBlinkPlayback();
+      });
+      const onVisibilityChange = () => {
+        if (typeof document !== 'undefined' && document.hidden) {
+          pauseBlinkPlayback();
+        }
+      };
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', onVisibilityChange);
+      }
+      revUi.disposeBlinkEnvListeners = () => {
+        unsubMotion();
+        if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+          document.removeEventListener('visibilitychange', onVisibilityChange);
+        }
+      };
+    }
+
     function startBlinkLoop() {
       if ((state.vcs.diffMode || 'overlay') !== 'blink' || !state.vcs.blinkPlaying) {
         stopBlinkLoop();
         return;
       }
+      if (typeof document !== 'undefined' && document.hidden) {
+        pauseBlinkPlayback();
+        return;
+      }
       if (revUi.blinkTimerId != null) return;
+      resolveDeps().AppStore.patchVcs({ lastBlinkTick: performance.now() }, { silent: true });
       revUi.blinkTimerId = setInterval(() => {
         if (Router.current() !== 'review' || state.vcs.diffMode !== 'blink' || !state.vcs.blinkPlaying) {
           stopBlinkLoop();
           return;
         }
+        if (typeof document !== 'undefined' && document.hidden) {
+          pauseBlinkPlayback();
+          return;
+        }
         const now = performance.now();
-        const intervalMs = 500 / Math.max(0.25, state.vcs.blinkHz || 1.5);
+        const intervalMs = BlinkUtils.blinkHalfCycleMs(state.vcs.blinkHz);
         if (now - (state.vcs.lastBlinkTick || 0) >= intervalMs) {
           resolveDeps().AppStore.patchVcs({
             lastBlinkTick: now,
@@ -2498,7 +2593,7 @@
       if (shouldFocus && found.bbox_mm) {
         focusBbox(found.bbox_mm);
       } else if (found.bbox_mm) {
-        resolveDeps().AppStore.patchVcs({ diffFocusBox: found.bbox_mm });
+        resolveDeps().AppStore.patchVcs({ diffFocusBox: found.bbox_mm }, { silent: true });
       }
       updateSelectedTableRow();
       updateEcnStepperUi();
@@ -2654,6 +2749,154 @@
         const trigger = tr.querySelector('button[data-ecn-trigger]');
         if (trigger) trigger.setAttribute('aria-pressed', String(isSelected));
       });
+      revUi.panel.querySelectorAll('tr[data-sch-id]').forEach((tr) => {
+        const isSelected = tr.getAttribute('data-sch-id') === revUi.selectedSchId;
+        tr.classList.toggle('selected', isSelected);
+        const trigger = tr.querySelector('button[data-sch-trigger]');
+        if (trigger) trigger.setAttribute('aria-pressed', String(isSelected));
+      });
+    }
+
+    function getSchematicDiffSection(diff) {
+      const sd = diff && diff.schematic_diff;
+      if (!sd || typeof sd !== 'object') {
+        return {
+          available: false,
+          status: 'unavailable',
+          status_reason: '当前对比版本不包含原理图（.esch2）文件。',
+          sheets: [],
+          items: [],
+          summary: { total_changes: 0, added: 0, removed: 0, modified: 0 },
+        };
+      }
+      return sd;
+    }
+
+    function getSchematicChangeCount(diff) {
+      const sd = diff && diff.schematic_diff;
+      if (!sd || typeof sd !== 'object') return 0;
+      if (sd.summary && Number.isFinite(Number(sd.summary.total_changes))) {
+        return Number(sd.summary.total_changes);
+      }
+      return Array.isArray(sd.items) ? sd.items.length : 0;
+    }
+
+    function getFilteredSchematicItems(diff) {
+      const sd = getSchematicDiffSection(diff);
+      const allItems = Array.isArray(sd.items) ? sd.items : [];
+      const sheetFilter = revUi.schSheet || 'all';
+      const kindFilter = revUi.schKind || 'all';
+      const q = String(revUi.schQuery || '').trim().toLowerCase();
+      const filtered = allItems.filter((item) => {
+        if (sheetFilter !== 'all' && item.sheet_name !== sheetFilter) return false;
+        if (kindFilter !== 'all' && item.change_kind !== kindFilter) return false;
+        if (!q) return true;
+        const matchLabel = item.pcb_match && item.pcb_match.label ? item.pcb_match.label : '';
+        return [
+          item.id,
+          item.sheet_name,
+          item.entity,
+          item.change_type,
+          item.refdes,
+          item.net,
+          item.base_value,
+          item.head_value,
+          item.detail,
+          matchLabel,
+        ].filter(Boolean).join(' ').toLowerCase().includes(q);
+      });
+      return { sd, allItems, filtered };
+    }
+
+    function schematicChangeTypeLabel(item) {
+      const map = {
+        value_modified: 'Value Modified',
+        symbol_modified: 'Symbol Modified',
+        symbol_added: 'Symbol Added',
+        symbol_removed: 'Symbol Removed',
+        power_flag_added: 'Power Added',
+        power_flag_removed: 'Power Removed',
+        pin_net_reassigned: 'Pin Net Reassigned',
+        label_added: 'Label Added',
+        label_removed: 'Label Removed',
+        port_added: 'Port Added',
+        port_removed: 'Port Removed',
+        no_connect_added: 'NC Added',
+        no_connect_removed: 'NC Removed',
+      };
+      return map[item && item.change_type] || (item && item.change_kind) || 'modified';
+    }
+
+    function selectSchematicItemById(schId, shouldFocus = true) {
+      const diff = vcsCurrentDiff();
+      const sd = getSchematicDiffSection(diff);
+      const items = Array.isArray(sd.items) ? sd.items : [];
+      const found = items.find((item) => item.id === schId) || null;
+      if (!found) return false;
+
+      revUi.selectedSchId = found.id;
+      const match = found.pcb_match || {};
+      const matched = Boolean(match.matched);
+
+      let selectedEcn = false;
+      if (found.ecn_id) {
+        selectedEcn = selectEcnById(found.ecn_id, shouldFocus);
+      }
+      if (!selectedEcn && matched) {
+        const target = match.refdes || match.net || found.refdes || found.net;
+        if (target) {
+          selectedEcn = resolveDeepSelect(target);
+        }
+      }
+      if (matched) {
+        const iso = ensureIsolationState();
+        if (selectedEcn) {
+          iso.active = true;
+          iso.source = 'ecn';
+          updateIsolationUi();
+          invalidateOffscreenCaches(false);
+        }
+        if (shouldFocus && Array.isArray(match.bbox_mm) && match.bbox_mm.length === 4) {
+          focusBbox(match.bbox_mm);
+        }
+      }
+      updateSelectedTableRow();
+      scheduleDraw();
+      return true;
+    }
+
+    function locateSchematicItemInEda(schId) {
+      const diff = vcsCurrentDiff();
+      const sd = getSchematicDiffSection(diff);
+      const items = Array.isArray(sd.items) ? sd.items : [];
+      const found = items.find((item) => item.id === schId) || null;
+      if (!found) return Promise.resolve(false);
+      const match = found.pcb_match || {};
+      if (!match.matched) return Promise.resolve(false);
+
+      const d = resolveDeps();
+      const locateFn = typeof d.locateTarget === 'function'
+        ? d.locateTarget
+        : (typeof locateTarget === 'function' ? locateTarget : null);
+      if (!locateFn) return Promise.resolve(false);
+
+      const bb = Array.isArray(match.bbox_mm) && match.bbox_mm.length === 4 ? match.bbox_mm : null;
+      const cx = bb ? 0.5 * (Number(bb[0]) + Number(bb[2])) : null;
+      const cy = bb ? 0.5 * (Number(bb[1]) + Number(bb[3])) : null;
+      const refdes = match.refdes || found.refdes || '';
+      const net = match.net || found.net || '';
+      const payload = {
+        refdes: refdes || undefined,
+        component: refdes || undefined,
+        net: net || undefined,
+        layer: match.layer || undefined,
+        bbox_mm: bb || undefined,
+        x_mm: cx != null && Number.isFinite(cx) ? cx : undefined,
+        y_mm: cy != null && Number.isFinite(cy) ? cy : undefined,
+        label: found.entity + ' (' + found.sheet_name + ')',
+      };
+      const kind = match.target_kind === 'net' ? 'net' : 'component';
+      return Promise.resolve(locateFn(payload, { kind, mode: 'eda', net }));
     }
 
     async function runReviewDiff(opts) {
@@ -2984,6 +3227,105 @@
       '</div>';
     }
 
+    function renderSchematicDrawerHtml(diff) {
+      const { sd, allItems, filtered } = getFilteredSchematicItems(diff);
+      if (sd.available === false) {
+        return EDS.EmptyState({
+          title: '原理图差异不可用',
+          description: sd.status_reason || '当前对比的版本不包含 .esch2 原理图文件，可继续在 ECN 与 BOM 标签页查看 PCB 差异。',
+        });
+      }
+      const sheets = Array.isArray(sd.sheets) ? sd.sheets : [];
+      const activeSheet = sheets.some((s) => s.sheet_name === revUi.schSheet) ? revUi.schSheet : 'all';
+      if (activeSheet !== revUi.schSheet) revUi.schSheet = activeSheet;
+      const kinds = [
+        { k: 'all', l: '全部' },
+        { k: 'added', l: '新增' },
+        { k: 'removed', l: '删除' },
+        { k: 'modified', l: '修改' },
+      ];
+      const sheetOptions =
+        '<option value="all"' + (activeSheet === 'all' ? ' selected' : '') + '>Sheet: All (' + allItems.length + ')</option>' +
+        sheets.map((s) =>
+          '<option value="' + escapeHtml(s.sheet_name) + '"' + (activeSheet === s.sheet_name ? ' selected' : '') + '>' +
+            'Sheet: ' + escapeHtml(s.sheet_name) + ' (' + Number(s.total_changes || 0) + ')' +
+          '</option>'
+        ).join('');
+
+      const filterBar =
+        '<div class="ws-rev-filter-row">' +
+          '<div class="ws-rev-group">' +
+            '<select id="wsRevSchSheet" class="ws-rev-select ws-rev-sch-sheet" aria-label="按原理图页筛选">' +
+              sheetOptions +
+            '</select>' +
+            '<span class="ws-rev-filter-sep" aria-hidden="true"></span>' +
+            '<div class="ws-rev-chip-row" role="group" aria-label="原理图变更类型筛选">' +
+              kinds.map((k) =>
+                '<button type="button" class="ws-rev-chip' + (revUi.schKind === k.k ? ' active' : '') + '" data-sch-kind="' + k.k + '" aria-pressed="' + String(revUi.schKind === k.k) + '">' + k.l + '</button>'
+              ).join('') +
+            '</div>' +
+          '</div>' +
+          '<div class="ws-rev-bom-actions">' +
+            EDS.FormField({
+              id: 'wsRevSchSearch',
+              type: 'search',
+              className: 'ws-rev-search',
+              label: '筛选原理图变更',
+              srOnly: true,
+              placeholder: '筛选图页、位号、网络、器件值…',
+              value: revUi.schQuery,
+            }) +
+            '<span class="ws-rev-bom-count" id="wsRevSchCount" role="status" aria-live="polite">显示 <strong>' + filtered.length + ' / ' + allItems.length + '</strong> 项</span>' +
+          '</div>' +
+        '</div>';
+
+      if (allItems.length === 0) {
+        return filterBar + EDS.EmptyState({
+          title: '无原理图变更',
+          description: '当前对比的两个版本在所有原理图页上的符号、引脚连接与网络标签均一致。',
+        });
+      }
+      if (filtered.length === 0) {
+        return filterBar + EDS.EmptyState({
+          title: '无匹配的原理图变更',
+          description: '请调整图页筛选、变更类型或清空搜索关键词。',
+        });
+      }
+
+      const rowsHtml = filtered.map((item) => {
+        const isSelected = revUi.selectedSchId === item.id;
+        const match = item.pcb_match || {};
+        const matched = Boolean(match.matched);
+        const baseStr = item.base_value != null && String(item.base_value) !== '' ? String(item.base_value) : '--';
+        const headStr = item.head_value != null && String(item.head_value) !== '' ? String(item.head_value) : '--';
+        const deltaStr = baseStr + ' → ' + headStr;
+        const matchLabel = match.label || (matched ? 'Matched' : 'Unplaced');
+        const ariaLabel = '定位原理图变更 ' + item.entity + ' (' + item.sheet_name + ')';
+        return '<tr class="clickable' + (isSelected ? ' selected' : '') + '" data-sch-id="' + escapeHtml(item.id) + '">' +
+          '<td>' + escapeHtml(item.sheet_name || '') + '</td>' +
+          '<td class="ws-rev-mono">' +
+            '<button type="button" class="ws-rev-row-trigger" data-sch-trigger="' + escapeHtml(item.id) + '" aria-label="' + escapeHtml(ariaLabel) + '" aria-pressed="' + String(isSelected) + '">' +
+              '<strong>' + escapeHtml(item.entity || '') + '</strong>' +
+            '</button>' +
+          '</td>' +
+          '<td>' + EDS.ChangeChip(item.change_kind || 'modified', schematicChangeTypeLabel(item)) + '</td>' +
+          '<td class="ws-rev-mono ws-rev-sch-delta">' + escapeHtml(deltaStr) + '</td>' +
+          '<td class="ws-rev-mono ' + (matched ? 'ws-rev-sch-match' : 'ws-rev-sch-unplaced') + '">' + escapeHtml(matchLabel) + '</td>' +
+          '<td class="ws-rev-sch-act-cell">' +
+            '<button type="button" class="btn btn-xs ws-rev-sch-locate" data-sch-locate="' + escapeHtml(item.id) + '"' + (matched ? '' : ' disabled') + '>Locate in EDA</button>' +
+          '</td>' +
+        '</tr>';
+      }).join('');
+
+      return filterBar +
+        '<table class="ws-rev-table" data-ws-rev-sch-table>' +
+          '<thead><tr>' +
+            '<th>Sheet</th><th>Entity</th><th>Change</th><th>Base → Head</th><th>PCB Match</th><th class="ws-rev-sch-act-col">Action</th>' +
+          '</tr></thead>' +
+          '<tbody>' + rowsHtml + '</tbody>' +
+        '</table>';
+    }
+
     function renderPhysicsDrawerHtml(diff, ctx) {
       const attrs = (diff && diff.physics_attribution) || [];
       if (attrs.length === 0) {
@@ -3127,6 +3469,69 @@
         '</tbody></table>';
     }
 
+    function computeReviewInspectorMeta(sel, ctx) {
+      const diff = vcsCurrentDiff();
+      if (!diff) {
+        return { key: 'no-diff', fingerprint: 'no-diff', diff: null, pins: [], activePin: null, activePinIdx: -1, ecn: null, allAttrs: [], shownIndices: [], linkedIndices: [], linkedPins: [], curEcnSt: 'pending' };
+      }
+      const bm = diff.base_meta || {};
+      const hm = diff.head_meta || {};
+      const diffSig = getDiffFingerprintId(diff) + '|' + String(diff.schema_version || '') + '|' + String(bm.canonical_sha256 || '') + '|' + String(hm.canonical_sha256 || '');
+      const pins = currentReviewData().pins || [];
+      const activePinId = (sel && sel.kind === 'pin') ? sel.id : revUi.selectedPinId;
+      if (activePinId) {
+        const pinIdx = pins.findIndex((p) => p.pin_id === activePinId);
+        if (pinIdx !== -1) {
+          const pin = pins[pinIdx];
+          const key = 'pin:' + String(pin.pin_id);
+          const fingerprint = key + '|' + diffSig + '|' + pinIdx + '|' + safeJsonFingerprint(pin);
+          return { key, fingerprint, diff, pins, activePin: pin, activePinIdx: pinIdx, ecn: null, allAttrs: [], shownIndices: [], linkedIndices: [], linkedPins: [], curEcnSt: 'pending' };
+        }
+      }
+      const allAttrs = Array.isArray(diff.physics_attribution) ? diff.physics_attribution : [];
+      const ecn = (sel && sel.item && sel.kind === 'ecn')
+        ? sel.item
+        : ((diff.ecn_items || []).find((e) => e.id === revUi.selectedEcnId) || null);
+      const attrCtxFp = String(state.vcs.diffHeadRef || '') + '|'
+        + (state.vcs.diffHeadRef === '__WORKDIR__'
+          ? (String((ctx && ctx.revision && ctx.revision.sha) || '') + '|' + String(Boolean(ctx && ctx.revision && ctx.revision.dirty)))
+          : '')
+        + '|' + safeJsonFingerprint(diff.provenance || null)
+        + '|' + (diff.provenance && diff.provenance.conditions ? '' : safeJsonFingerprint((ctx && ctx.conditions) || null));
+
+      if (!ecn) {
+        const key = 'empty';
+        const fingerprint = key + '|' + diffSig + '|' + safeJsonFingerprint(allAttrs.slice(0, 4)) + '|' + (allAttrs.length > 0 ? attrCtxFp : '');
+        return { key, fingerprint, diff, pins, activePin: null, activePinIdx: -1, ecn: null, allAttrs, shownIndices: [], linkedIndices: [], linkedPins: [], curEcnSt: 'pending' };
+      }
+
+      const linkedIndices = [];
+      allAttrs.forEach((a, idx) => {
+        const hitCause = (a.suspected_causes || []).some((c) => c.ecn_id === ecn.id);
+        const hitNet = ecn.net && a.target === ecn.net;
+        if (hitCause || hitNet) linkedIndices.push(idx);
+      });
+      const shownIndices = linkedIndices.length > 0
+        ? linkedIndices
+        : allAttrs.slice(0, 2).map((_a, idx) => idx);
+      const curEcnSt = ecnReviewStatus(ecn.id);
+      const linkedPins = pins
+        .map((p, i) => ({ pin: p, idx: i + 1 }))
+        .filter((x) => (x.pin.ecn_id && x.pin.ecn_id === ecn.id) || (ecn.refdes && x.pin.refdes === ecn.refdes));
+      const placementEntry = (ecn.refdes && Array.isArray(diff.placement_diff))
+        ? (diff.placement_diff.find((p) => p.refdes === ecn.refdes) || null)
+        : null;
+      const shownAttrs = shownIndices.map((idx) => ({ idx, attr: allAttrs[idx] }));
+      const key = 'ecn:' + String(ecn.id);
+      const fingerprint = key + '|' + diffSig + '|' + curEcnSt + '|'
+        + safeJsonFingerprint(ecn) + '|'
+        + safeJsonFingerprint(placementEntry) + '|'
+        + safeJsonFingerprint(linkedPins) + '|'
+        + safeJsonFingerprint(shownAttrs) + '|'
+        + (shownIndices.length > 0 ? attrCtxFp : '');
+      return { key, fingerprint, diff, pins, activePin: null, activePinIdx: -1, ecn, allAttrs, shownIndices, linkedIndices, linkedPins, curEcnSt };
+    }
+
     function renderReviewInspector(sel, ctx) {
       const clearStaleNonEcnHeader = () => {
         if (sel && sel.ws === 'review' && sel.kind !== 'ecn' && sel.kind !== 'pin') {
@@ -3135,30 +3540,32 @@
           if (titleEl) titleEl.textContent = '检查器';
         }
       };
-      const diff = vcsCurrentDiff();
-      if (!diff) {
+      const insMeta = computeReviewInspectorMeta(sel, ctx);
+      if (!insMeta.diff || (!insMeta.activePin && !insMeta.ecn)) {
         clearStaleNonEcnHeader();
+      }
+      const body = (typeof $ === 'function' ? $('edsInspectorBody') : null)
+        || (typeof document !== 'undefined' && typeof document.getElementById === 'function' ? document.getElementById('edsInspectorBody') : null);
+      const firstChild = /** @type {HTMLElement | null} */ (body?.firstElementChild || null);
+      if (firstChild && firstChild.dataset && firstChild.dataset.revInspectorKey === insMeta.key && revUi.inspectorFingerprint === insMeta.fingerprint) {
+        return { __edsKeepInspector: true };
+      }
+      revUi.inspectorFingerprint = insMeta.fingerprint;
+
+      const diff = insMeta.diff;
+      if (!diff) {
         return EDS.EmptyState({
           title: '未运行设计对比',
           description: '选择基准版本和对比版本并点击「运行对比」后，在此检查选中变更的前后值与物理归因。',
         });
       }
-      const pins = currentReviewData().pins || [];
-      const activePinId = (sel && sel.kind === 'pin') ? sel.id : revUi.selectedPinId;
-      if (activePinId) {
-        const pinIdx = pins.findIndex((p) => p.pin_id === activePinId);
-        if (pinIdx !== -1) {
-          const pin = pins[pinIdx];
-          return EDS.InspectorSection('空间图钉批注 #' + (pinIdx + 1), renderPinCardHtml(pin, pinIdx + 1));
-        }
+      if (insMeta.activePin) {
+        return EDS.InspectorSection('空间图钉批注 #' + (insMeta.activePinIdx + 1), renderPinCardHtml(insMeta.activePin, insMeta.activePinIdx + 1));
       }
-      const allAttrs = Array.isArray(diff.physics_attribution) ? diff.physics_attribution : [];
-      const ecn = (sel && sel.item && sel.kind === 'ecn')
-        ? sel.item
-        : ((diff.ecn_items || []).find((e) => e.id === revUi.selectedEcnId) || null);
+      const allAttrs = insMeta.allAttrs;
+      const ecn = insMeta.ecn;
 
       if (!ecn) {
-        clearStaleNonEcnHeader();
         const overview = allAttrs.length > 0
           ? EDS.InspectorSection('物理归因概览', allAttrs.slice(0, 4).map((a, idx) =>
               renderAttrMetricAtom(a, ctx, { compact: false, attrIndex: idx })
@@ -3184,6 +3591,7 @@
         '<dl class="eds-ins-kv">' +
           '<dt>编号</dt><dd class="mono">' + escapeHtml(ecn.id) + '</dd>' +
           '<dt>类别</dt><dd>' + escapeHtml(categoryZh(ecn.category)) + '</dd>' +
+          (ecn.sheet_name ? '<dt>图页</dt><dd class="mono">' + escapeHtml(ecn.sheet_name) + '</dd>' : '') +
           (ecn.refdes ? '<dt>位号</dt><dd class="mono">' + escapeHtml(ecn.refdes) + '</dd>' : '') +
           (ecn.net ? '<dt>网络</dt><dd class="mono">' + escapeHtml(ecn.net) + '</dd>' : '') +
           (ecn.layer ? '<dt>铜层</dt><dd>' + escapeHtml(formatLayerDisplay(ecn.layer)) + '</dd>' : '') +
@@ -3196,15 +3604,8 @@
             '</div>'
           : '');
 
-      const linkedIndices = [];
-      allAttrs.forEach((a, idx) => {
-        const hitCause = (a.suspected_causes || []).some((c) => c.ecn_id === ecn.id);
-        const hitNet = ecn.net && a.target === ecn.net;
-        if (hitCause || hitNet) linkedIndices.push(idx);
-      });
-      const shownIndices = linkedIndices.length > 0
-        ? linkedIndices
-        : allAttrs.slice(0, 2).map((_a, idx) => idx);
+      const linkedIndices = insMeta.linkedIndices;
+      const shownIndices = insMeta.shownIndices;
       const physTitle = linkedIndices.length > 0 ? '关联物理归因' : '整板物理影响';
       const physBody = shownIndices.length > 0
         ? shownIndices.map((idx) => renderAttrMetricAtom(allAttrs[idx], ctx, { compact: false, attrIndex: idx })).join('')
@@ -3219,10 +3620,8 @@
         { label: 'raw_bbox_mm', value: ecn.bbox_mm ? JSON.stringify(ecn.bbox_mm) : '' },
       ]);
 
-      const curEcnSt = ecnReviewStatus(ecn.id);
-      const linkedPins = pins
-        .map((p, i) => ({ pin: p, idx: i + 1 }))
-        .filter((x) => (x.pin.ecn_id && x.pin.ecn_id === ecn.id) || (ecn.refdes && x.pin.refdes === ecn.refdes));
+      const curEcnSt = insMeta.curEcnSt;
+      const linkedPins = insMeta.linkedPins;
       const reviewSectionHtml =
         '<div class="ws-rev-inline-row" style="margin-bottom:6px;">' +
           ecnReviewStatusBadge(curEcnSt) +
@@ -3243,12 +3642,16 @@
         techHtml;
     }
 
-    function bindReviewInspector(body, sel) {
-      const diff = vcsCurrentDiff();
+    function bindReviewInspector(body, sel, ctx) {
+      const insMeta = computeReviewInspectorMeta(sel, ctx);
+      if (body && body.firstElementChild) {
+        const el = /** @type {HTMLElement} */ (body.firstElementChild);
+        el.dataset.revInspectorKey = insMeta.key;
+      }
+      revUi.inspectorFingerprint = insMeta.fingerprint;
+      const diff = insMeta.diff;
       const attrs = (diff && diff.physics_attribution) || [];
-      const ecn = (sel && sel.item && sel.kind === 'ecn')
-        ? sel.item
-        : ((diff && diff.ecn_items) || []).find((e) => e.id === revUi.selectedEcnId) || null;
+      const ecn = insMeta.ecn;
       const btnFocus = body.querySelector('#btnInsRevFocus');
       if (btnFocus && ecn && ecn.bbox_mm) {
         btnFocus.addEventListener('click', () => {
@@ -3326,6 +3729,10 @@
         revUi.preset = null;
         revUi.pendingDeepDiff = false;
         revUi.selectedEcnId = null;
+        revUi.selectedSchId = null;
+        revUi.schQuery = '';
+        revUi.schSheet = 'all';
+        revUi.schKind = 'all';
         revUi.pendingSelect = null;
         revUi.bomQuery = '';
         revUi.bomDomain = 'all';
@@ -3397,6 +3804,7 @@
         ? vcsCurrentDiffError()
         : null;
       const ecnCount = (diff && diff.ecn_items ? diff.ecn_items.length : 0);
+      const schCount = getSchematicChangeCount(diff);
       const attrCount = (diff && diff.physics_attribution ? diff.physics_attribution.length : 0);
       const bd = (diff && diff.bom_diff) || {};
       const nd = (diff && diff.netlist_diff) || {};
@@ -3495,17 +3903,19 @@
                 '<button type="button" class="ws-rev-mode-btn' + (mode === 'side-by-side' ? ' active' : '') + '" role="tab" aria-selected="' + (mode === 'side-by-side' ? 'true' : 'false') + '" tabindex="' + (mode === 'side-by-side' ? '0' : '-1') + '" data-rev-mode="side-by-side">Side-by-Side</button>' +
               '</div>' +
               '<div class="ws-rev-blink' + (mode === 'blink' ? ' show' : '') + '">' +
-                '<button type="button" class="btn btn-xs" id="wsRevBlinkToggle">' + (state.vcs.blinkPlaying ? '暂停' : '播放') + '</button>' +
+                '<button type="button" class="btn btn-xs" id="wsRevBlinkToggle" aria-pressed="' + (state.vcs.blinkPlaying ? 'true' : 'false') + '">' + (state.vcs.blinkPlaying ? '暂停' : '播放') + '</button>' +
+                '<button type="button" class="btn btn-xs" id="wsRevBlinkStep" title="手动切换 A/B 帧" aria-label="手动切换 A/B 帧">切换 A/B</button>' +
                 EDS.FormField({
                   id: 'wsRevBlinkHz',
                   type: 'range',
                   label: '闪烁频率',
                   srOnly: true,
-                  min: '0.5',
-                  max: '4',
-                  step: '0.5',
-                  value: String(state.vcs.blinkHz || 1.5),
+                  min: BlinkUtils.formatBlinkHzValue(BlinkUtils.MIN_HZ),
+                  max: BlinkUtils.formatBlinkHzValue(BlinkUtils.MAX_HZ),
+                  step: String(BlinkUtils.STEP_HZ),
+                  value: BlinkUtils.formatBlinkHzValue(state.vcs.blinkHz),
                 }) +
+                '<span id="wsRevBlinkHzVal" class="ws-rev-blink-hz">' + escapeHtml(BlinkUtils.formatBlinkHz(state.vcs.blinkHz)) + '</span>' +
                 '<span id="wsRevBlinkRole" class="eds-role-badge ' + (state.vcs.blinkShowHead ? 'role-b' : 'role-a') + '">' + (state.vcs.blinkShowHead ? 'B' : 'A') + '</span>' +
               '</div>' +
               '<div class="ws-rev-stepper" aria-label="ECN 变更步进">' +
@@ -3601,6 +4011,7 @@
             '<div class="ws-rev-drawer-bar">' +
               '<div class="ws-rev-tabs" role="tablist" aria-label="变更清单分类">' +
                 '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'ecn' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'ecn' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'ecn' ? '0' : '-1') + '" data-rev-tab="ecn">ECN 变更 (' + ecnCount + ')</button>' +
+                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'schematic' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'schematic' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'schematic' ? '0' : '-1') + '" data-rev-tab="schematic">原理图 (' + schCount + ')</button>' +
                 '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'physics' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'physics' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'physics' ? '0' : '-1') + '" data-rev-tab="physics">物理归因 (' + attrCount + ')</button>' +
                 '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'bom' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'bom' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'bom' ? '0' : '-1') + '" data-rev-tab="bom">BOM 与网表 (' + bomCount + ')</button>' +
                 '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'reviews' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'reviews' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'reviews' ? '0' : '-1') + '" data-rev-tab="reviews">审查与签核 (' + pinCount + ')</button>' + // eds-allow: copy
@@ -3722,6 +4133,7 @@
             });
       }
       if (revUi.activeTab === 'ecn') return renderEcnDrawerHtml(diff);
+      if (revUi.activeTab === 'schematic') return renderSchematicDrawerHtml(diff);
       if (revUi.activeTab === 'physics') return renderPhysicsDrawerHtml(diff, ctx);
       if (revUi.activeTab === 'reviews') return renderReviewsDrawerHtml();
       return renderBomDrawerHtml(diff);
@@ -3749,7 +4161,11 @@
       const applyDiffMode = (nextMode, activeBtn, preserveFocus) => {
         const d = resolveDeps();
         const prevMode = d.state.vcs.diffMode || 'overlay';
-        d.AppStore.patchVcs({ diffMode: nextMode });
+        const modePatch = { diffMode: nextMode };
+        if (nextMode === 'blink' && BlinkUtils.prefersReducedMotion()) {
+          modePatch.blinkPlaying = false;
+        }
+        d.AppStore.patchVcs(modePatch);
         revUi.invalidateRects?.();
         if ((prevMode === 'side-by-side') !== (nextMode === 'side-by-side')) {
           if (nextMode !== 'blink') stopBlinkLoop();
@@ -3783,8 +4199,12 @@
         if (swipeHandle) swipeHandle.classList.toggle('show', nextMode === 'swipe' && hasDiff);
         const modeStatus = panel.querySelector('#wsRevModeStatus');
         if (modeStatus) modeStatus.textContent = '模式 ' + nextMode.toUpperCase();
-        if (nextMode === 'blink') startBlinkLoop();
-        else stopBlinkLoop();
+        if (nextMode === 'blink') {
+          syncBlinkControls(panel);
+          startBlinkLoop();
+        } else {
+          stopBlinkLoop();
+        }
         scheduleDraw();
       };
       panel.querySelectorAll('[data-rev-mode]').forEach((btn) => {
@@ -3835,20 +4255,30 @@
         });
       }
 
+      bindBlinkEnvListeners();
+
       const blinkToggle = panel.querySelector('#wsRevBlinkToggle');
       if (blinkToggle) {
         blinkToggle.addEventListener('click', () => {
           const nextPlaying = !state.vcs.blinkPlaying;
           resolveDeps().AppStore.patchVcs({ blinkPlaying: nextPlaying }, { silent: true });
-          blinkToggle.textContent = nextPlaying ? '暂停' : '播放';
+          syncBlinkControls(panel);
           if (nextPlaying) startBlinkLoop();
           else stopBlinkLoop();
+        });
+      }
+      const blinkStep = panel.querySelector('#wsRevBlinkStep');
+      if (blinkStep) {
+        blinkStep.addEventListener('click', () => {
+          stepBlinkFrame();
         });
       }
       const blinkHz = panel.querySelector('#wsRevBlinkHz');
       if (blinkHz) {
         blinkHz.addEventListener('input', () => {
-          resolveDeps().AppStore.patchVcs({ blinkHz: parseFloat(blinkHz.value) || 1.5 }, { silent: true });
+          const clampedHz = BlinkUtils.clampBlinkHz(blinkHz.value);
+          resolveDeps().AppStore.patchVcs({ blinkHz: clampedHz }, { silent: true });
+          syncBlinkControls(panel);
         });
       }
 
@@ -4194,6 +4624,20 @@
           }, 120);
           return;
         }
+        if (input.id === 'wsRevSchSearch') {
+          revUi.schQuery = input.value;
+          clearTimeout(revUi.schSearchTimer);
+          const diff = vcsCurrentDiff();
+          revUi.schSearchTimer = setTimeout(() => {
+            if (!diff || diff !== state.vcs.diffData || !input.isConnected || !body.contains(input)) return;
+            const focus = document.activeElement === input;
+            const start = input.selectionStart, end = input.selectionEnd;
+            body.innerHTML = renderSchematicDrawerHtml(diff);
+            const next = body.querySelector('#wsRevSchSearch');
+            if (focus && next) { next.focus(); next.setSelectionRange(start, end); }
+          }, 100);
+          return;
+        }
         if (input.id === 'wsRevBomSearch') {
           revUi.bomQuery = input.value;
           clearTimeout(revUi.bomSearchTimer);
@@ -4211,6 +4655,15 @@
       });
       body.addEventListener('change', (ev) => {
         const target = ev.target;
+        if (target && target.id === 'wsRevSchSheet') {
+          clearTimeout(revUi.schSearchTimer);
+          revUi.schSheet = target.value || 'all';
+          const diff = vcsCurrentDiff();
+          if (diff) body.innerHTML = renderSchematicDrawerHtml(diff);
+          const nextSel = body.querySelector('#wsRevSchSheet');
+          if (nextSel && typeof nextSel.focus === 'function') nextSel.focus();
+          return;
+        }
         if (target && target.hasAttribute && target.hasAttribute('data-rev-chk')) {
           const itemId = target.getAttribute('data-rev-chk');
           if (itemId) {
@@ -4257,11 +4710,28 @@
           }
           return;
         }
-        const el = ev.target.closest('#wsRevIsolateSearch,[data-ecn-sev],[data-bom-domain],[data-bom-kind],#wsRevExportBomCsv,#wsRevExportBomCsvAll,[data-open-physics],[data-cause-ecn],tr[data-ecn-id],tr[data-bom-ref]');
+        const el = ev.target.closest('#wsRevIsolateSearch,[data-ecn-sev],[data-sch-kind],[data-sch-locate],[data-bom-domain],[data-bom-kind],#wsRevExportBomCsv,#wsRevExportBomCsvAll,[data-open-physics],[data-cause-ecn],tr[data-ecn-id],tr[data-sch-id],tr[data-bom-ref]');
         if (!el || !body.contains(el)) return;
         const diff = vcsCurrentDiff();
         const tblCtrl = typeof PhysicsTableController !== 'undefined' ? PhysicsTableController : null;
-        if (el.id === 'wsRevIsolateSearch') {
+        if (el.hasAttribute('data-sch-locate')) {
+          ev.stopPropagation();
+          locateSchematicItemInEda(el.getAttribute('data-sch-locate'));
+        } else if (el.hasAttribute('data-sch-kind')) {
+          clearTimeout(revUi.schSearchTimer);
+          const kind = el.getAttribute('data-sch-kind') || 'all';
+          revUi.schKind = kind;
+          const rerender = () => {
+            if (diff) body.innerHTML = renderSchematicDrawerHtml(diff);
+          };
+          if (tblCtrl && typeof tblCtrl.preserveFocus === 'function') {
+            tblCtrl.preserveFocus(body, '[data-sch-kind="' + kind + '"]', rerender);
+          } else {
+            rerender();
+          }
+        } else if (el.hasAttribute('data-sch-id')) {
+          selectSchematicItemById(el.getAttribute('data-sch-id'), true);
+        } else if (el.id === 'wsRevIsolateSearch') {
           const iso = ensureIsolationState();
           if (iso.active && iso.source === 'search') {
             iso.active = false;
@@ -4424,14 +4894,14 @@
         resolveDeps().AppStore.patchVcs({
           diffTargetCam: null,
           diffCam: Object.assign({}, state.vcs.diffCam, { ox: snap.ox, oy: snap.oy, scale: snap.scale }),
-        });
+        }, { silent: true });
         scheduleDraw();
       };
       const runRevAuxAction = (action) => {
         if (!action || action === 'none') return;
         if (action === 'fit_view') {
           pushRevHist();
-          resolveDeps().AppStore.patchVcs({ diffFocusBox: null });
+          resolveDeps().AppStore.patchVcs({ diffFocusBox: null }, { silent: true });
           fitBbox(state.vcs.diffBoardBbox, true);
           scheduleDraw();
           pushRevHist();
@@ -4477,11 +4947,11 @@
                 ox: revUi.dragStart.ox + dx,
                 oy: revUi.dragStart.oy - dy,
               }),
-            });
+            }, { silent: true });
             scheduleDraw();
           }
           const [wx, wy] = screenToWorld(sx, sy, rect.height);
-          resolveDeps().AppStore.patchVcs({ diffCursorWorld: [wx, wy] });
+          resolveDeps().AppStore.patchVcs({ diffCursorWorld: [wx, wy] }, { silent: true });
           if (coordEl) coordEl.textContent = 'X ' + wx.toFixed(2) + ' mm  Y ' + wy.toFixed(2) + ' mm';
 
           const ruler = ensureRulerState();
@@ -4541,7 +5011,7 @@
           if (!isPanBtn) return;
           pushRevHist();
           revUi.dragging = true;
-          resolveDeps().AppStore.patchVcs({ diffTargetCam: null });
+          resolveDeps().AppStore.patchVcs({ diffTargetCam: null }, { silent: true });
           stage.classList.add('dragging');
           revUi.dragStart = {
             x: ev.clientX,
@@ -4597,9 +5067,14 @@
           cancelPendingMove();
           lastHudKey = null;
           lastHudItem = null;
-          resolveDeps().AppStore.patchVcs({ diffCursorWorld: null });
+          resolveDeps().AppStore.patchVcs({ diffCursorWorld: null }, { silent: true });
           if (hud) hud.classList.remove('show');
-          if ((state.vcs.diffMode || 'overlay') === 'side-by-side' || ensureRulerState().active) {
+          const ruler = ensureRulerState();
+          if (ruler.active) {
+            ruler.snapPoint = null;
+            updateRulerStatus();
+          }
+          if ((state.vcs.diffMode || 'overlay') === 'side-by-side' || ruler.active) {
             scheduleDraw();
           }
         });
@@ -4664,7 +5139,7 @@
         targetCv.addEventListener('wheel', (ev) => {
           if (!state.vcs.diffData) return;
           ev.preventDefault();
-          resolveDeps().AppStore.patchVcs({ diffTargetCam: null });
+          resolveDeps().AppStore.patchVcs({ diffTargetCam: null }, { silent: true });
           revUi.wheelInteracting = true;
           clearWheelSettleTimer();
           revUi.wheelSettleTimer = setTimeout(() => {
@@ -4687,7 +5162,8 @@
               ox: sx - wx * nextScale,
               oy: (rect.height - sy) - wy * nextScale,
             }),
-          });
+          }, { silent: true });
+          if (coordEl) coordEl.textContent = 'X ' + wx.toFixed(2) + ' mm  Y ' + wy.toFixed(2) + ' mm';
           scheduleDraw();
         }, { passive: false });
       };
@@ -4933,12 +5409,15 @@
       bindInspector: bindReviewInspector,
       unmount() {
         stopBlinkLoop();
+        revUi.disposeBlinkEnvListeners?.();
+        revUi.disposeBlinkEnvListeners = null;
         stopDiffProgressTick();
         clearWheelSettleTimer();
         revUi.dragging = false;
         revUi.panInteracting = false;
         revUi.wheelInteracting = false;
         revUi.swipeDragging = false;
+        revUi.inspectorFingerprint = null;
         revUi.disposeCanvasInteraction?.();
         revUi.disposeCanvasInteraction = null;
         revUi.invalidateRects = null;

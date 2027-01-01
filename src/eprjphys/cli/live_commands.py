@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import importlib
 import json
 from collections.abc import Mapping
 from pathlib import Path
@@ -12,7 +11,7 @@ from typing import Any
 from eprjphys import naming
 from eprjphys.core.path_anchoring import anchor_arguments_from_schema
 
-from .common import add_engine_args, validate_distinct_outputs
+from .common import add_engine_args, resolve_lazy_attr, validate_distinct_outputs
 
 _LAZY_ATTRS: dict[str, tuple[str, str | None]] = {
     "anyio": ("anyio", None),
@@ -26,14 +25,7 @@ _LAZY_ATTRS: dict[str, tuple[str, str | None]] = {
 
 
 def __getattr__(name: str) -> Any:
-    target = _LAZY_ATTRS.get(name)
-    if target is not None:
-        module_name, attr_name = target
-        mod = importlib.import_module(module_name)
-        value = mod if attr_name is None else getattr(mod, attr_name)
-        globals()[name] = value
-        return value
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return resolve_lazy_attr(name, globals(), _LAZY_ATTRS, module_name=__name__)
 
 
 def __dir__() -> list[str]:
@@ -41,9 +33,7 @@ def __dir__() -> list[str]:
 
 
 def _lazy(name: str) -> Any:
-    if name in globals():
-        return globals()[name]
-    return __getattr__(name)
+    return resolve_lazy_attr(name, globals(), _LAZY_ATTRS, module_name=__name__)
 
 
 def _unwrap_nullable_schema(prop_schema: Mapping[str, Any]) -> dict[str, Any]:

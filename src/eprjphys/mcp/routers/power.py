@@ -562,7 +562,14 @@ def handle_power_thermal_solve(
         mode="json",
         exclude_none=True,
         exclude_unset=True,
-        exclude={"board_path", "board_ref", "board_token", "intent_path", "include_fields"},
+        exclude={
+            "board_path",
+            "board_ref",
+            "board_token",
+            "intent_path",
+            "include_fields",
+            "response_detail",
+        },
     )
     call_ctx.report_progress_sync(
         0.3,
@@ -653,6 +660,10 @@ def handle_power_probe_point(
         source.board_path,
         x_mm=req.x_mm,
         y_mm=req.y_mm,
+        z_mm=req.z_mm,
+        time_s=req.time_s,
+        snapshot_index=req.snapshot_index,
+        volume_key=req.volume_key,
         intent_path=Path(req.intent_path) if req.intent_path else None,
         surface="mcp",
     )
@@ -689,6 +700,10 @@ def handle_power_line_profile(
         y1_mm=req.y1_mm,
         layer=req.layer,
         n_samples=req.n_samples,
+        z_mm=req.z_mm,
+        time_s=req.time_s,
+        snapshot_index=req.snapshot_index,
+        volume_key=req.volume_key,
         intent_path=Path(req.intent_path) if req.intent_path else None,
         surface="mcp",
     )
@@ -724,6 +739,10 @@ def handle_power_cross_section(
         x1_mm=req.x1_mm,
         y1_mm=req.y1_mm,
         n_samples=req.n_samples,
+        z_mm=req.z_mm,
+        time_s=req.time_s,
+        snapshot_index=req.snapshot_index,
+        volume_key=req.volume_key,
         intent_path=Path(req.intent_path) if req.intent_path else None,
         surface="mcp",
     )
