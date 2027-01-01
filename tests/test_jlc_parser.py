@@ -701,3 +701,164 @@ def test_schematic_mid_segment_t_junctions_and_crossing_isolation() -> None:
         "U2": "CROSS_V",
     }
 
+
+def test_parse_record_and_schematic_support_trailing_fields() -> None:
+    from eprjphys.adapters.jlc_records import parse_record
+    from eprjphys.adapters.jlc_schematic import extract_project_pinout
+
+    wire_line = b'{"type":"WIRE","id":"w1"}||{"dots":[0,0,50,0]}|extra\n'
+    label_line = b'{"type":"NET_LABEL","id":"l1"}||{"x":50,"y":0,"name":"VCC_3V3"}|extra\n'
+    assert parse_record(wire_line, frozenset({"WIRE"})) == ("WIRE", "w1", {"dots": [0, 0, 50, 0]})
+    assert parse_record(label_line, frozenset({"NET_LABEL"})) == (
+        "NET_LABEL",
+        "l1",
+        {"x": 50, "y": 0, "name": "VCC_3V3"},
+    )
+
+    rows = [
+        _record("DOCHEAD", "", {"docType": "SYMBOL", "uuid": "res"}),
+        _record("PIN", "p1", {"number": "1", "x": 0, "y": 0}),
+        '{"type":"DOCHEAD","ticket":1}||{"docType":"SCH_PAGE","uuid":"page1"}|extra\n',
+        _record("COMPONENT", "c1", {"symbol": "res", "designator": "R1", "x": 0, "y": 0}),
+        wire_line.decode("utf-8"),
+        label_line.decode("utf-8"),
+    ]
+    netlist = extract_project_pinout(
+        "".join(rows).encode("utf-8"), filename="trailing.esch2", include_pcb_parity=False
+    )
+    by_pin = {(p.designator, p.pin_number): p.net for p in netlist.iter_pins()}
+    assert by_pin == {("R1", "1"): "VCC_3V3"}
+    assert netlist.parse_warnings == ()
+
+
+def test_schematic_malformed_record_lines_emit_aggregated_warnings() -> None:
+    from eprjphys.adapters.jlc_records import parse_record_checked
+    from eprjphys.adapters.jlc_schematic import extract_project_pinout
+
+    _, err_delim = parse_record_checked(b"not-a-valid-record\n", frozenset({"WIRE"}))
+    assert err_delim is not None and err_delim.code == "missing_delimiter"
+    _, err_hdr = parse_record_checked(b'{"type":"WIRE", broken||{"dots":[0,0]}|\n', frozenset({"WIRE"}))
+    assert err_hdr is not None and err_hdr.code == "invalid_header"
+    _, err_pay = parse_record_checked(b'{"type":"WIRE","id":"w1"}||{"dots":[0,0\n', frozenset({"WIRE"}))
+    assert err_pay is not None and err_pay.code == "invalid_payload"
+    _, err_nonobj = parse_record_checked(b'{"type":"WIRE","id":"w2"}||[1,2,3]|\n', frozenset({"WIRE"}))
+    assert err_nonobj is not None and err_nonobj.code == "non_object_payload"
+
+    rows = [
+        _record("DOCHEAD", "", {"docType": "SYMBOL", "uuid": "res"}),
+        _record("PIN", "p1", {"number": "1", "x": 0, "y": 0}),
+        _record("DOCHEAD", "", {"docType": "SCH_PAGE", "uuid": "page1"}),
+        _record("COMPONENT", "c1", {"symbol": "res", "designator": "R1", "x": 0, "y": 0}),
+        "missing-delimiter-line-5\n",
+        "missing-delimiter-line-6\n",
+        '{"type":"WIRE", broken||{"dots":[0,0,10,0]}|\n',
+        '{"type":"WIRE","id":"w_trunc"}||{"dots":[0,0,10\n',
+        '{"type":"NET_LABEL","id":"l_arr"}||["not-an-object"]|\n',
+    ]
+    netlist = extract_project_pinout(
+        "".join(rows).encode("utf-8"), filename="damaged.esch2", include_pcb_parity=False
+    )
+    warns = netlist.parse_warnings
+    assert len(warns) == 4
+    assert any(
+        "Skipped 2" in w and "damaged.esch2 line 5" in w and "missing '||'" in w for w in warns
+    )
+    assert any(
+        "Skipped 1" in w and "damaged.esch2 line 7" in w and "invalid record header" in w
+        for w in warns
+    )
+    assert any(
+        "Skipped 1" in w and "damaged.esch2 line 8" in w and "WIRE 'w_trunc'" in w
+        and "invalid record payload" in w
+        for w in warns
+    )
+    assert any(
+        "Skipped 1" in w and "damaged.esch2 line 9" in w and "NET_LABEL 'l_arr'" in w
+        and "expected a JSON object" in w
+        for w in warns
+    )
+
+
+def test_schematic_blank_lines_and_unwanted_records_remain_silent() -> None:
+    from eprjphys.adapters.jlc_records import parse_record_checked
+    from eprjphys.adapters.jlc_schematic import extract_project_pinout
+
+    assert parse_record_checked(b"   \r\n", frozenset({"WIRE"})) == (None, None)
+    assert parse_record_checked(b"\xef\xbb\xbf  \n", frozenset({"WIRE"})) == (None, None)
+    assert parse_record_checked(
+        b'{"type":"FONTSTYLE","id":"fs1"}||{"name":"default"}|\n', frozenset({"WIRE"})
+    ) == (None, None)
+
+    rows = [
+        "\n",
+        "   \r\n",
+        _record("DOCHEAD", "", {"docType": "SYMBOL", "uuid": "res"}),
+        _record("FONTSTYLE", "fs1", {"name": "default"}),
+        _record("PIN", "p1", {"number": "1", "x": 0, "y": 0}),
+        "",
+        _record("DOCHEAD", "", {"docType": "SCH_PAGE", "uuid": "page1"}),
+        _record("LINESTYLE", "ls1", {"width": 1}),
+        _record("COMPONENT", "c1", {"symbol": "res", "designator": "R1", "x": 0, "y": 0}),
+        _record("WIRE", "w1", {"dots": [0, 0, 10, 0], "net": "SIG_OK"}),
+        "   \n",
+    ]
+    netlist = extract_project_pinout(
+        "".join(rows).encode("utf-8"), filename="clean_skips.esch2", include_pcb_parity=False
+    )
+    by_pin = {(p.designator, p.pin_number): p.net for p in netlist.iter_pins()}
+    assert by_pin == {("R1", "1"): "SIG_OK"}
+    assert netlist.parse_warnings == ()
+
+
+@pytest.mark.parametrize(
+    ("bad_dochead", "expected_reason"),
+    [
+        (
+            '{"type":"DOCHEAD","ticket":99}||{"docType":"SCH_PAGE","uuid":"page2"\n',
+            "invalid record payload",
+        ),
+        (
+            '{"type":"DOCHEAD", broken||{"docType":"SCH_PAGE","uuid":"page2"}|\n',
+            "invalid record header",
+        ),
+        (
+            '{"type":"DOCHEAD"}{"docType":"SCH_PAGE","uuid":"page2"}|\n',
+            "missing '||'",
+        ),
+    ],
+)
+def test_corrupted_dochead_isolates_subsequent_primitives_and_warns(
+    bad_dochead: str, expected_reason: str
+) -> None:
+    from eprjphys.adapters.jlc_schematic import extract_project_pinout
+
+    rows = [
+        _record("DOCHEAD", "", {"docType": "SYMBOL", "uuid": "res"}),
+        _record("PIN", "p1", {"number": "1", "x": 0, "y": 0}),
+        _record("DOCHEAD", "", {"docType": "SCH_PAGE", "uuid": "page1"}),
+        _record("META", "m1", {"title": "Page1"}),
+        _record("COMPONENT", "c1", {"symbol": "res", "designator": "R1", "x": 0, "y": 0}),
+        _record("WIRE", "w1", {"dots": [0, 0, 20, 0], "net": "NET_P1"}),
+        # Corrupted DOCHEAD for a second page: must reset page state and emit warning.
+        bad_dochead,
+        # Primitives belonging to the corrupted page must NOT leak into Page1.
+        _record("COMPONENT", "c2", {"symbol": "res", "designator": "R2", "x": 0, "y": 0}),
+        _record("WIRE", "w2", {"dots": [0, 0, 20, 0], "net": "LEAKED_NET"}),
+        # A subsequent valid page should still parse normally.
+        _record("DOCHEAD", "", {"docType": "SCH_PAGE", "uuid": "page3"}),
+        _record("META", "m3", {"title": "Page3"}),
+        _record("COMPONENT", "c3", {"symbol": "res", "designator": "R3", "x": 0, "y": 0}),
+        _record("WIRE", "w3", {"dots": [0, 0, 20, 0], "net": "NET_P3"}),
+    ]
+    netlist = extract_project_pinout(
+        "".join(rows).encode("utf-8"), filename="bad_dochead.esch2", include_pcb_parity=False
+    )
+    by_pin = {(p.designator, p.pin_number): p.net for p in netlist.iter_pins()}
+    assert by_pin == {("R1", "1"): "NET_P1", ("R3", "1"): "NET_P3"}
+    assert "R2" not in {p.designator for p in netlist.iter_pins()}
+    assert any(
+        "DOCHEAD" in w and "bad_dochead.esch2 line 7" in w and expected_reason in w
+        for w in netlist.parse_warnings
+    )
+
+
