@@ -881,10 +881,11 @@ describe('Board loading flow: context reuse, overlapped inspect/seal/intent, and
   });
 });
 
-describe('Before-and-after benchmark on synthetic 20 MB board fixture', () => {
+describe('Before-and-after benchmark on synthetic board fixture', () => {
   test('measures reduced host IPC round-trips, zero atob decode in sealUpload, and reduced main-thread blocking', async () => {
-    const SIZE_20MB = 20 * 1024 * 1024;
-    const boardBytes = new Uint8Array(SIZE_20MB);
+    const fullBench = process.env.EPRJPHYS_FULL_BOARD_BENCH === '1';
+    const FIXTURE_SIZE = fullBench ? 20 * 1024 * 1024 : 256 * 1024;
+    const boardBytes = new Uint8Array(FIXTURE_SIZE);
     for (let i = 0; i < boardBytes.length; i += 4096) {
       boardBytes[i] = (i >>> 12) & 0xff;
     }

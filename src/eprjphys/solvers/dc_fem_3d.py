@@ -516,8 +516,14 @@ def _evaluate_element_conductivities(
     layer_specs: Sequence[LayerCopperSpec],
     temp_c: float | np.ndarray,
     coarse_result: DcIr25DResult | None = None,
-) -> np.ndarray:
-    """Compute temperature-dependent volumetric conductivity sigma(T) [S/m] per 3D element."""
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute temperature-dependent (sigma_e, sigma_j) [S/m] per 3D element.
+
+    sigma_e is the volume-averaged effective conductivity used for stiffness assembly
+    and Joule power conservation. sigma_j is the local physical conductor conductivity
+    used for current-density post-processing so plated via elements report true copper
+    barrel |J| independent of XY cell area fraction.
+    """
     n_elems = len(hex_mesh.elem_krc)
     rho_20 = copper_resistivity(20.0)
     ec_mm = hex_mesh.mesh.p[:, hex_mesh.mesh.t].mean(axis=1) * 1.0e3  # (3, n_elems)
@@ -578,8 +584,19 @@ def _evaluate_element_conductivities(
     denom_fill = np.maximum(1.0 + CU_ALPHA_20C * (t_elem - 20.0), 1.0e-3)
     sigma_fill = hex_mesh.elem_fill_sigma / denom_fill
 
-    sigma_e = hex_mesh.elem_f_cu * sigma_cu + hex_mesh.elem_f_fill * sigma_fill
-    return np.maximum(sigma_e, 1.0e-12)
+    sigma_e = np.maximum(
+        hex_mesh.elem_f_cu * sigma_cu + hex_mesh.elem_f_fill * sigma_fill,
+        1.0e-12,
+    )
+    sigma_j = sigma_e.copy()
+    via_cu_mask = hex_mesh.elem_is_via & (hex_mesh.elem_f_cu > 0.0)
+    via_fill_only_mask = (
+        hex_mesh.elem_is_via & (hex_mesh.elem_f_cu <= 0.0) & (hex_mesh.elem_f_fill > 0.0)
+    )
+    sigma_j[via_cu_mask] = sigma_cu[via_cu_mask]
+    sigma_j[via_fill_only_mask] = sigma_fill[via_fill_only_mask]
+    sigma_j = np.maximum(sigma_j, 1.0e-12)
+    return sigma_e, sigma_j
 
 
 def _target_z_node_indices(
@@ -740,6 +757,7 @@ def _apply_surface_neumann_terminal(
 def _assemble_and_solve_3d(
     hex_mesh: _HexMesh3D,
     sigma_e: np.ndarray,
+    sigma_j: np.ndarray,
     dir_mask: np.ndarray,
     dir_val: np.ndarray,
     nodal_rhs: np.ndarray,
@@ -749,6 +767,8 @@ def _assemble_and_solve_3d(
     nz_copper: int,
     nz_via: int,
     bc_mode: str,
+    *,
+    expected_free_outflow_a: float | None = None,
 ) -> DcFem3DResult:
     """Assemble 3D stiffness matrix, solve SPD system, and compute volumetric diagnostics & DcBalance."""
     _, basis_cls, bilinear_form, discrete_field_cls, elem_hex1_cls, _, asm, dot, grad = (
@@ -806,7 +826,20 @@ def _assemble_and_solve_3d(
     )
     dir_currents = r_all[dir_ids]
     free_in_current = float(np.sum(nodal_rhs[free_ids])) if free_ids.size > 0 else 0.0
-    port_imb = float(abs(np.sum(dir_currents) + free_in_current))
+    dropped_rhs_a = float(np.sum(np.abs(nodal_rhs[~free_mask])))
+    applied_free_outflow_a = (
+        float(-np.sum(nodal_rhs[free_ids][nodal_rhs[free_ids] < 0.0]))
+        if free_ids.size > 0
+        else 0.0
+    )
+    outflow_mismatch_a = (
+        abs(applied_free_outflow_a - expected_free_outflow_a)
+        if expected_free_outflow_a is not None
+        else 0.0
+    )
+    port_imb = float(abs(np.sum(dir_currents) + free_in_current)) + max(
+        dropped_rhs_a, outflow_mismatch_a
+    )
 
     joule_power_w = float(du @ r_all)
     work_ext_w = float(du[dir_ids] @ dir_currents) + (
@@ -820,7 +853,7 @@ def _assemble_and_solve_3d(
     elem_joule_w = np.sum(sigma_e[:, None] * grad_sq * basis.dx, axis=1)
     power_map_error_w = abs(float(np.sum(elem_joule_w)) - joule_power_w)
 
-    j_qp_a_per_mm2 = sigma_e[:, None] * np.sqrt(grad_sq) * 1.0e-6
+    j_qp_a_per_mm2 = sigma_j[:, None] * np.sqrt(grad_sq) * 1.0e-6
     elem_j_mag = np.mean(j_qp_a_per_mm2, axis=1)
 
     # Report volumetric peak |J|_3D across active elements (quadrature-point peak captures 3D corners).
@@ -850,7 +883,7 @@ def _assemble_and_solve_3d(
         sink_current_a += float(-np.sum(neg_f[neg_f < 0.0]))
     total_current_a = max(source_current_a, sink_current_a)
 
-    i_scale = max(total_current_a, 1.0e-12)
+    i_scale = max(total_current_a, expected_free_outflow_a or 0.0, 1.0e-12)
     p_scale = max(abs(joule_power_w), 1.0e-18)
     tol = 1.0e-10
     balance = DcBalance(
@@ -971,7 +1004,7 @@ def solve_dc_fem_3d(
         max_dofs_3d=cfg.max_dofs_3d,
         strict_dof_limit=cfg.strict_dof_limit,
     )
-    sigma_e = _evaluate_element_conductivities(hex_mesh, layer_specs, temp_c)
+    sigma_e, sigma_j = _evaluate_element_conductivities(hex_mesh, layer_specs, temp_c)
 
     n_dofs = hex_mesh.mesh.nvertices
     n_layers = len(layer_specs)
@@ -1011,6 +1044,7 @@ def solve_dc_fem_3d(
     return _assemble_and_solve_3d(
         hex_mesh=hex_mesh,
         sigma_e=sigma_e,
+        sigma_j=sigma_j,
         dir_mask=dir_mask,
         dir_val=dir_val,
         nodal_rhs=nodal_rhs,
@@ -1160,7 +1194,9 @@ def solve_dc_fem_3d_roi(
             return None
         raise
 
-    sigma_e = _evaluate_element_conductivities(hex_mesh, layer_specs, temp_c, coarse_result=coarse_result)
+    sigma_e, sigma_j = _evaluate_element_conductivities(
+        hex_mesh, layer_specs, temp_c, coarse_result=coarse_result
+    )
 
     n_dofs = hex_mesh.mesh.nvertices
     dir_mask = np.zeros(n_dofs, dtype=bool)
@@ -1180,24 +1216,9 @@ def solve_dc_fem_3d_roi(
                 hex_mesh, src, l_i, n_layers, pad_surface, dir_mask, dir_val
             )
 
-    # 2. Preserve internal original current sinks on physical copper surface inside ROI.
-    for snk in resolved_sinks:
-        if snk.layer not in layer_index or snk.current_a is None:
-            continue
-        l_i = layer_index[snk.layer]
-        c_t = terminal_to_mask(snk.region, xs_c, ys_c, dx_c, dy_c) & coarse_result.active_mask[l_i]
-        n_total_c = int(np.count_nonzero(c_t))
-        if n_total_c == 0:
-            continue
-        n_in_c = int(np.count_nonzero(c_t[r_start:r_end, c_start:c_end]))
-        if n_in_c == 0:
-            continue
-        i_eff = float(snk.current_a) * (float(n_in_c) / float(n_total_c))
-        _apply_surface_neumann_terminal(
-            hex_mesh, snk, l_i, n_layers, pad_surface, i_eff, dir_mask, nodal_rhs
-        )
-
-    # 3. Transfer coarse boundary voltages / fluxes onto the 3D ROI perimeter vertical faces.
+    # 2. Transfer coarse boundary voltages / fluxes onto the 3D ROI perimeter vertical faces
+    #    in two passes: Pass 1 pins all Dirichlet faces; Pass 2 distributes outflow onto
+    #    the remaining strictly free vertices (~dir_mask).
     if np.ndim(temp_c) == 0:
         temp_coarse_arr = np.full((n_layers, ny_c, nx_c), float(temp_c), dtype=np.float64)
     else:
@@ -1219,6 +1240,9 @@ def solve_dc_fem_3d_roi(
 
     has_outflow_faces = False
     outflow_face_dofs: list[tuple[int, np.ndarray]] = []
+    pending_outflow_faces: list[
+        tuple[int, float, list[tuple[int, int, int, int]], set[int]]
+    ] = []
 
     def _assign_dirichlet_dofs(l_i: int, dofs: np.ndarray) -> None:
         for d in dofs:
@@ -1232,7 +1256,7 @@ def solve_dc_fem_3d_roi(
                 dir_mask[d] = True
                 dir_val[d] = v_int
 
-    def _process_perimeter_face(
+    def _classify_perimeter_face(
         l_i: int,
         r_in: int,
         c_in: int,
@@ -1242,7 +1266,6 @@ def solve_dc_fem_3d_roi(
         side: Literal["left", "right", "bottom", "top"],
         fine_indices: np.ndarray,
     ) -> None:
-        nonlocal has_outflow_faces
         if not (
             coarse_result.active_mask[l_i, r_in, c_in]
             and coarse_result.active_mask[l_i, r_out, c_out]
@@ -1319,21 +1342,7 @@ def solve_dc_fem_3d_roi(
         i_into_roi = g_face * (v_out - v_in)
 
         if eff_bc_mode == "flux_matched" and i_into_roi < -1.0e-12:
-            has_outflow_faces = True
-            i_out = -i_into_roi
-            w_local: dict[int, float] = {}
-            for q in face_quads:
-                free_q = [d for d in q if not dir_mask[d]]
-                if free_q:
-                    wq = 1.0 / float(len(free_q))
-                    for d in free_q:
-                        w_local[d] = w_local.get(d, 0.0) + wq
-            w_tot = sum(w_local.values())
-            if w_tot > 0.0:
-                d_arr = np.fromiter(w_local.keys(), dtype=np.int64)
-                for d, w in w_local.items():
-                    nodal_rhs[d] -= i_out * (w / w_tot)
-                outflow_face_dofs.append((l_i, d_arr))
+            pending_outflow_faces.append((l_i, -i_into_roi, face_quads, face_verts_set))
         else:
             d_arr = np.array(sorted(face_verts_set), dtype=np.int64)
             _assign_dirichlet_dofs(l_i, d_arr)
@@ -1351,39 +1360,87 @@ def solve_dc_fem_3d_roi(
         for cc in range(c_start, c_end)
     ]
 
+    # Pass 1: classify all four perimeter sides and pin all Dirichlet faces.
     for l_i in range(n_layers):
         if c_start > 0:
             for idx_r, rc in enumerate(range(r_start, r_end)):
-                _process_perimeter_face(
+                _classify_perimeter_face(
                     l_i, rc, c_start, rc, c_start - 1, True, "left", fine_rows_for_c[idx_r]
                 )
         if c_end < nx_c:
             for idx_r, rc in enumerate(range(r_start, r_end)):
-                _process_perimeter_face(
+                _classify_perimeter_face(
                     l_i, rc, c_end - 1, rc, c_end, True, "right", fine_rows_for_c[idx_r]
                 )
         if r_start > 0:
             for idx_c, cc in enumerate(range(c_start, c_end)):
-                _process_perimeter_face(
+                _classify_perimeter_face(
                     l_i, r_start, cc, r_start - 1, cc, False, "bottom", fine_cols_for_c[idx_c]
                 )
         if r_end < ny_c:
             for idx_c, cc in enumerate(range(c_start, c_end)):
-                _process_perimeter_face(
+                _classify_perimeter_face(
                     l_i, r_end - 1, cc, r_end, cc, False, "top", fine_cols_for_c[idx_c]
                 )
+
+    # 3. Preserve internal original current sinks on physical copper surface inside ROI
+    #    (applied after Pass 1 so perimeter Dirichlet faces cannot overwrite sink RHS).
+    expected_internal_sink_a = 0.0
+    for snk in resolved_sinks:
+        if snk.layer not in layer_index or snk.current_a is None:
+            continue
+        l_i = layer_index[snk.layer]
+        c_t = terminal_to_mask(snk.region, xs_c, ys_c, dx_c, dy_c) & coarse_result.active_mask[l_i]
+        n_total_c = int(np.count_nonzero(c_t))
+        if n_total_c == 0:
+            continue
+        n_in_c = int(np.count_nonzero(c_t[r_start:r_end, c_start:c_end]))
+        if n_in_c == 0:
+            continue
+        i_eff = float(snk.current_a) * (float(n_in_c) / float(n_total_c))
+        applied_sink = _apply_surface_neumann_terminal(
+            hex_mesh, snk, l_i, n_layers, pad_surface, i_eff, dir_mask, nodal_rhs
+        )
+        if applied_sink > 0.0:
+            expected_internal_sink_a += applied_sink
+
+    # Pass 2: distribute each outflow face's i_out onto remaining strictly free vertices (~dir_mask),
+    # or fall back to Dirichlet when a face has no free vertices.
+    raw_perimeter_outflow_a = 0.0
+    for l_i, i_out, face_quads, face_verts_set in pending_outflow_faces:
+        w_local: dict[int, float] = {}
+        for q in face_quads:
+            free_q = [d for d in q if not dir_mask[d]]
+            if free_q:
+                wq = 1.0 / float(len(free_q))
+                for d in free_q:
+                    w_local[d] = w_local.get(d, 0.0) + wq
+        w_tot = sum(w_local.values())
+        if w_tot > 0.0:
+            has_outflow_faces = True
+            raw_perimeter_outflow_a += i_out
+            d_arr = np.fromiter(w_local.keys(), dtype=np.int64)
+            for d, w in w_local.items():
+                nodal_rhs[d] -= i_out * (w / w_tot)
+            outflow_face_dofs.append((l_i, d_arr))
+        else:
+            d_arr = np.array(sorted(face_verts_set), dtype=np.int64)
+            _assign_dirichlet_dofs(l_i, d_arr)
 
     # Safety fallback if no Dirichlet nodes were found on the perimeter or interior.
     if not np.any(dir_mask):
         for l_i, d_arr in outflow_face_dofs:
             nodal_rhs[d_arr] = 0.0
             _assign_dirichlet_dofs(l_i, d_arr)
+        has_outflow_faces = False
+        raw_perimeter_outflow_a = 0.0
         if not np.any(dir_mask):
             return None
 
     return _assemble_and_solve_3d(
         hex_mesh=hex_mesh,
         sigma_e=sigma_e,
+        sigma_j=sigma_j,
         dir_mask=dir_mask,
         dir_val=dir_val,
         nodal_rhs=nodal_rhs,
@@ -1393,6 +1450,7 @@ def solve_dc_fem_3d_roi(
         nz_copper=cfg.nz_copper,
         nz_via=cfg.nz_via,
         bc_mode=eff_bc_mode if has_outflow_faces else "dirichlet",
+        expected_free_outflow_a=expected_internal_sink_a + raw_perimeter_outflow_a,
     )
 
 

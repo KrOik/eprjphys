@@ -333,7 +333,7 @@ def test_plan_resume_mcp_bridge_blocks_traversal_and_outside_root_writes(tmp_pat
 
     srv = BridgeServer(("127.0.0.1", 0), quiet=True)
     port = int(srv.server_address[1])
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
 

@@ -45,6 +45,7 @@
         Bus: typeof Bus !== 'undefined' ? Bus : null,
         vcsCurrentDiff: typeof vcsCurrentDiff === 'function' ? vcsCurrentDiff : () => null,
         getCanvasControls: typeof getCanvasControls === 'function' ? getCanvasControls : null,
+        locateTarget: typeof locateTarget === 'function' ? locateTarget : null,
       };
       return o ? Object.assign(base, o) : base;
     }
@@ -64,7 +65,7 @@
 
     const revUi = {
       panel: null,
-      activeTab: 'ecn', // 'ecn' | 'physics' | 'bom' | 'reviews'
+      activeTab: 'ecn', // 'ecn' | 'schematic' | 'physics' | 'bom' | 'reviews'
       drawerCollapsed: false,
       filtersCollapsed: false,
       drawerSplitter: null,
@@ -72,6 +73,11 @@
       pinMode: false,
       pendingPin: null,
       ecnQuery: '',
+      schQuery: '',
+      schSheet: 'all',
+      schKind: 'all', // 'all' | 'added' | 'removed' | 'modified'
+      selectedSchId: null,
+      schSearchTimer: null,
       bomQuery: '',
       bomDomain: 'all', // 'all' | 'bom' | 'placement' | 'netlist'
       bomKind: 'all', // 'all' | 'added' | 'removed' | 'modified'
@@ -91,10 +97,16 @@
       dragStart: { x: 0, y: 0, ox: 0, oy: 0 },
       rafId: null,
       blinkTimerId: null,
+      disposeBlinkEnvListeners: null,
       tokens: null,
       themeRev: 0,
       selectedEcnId: null,
       selectedPinId: null,
+      pinStatusFilter: 'all', // 'all' | 'open' | 'resolved'
+      hideResolvedPins: false,
+      editingPinId: null,
+      editingChecklistId: null,
+      inspectorFingerprint: null,
       disposeCanvasInteraction: null,
       invalidateRects: null,
       cache: {
@@ -115,6 +127,26 @@
     const geomBoundsCache = new WeakMap();
     const diffOverlayBoundsCache = new WeakMap();
     const diffSpatialCache = new WeakMap();
+    const diffFingerprintIds = new WeakMap();
+    let nextDiffFingerprintId = 1;
+
+    function getDiffFingerprintId(diff) {
+      if (!diff || typeof diff !== 'object') return 0;
+      let id = diffFingerprintIds.get(diff);
+      if (!id) {
+        id = nextDiffFingerprintId++;
+        diffFingerprintIds.set(diff, id);
+      }
+      return id;
+    }
+
+    function safeJsonFingerprint(val) {
+      try {
+        return JSON.stringify(val);
+      } catch (_e) {
+        return '';
+      }
+    }
 
     function computeDiffSpatialBbox(diff) {
       let minX = Infinity;
@@ -802,6 +834,7 @@
     function categoryZh(cat) {
       const map = {
         bom: 'BOM',
+        schematic: '原理图',
         placement: '布局',
         netlist: '网表',
         routing: '布线',
@@ -858,7 +891,23 @@
         escapeHtml(r.body || '') + '</div>'
       ).join('');
       const st = pin.status === 'resolved' ? 'resolved' : 'open';
-      return '<div class="ws-rev-pin-card" data-pin-card="' + escapeHtml(pin.pin_id) + '">' +
+      const isEditing = revUi.editingPinId === pin.pin_id;
+      const safeId = escapeHtml(pin.pin_id);
+      if (isEditing) {
+        return '<div class="ws-rev-pin-card is-editing" data-pin-card="' + safeId + '">' +
+          '<div class="ws-rev-pin-meta">' +
+            '<span><strong>#' + escapeHtml(String(idx)) + '</strong> ' + escapeHtml(pin.author || 'reviewer') +
+            ' (' + escapeHtml(Number(pin.x_mm || 0).toFixed(2)) + ', ' + escapeHtml(Number(pin.y_mm || 0).toFixed(2)) + ' mm)</span>' +
+            '<span class="ws-rev-status-badge ws-rev-st-' + st + '">' + (st === 'resolved' ? '已解决' : '待处理') + '</span>' +
+          '</div>' +
+          '<div class="ws-rev-inline-row" style="margin-top:4px;">' +
+            '<input type="text" class="ws-rev-input" data-pin-edit-input="' + safeId + '" value="' + escapeHtml(pin.body || '') + '" style="flex:1;">' +
+            '<button type="button" class="btn btn-xs btn-primary" data-pin-edit-save="' + safeId + '">保存</button>' +
+            '<button type="button" class="btn btn-xs" data-pin-edit-cancel="' + safeId + '">取消</button>' +
+          '</div>' +
+        '</div>';
+      }
+      return '<div class="ws-rev-pin-card" data-pin-card="' + safeId + '">' +
         '<div class="ws-rev-pin-meta">' +
           '<span><strong>#' + escapeHtml(String(idx)) + '</strong> ' + escapeHtml(pin.author || 'reviewer') +
           ' (' + escapeHtml(Number(pin.x_mm || 0).toFixed(2)) + ', ' + escapeHtml(Number(pin.y_mm || 0).toFixed(2)) + ' mm)</span>' +
@@ -866,17 +915,79 @@
         '</div>' +
         '<div class="ws-rev-pin-body">' + escapeHtml(pin.body || '') + '</div>' +
         (repliesHtml ? '<div class="ws-rev-reply-list">' + repliesHtml + '</div>' : '') +
-        '<div class="ws-rev-inline-row" style="margin-top:6px;">' +
-          '<button type="button" class="btn btn-xs" data-pin-toggle="' + escapeHtml(pin.pin_id) + '" data-pin-next="' + (st === 'resolved' ? 'open' : 'resolved') + '">' +
-            (st === 'resolved' ? '重新打开' : '标记已解决') +
-          '</button>' +
-          '<button type="button" class="btn btn-xs" data-pin-focus="' + escapeHtml(pin.pin_id) + '">定位</button>' +
+        '<div class="ws-rev-pin-actions">' +
+          '<div class="ws-rev-inline-row">' +
+            '<button type="button" class="btn btn-xs" data-pin-toggle="' + safeId + '" data-pin-next="' + (st === 'resolved' ? 'open' : 'resolved') + '">' +
+              (st === 'resolved' ? '重新打开' : '标记已解决') +
+            '</button>' +
+            '<button type="button" class="btn btn-xs" data-pin-focus="' + safeId + '">定位</button>' +
+            '<button type="button" class="btn btn-xs" data-pin-edit="' + safeId + '">编辑</button>' +
+          '</div>' +
+          '<button type="button" class="btn btn-xs ws-rev-btn-danger" data-pin-delete="' + safeId + '">删除</button>' +
         '</div>' +
         '<div class="ws-rev-inline-row" style="margin-top:4px;">' +
-          '<input type="text" class="ws-rev-input" placeholder="添加回复…" data-pin-reply-input="' + escapeHtml(pin.pin_id) + '" style="flex:1;">' +
-          '<button type="button" class="btn btn-xs" data-pin-reply-save="' + escapeHtml(pin.pin_id) + '">回复</button>' +
+          '<input type="text" class="ws-rev-input" placeholder="输入回复…" data-pin-reply-input="' + safeId + '" style="flex:1;">' +
+          '<button type="button" class="btn btn-xs" data-pin-reply-save="' + safeId + '">回复</button>' +
         '</div>' +
       '</div>';
+    }
+
+    function savePinEdit(pinId, nextBody) {
+      const cleanBody = String(nextBody || '').trim();
+      if (!pinId || !cleanBody) return;
+      const pins = currentReviewData().pins || [];
+      const pin = pins.find((p) => p.pin_id === pinId);
+      if (!pin) return;
+      revUi.editingPinId = null;
+      vcsUpsertReviewPin({
+        pin_id: pin.pin_id,
+        x_mm: pin.x_mm,
+        y_mm: pin.y_mm,
+        body: cleanBody,
+        author: pin.author,
+        ecn_id: pin.ecn_id,
+        refdes: pin.refdes,
+        layer: pin.layer,
+        status: pin.status || 'open',
+      });
+    }
+
+    async function handleDeletePin(pinId) {
+      if (!pinId) return;
+      const wasSelected = revUi.selectedPinId === pinId;
+      if (revUi.editingPinId === pinId) revUi.editingPinId = null;
+      const resp = await vcsDeleteReviewPin(pinId);
+      if (resp && resp.ok) {
+        if (wasSelected) {
+          revUi.selectedPinId = null;
+          const sel = AppStore.selection;
+          if (sel && sel.kind === 'pin' && sel.id === pinId) {
+            AppStore.clearSelection('review');
+          }
+        }
+        Router.refreshActive();
+        scheduleDraw();
+      }
+    }
+
+    function saveChecklistRename(itemId, nextLabel) {
+      const cleanLabel = String(nextLabel || '').trim();
+      if (!itemId || !cleanLabel) return;
+      const cl = currentReviewData().checklist || [];
+      const existing = cl.find((item) => item.item_id === itemId);
+      revUi.editingChecklistId = null;
+      vcsUpdateReviewChecklist([{
+        item_id: itemId,
+        label: cleanLabel,
+        checked: Boolean(existing && existing.checked),
+      }]);
+    }
+
+    function handleAddChecklistItem(label) {
+      const cleanLabel = String(label || '').trim();
+      if (!cleanLabel) return;
+      const itemId = 'chk_custom_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+      vcsUpdateReviewChecklist([{ item_id: itemId, label: cleanLabel, checked: false }]);
     }
 
     function bindPinCardEvents(container) {
@@ -894,6 +1005,52 @@
           ev.stopPropagation();
           const pid = btn.getAttribute('data-pin-focus');
           if (pid) selectPinById(pid, true);
+        });
+      });
+      container.querySelectorAll('[data-pin-edit]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const pid = btn.getAttribute('data-pin-edit');
+          if (!pid) return;
+          revUi.editingPinId = pid;
+          Router.refreshActive();
+          const inp = document.querySelector('[data-pin-edit-input="' + pid + '"]');
+          if (inp) { inp.focus(); inp.select(); }
+        });
+      });
+      container.querySelectorAll('[data-pin-edit-save]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const pid = btn.getAttribute('data-pin-edit-save');
+          const inp = container.querySelector('[data-pin-edit-input="' + pid + '"]');
+          if (pid && inp) savePinEdit(pid, inp.value);
+        });
+      });
+      container.querySelectorAll('[data-pin-edit-cancel]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          revUi.editingPinId = null;
+          Router.refreshActive();
+        });
+      });
+      container.querySelectorAll('[data-pin-edit-input]').forEach((inp) => {
+        inp.addEventListener('keydown', (ev) => {
+          const pid = inp.getAttribute('data-pin-edit-input');
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            if (pid) savePinEdit(pid, inp.value);
+          } else if (ev.key === 'Escape') {
+            ev.preventDefault();
+            revUi.editingPinId = null;
+            Router.refreshActive();
+          }
+        });
+      });
+      container.querySelectorAll('[data-pin-delete]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const pid = btn.getAttribute('data-pin-delete');
+          if (pid) handleDeletePin(pid);
         });
       });
       container.querySelectorAll('[data-pin-reply-save]').forEach((btn) => {
@@ -966,8 +1123,8 @@
         showBanner('请先运行当前版本的对比，再导出 ECN。', 'warn');
         return;
       }
-      const bLbl = String(state.vcs.diffBaseRef).slice(0, 12).replace(/[^a-zA-Z0-9._-]/g, '_');
-      const hLbl = String(state.vcs.diffHeadRef).slice(0, 12).replace(/[^a-zA-Z0-9._-]/g, '_');
+      const bLbl = formatRefFilenameSegment(state.vcs.diffBaseRef);
+      const hLbl = formatRefFilenameSegment(state.vcs.diffHeadRef);
       const fname = 'eprjphys_ecn_' + bLbl + '_vs_' + hLbl + '.csv';
       downloadTextBlob(buildEcnCsv(diff), fname, 'text/csv;charset=utf-8');
       showBanner('ECN 变更表已导出：' + fname, 'ok');
@@ -1216,12 +1373,8 @@
         showBanner('请先运行当前版本的对比，再导出 BOM 与网表变更。', 'warn');
         return;
       }
-      const sanitizeRef = (ref) => String(ref || '')
-        .replace(/^refs\/(heads|tags)\//, '')
-        .slice(0, 24)
-        .replace(/[^a-zA-Z0-9._-]/g, '_');
-      const bLbl = sanitizeRef(state.vcs.diffBaseRef);
-      const hLbl = sanitizeRef(state.vcs.diffHeadRef);
+      const bLbl = formatRefFilenameSegment(state.vcs.diffBaseRef);
+      const hLbl = formatRefFilenameSegment(state.vcs.diffHeadRef);
       const suffix = opts && opts.all ? '_all' : '';
       const fname = 'eprjphys_bom_' + bLbl + '_vs_' + hLbl + suffix + '.csv';
       downloadTextBlob(buildBomNetlistCsv(diff, opts), fname, 'text/csv;charset=utf-8');
@@ -1355,7 +1508,7 @@
       if (!bbox || bbox.length !== 4) return;
       const pad = Math.max(2.0, 0.4 * Math.max(bbox[2] - bbox[0], bbox[3] - bbox[1]));
       fitBbox([bbox[0] - pad, bbox[1] - pad, bbox[2] + pad, bbox[3] + pad], true);
-      d.AppStore.patchVcs({ diffFocusBox: bbox });
+      d.AppStore.patchVcs({ diffFocusBox: bbox }, { silent: true });
     }
 
     function worldToScreen(wx, wy, h) {
@@ -2166,9 +2319,10 @@
       const t = tok();
       ctx.save();
       pins.forEach((pin, idx) => {
+        const isResolved = pin.status === 'resolved';
+        if (revUi.hideResolvedPins && isResolved) return;
         const [sx, sy] = worldToScreen(Number(pin.x_mm || 0), Number(pin.y_mm || 0), h);
         const isSelected = revUi.selectedPinId === pin.pin_id;
-        const isResolved = pin.status === 'resolved';
         const r = isSelected ? 11 : 9;
         ctx.beginPath();
         ctx.arc(sx, sy, r, 0, Math.PI * 2);
@@ -2358,6 +2512,31 @@
       });
     }
 
+    function syncBlinkControls(panelEl) {
+      const root = panelEl || revUi.panel;
+      if (!root) return;
+      const playing = Boolean(state.vcs.blinkPlaying);
+      const toggleBtn = root.querySelector('#wsRevBlinkToggle');
+      if (toggleBtn) {
+        toggleBtn.textContent = playing ? '暂停' : '播放';
+        toggleBtn.setAttribute('aria-pressed', playing ? 'true' : 'false');
+      }
+      const clampedHz = BlinkUtils.clampBlinkHz(state.vcs.blinkHz);
+      const hzInput = root.querySelector('#wsRevBlinkHz');
+      if (hzInput) {
+        hzInput.value = BlinkUtils.formatBlinkHzValue(clampedHz);
+      }
+      const hzVal = root.querySelector('#wsRevBlinkHzVal');
+      if (hzVal) {
+        hzVal.textContent = BlinkUtils.formatBlinkHz(clampedHz);
+      }
+      const badge = root.querySelector('#wsRevBlinkRole');
+      if (badge) {
+        badge.textContent = state.vcs.blinkShowHead ? 'B' : 'A';
+        badge.className = 'eds-role-badge ' + (state.vcs.blinkShowHead ? 'role-b' : 'role-a');
+      }
+    }
+
     function stopBlinkLoop() {
       if (revUi.blinkTimerId != null) {
         clearInterval(revUi.blinkTimerId);
@@ -2365,19 +2544,64 @@
       }
     }
 
+    function pauseBlinkPlayback() {
+      if (state.vcs.blinkPlaying) {
+        resolveDeps().AppStore.patchVcs({ blinkPlaying: false }, { silent: true });
+      }
+      stopBlinkLoop();
+      syncBlinkControls(revUi.panel);
+    }
+
+    function stepBlinkFrame() {
+      const nextShowHead = !state.vcs.blinkShowHead;
+      resolveDeps().AppStore.patchVcs({ blinkShowHead: nextShowHead }, { silent: true });
+      syncBlinkControls(revUi.panel);
+      scheduleDraw();
+    }
+
+    function bindBlinkEnvListeners() {
+      revUi.disposeBlinkEnvListeners?.();
+      const unsubMotion = BlinkUtils.subscribeReducedMotion((matches) => {
+        if (matches) pauseBlinkPlayback();
+      });
+      const onVisibilityChange = () => {
+        if (typeof document !== 'undefined' && document.hidden) {
+          pauseBlinkPlayback();
+        }
+      };
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', onVisibilityChange);
+      }
+      revUi.disposeBlinkEnvListeners = () => {
+        unsubMotion();
+        if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+          document.removeEventListener('visibilitychange', onVisibilityChange);
+        }
+      };
+    }
+
     function startBlinkLoop() {
       if ((state.vcs.diffMode || 'overlay') !== 'blink' || !state.vcs.blinkPlaying) {
         stopBlinkLoop();
         return;
       }
+      if (typeof document !== 'undefined' && document.hidden) {
+        pauseBlinkPlayback();
+        return;
+      }
       if (revUi.blinkTimerId != null) return;
+      resolveDeps().AppStore.patchVcs({ lastBlinkTick: performance.now() }, { silent: true });
       revUi.blinkTimerId = setInterval(() => {
         if (Router.current() !== 'review' || state.vcs.diffMode !== 'blink' || !state.vcs.blinkPlaying) {
           stopBlinkLoop();
           return;
         }
+        if (typeof document !== 'undefined' && document.hidden) {
+          pauseBlinkPlayback();
+          return;
+        }
         const now = performance.now();
-        const intervalMs = 500 / Math.max(0.25, state.vcs.blinkHz || 1.5);
+        const intervalMs = BlinkUtils.blinkHalfCycleMs(state.vcs.blinkHz);
         if (now - (state.vcs.lastBlinkTick || 0) >= intervalMs) {
           resolveDeps().AppStore.patchVcs({
             lastBlinkTick: now,
@@ -2400,6 +2624,7 @@
       const pins = currentReviewData().pins || [];
       for (let i = pins.length - 1; i >= 0; i--) {
         const p = pins[i];
+        if (revUi.hideResolvedPins && p.status === 'resolved') continue;
         if (Math.hypot(wx - Number(p.x_mm || 0), wy - Number(p.y_mm || 0)) <= pinTol) {
           return { kind: 'pin', item: p, index: i + 1 };
         }
@@ -2498,7 +2723,7 @@
       if (shouldFocus && found.bbox_mm) {
         focusBbox(found.bbox_mm);
       } else if (found.bbox_mm) {
-        resolveDeps().AppStore.patchVcs({ diffFocusBox: found.bbox_mm });
+        resolveDeps().AppStore.patchVcs({ diffFocusBox: found.bbox_mm }, { silent: true });
       }
       updateSelectedTableRow();
       updateEcnStepperUi();
@@ -2654,6 +2879,154 @@
         const trigger = tr.querySelector('button[data-ecn-trigger]');
         if (trigger) trigger.setAttribute('aria-pressed', String(isSelected));
       });
+      revUi.panel.querySelectorAll('tr[data-sch-id]').forEach((tr) => {
+        const isSelected = tr.getAttribute('data-sch-id') === revUi.selectedSchId;
+        tr.classList.toggle('selected', isSelected);
+        const trigger = tr.querySelector('button[data-sch-trigger]');
+        if (trigger) trigger.setAttribute('aria-pressed', String(isSelected));
+      });
+    }
+
+    function getSchematicDiffSection(diff) {
+      const sd = diff && diff.schematic_diff;
+      if (!sd || typeof sd !== 'object') {
+        return {
+          available: false,
+          status: 'unavailable',
+          status_reason: '当前对比版本不包含原理图（.esch2）文件。',
+          sheets: [],
+          items: [],
+          summary: { total_changes: 0, added: 0, removed: 0, modified: 0 },
+        };
+      }
+      return sd;
+    }
+
+    function getSchematicChangeCount(diff) {
+      const sd = diff && diff.schematic_diff;
+      if (!sd || typeof sd !== 'object') return 0;
+      if (sd.summary && Number.isFinite(Number(sd.summary.total_changes))) {
+        return Number(sd.summary.total_changes);
+      }
+      return Array.isArray(sd.items) ? sd.items.length : 0;
+    }
+
+    function getFilteredSchematicItems(diff) {
+      const sd = getSchematicDiffSection(diff);
+      const allItems = Array.isArray(sd.items) ? sd.items : [];
+      const sheetFilter = revUi.schSheet || 'all';
+      const kindFilter = revUi.schKind || 'all';
+      const q = String(revUi.schQuery || '').trim().toLowerCase();
+      const filtered = allItems.filter((item) => {
+        if (sheetFilter !== 'all' && item.sheet_name !== sheetFilter) return false;
+        if (kindFilter !== 'all' && item.change_kind !== kindFilter) return false;
+        if (!q) return true;
+        const matchLabel = item.pcb_match && item.pcb_match.label ? item.pcb_match.label : '';
+        return [
+          item.id,
+          item.sheet_name,
+          item.entity,
+          item.change_type,
+          item.refdes,
+          item.net,
+          item.base_value,
+          item.head_value,
+          item.detail,
+          matchLabel,
+        ].filter(Boolean).join(' ').toLowerCase().includes(q);
+      });
+      return { sd, allItems, filtered };
+    }
+
+    function schematicChangeTypeLabel(item) {
+      const map = {
+        value_modified: 'Value Modified',
+        symbol_modified: 'Symbol Modified',
+        symbol_added: 'Symbol Added',
+        symbol_removed: 'Symbol Removed',
+        power_flag_added: 'Power Added',
+        power_flag_removed: 'Power Removed',
+        pin_net_reassigned: 'Pin Net Reassigned',
+        label_added: 'Label Added',
+        label_removed: 'Label Removed',
+        port_added: 'Port Added',
+        port_removed: 'Port Removed',
+        no_connect_added: 'NC Added',
+        no_connect_removed: 'NC Removed',
+      };
+      return map[item && item.change_type] || (item && item.change_kind) || 'modified';
+    }
+
+    function selectSchematicItemById(schId, shouldFocus = true) {
+      const diff = vcsCurrentDiff();
+      const sd = getSchematicDiffSection(diff);
+      const items = Array.isArray(sd.items) ? sd.items : [];
+      const found = items.find((item) => item.id === schId) || null;
+      if (!found) return false;
+
+      revUi.selectedSchId = found.id;
+      const match = found.pcb_match || {};
+      const matched = Boolean(match.matched);
+
+      let selectedEcn = false;
+      if (found.ecn_id) {
+        selectedEcn = selectEcnById(found.ecn_id, shouldFocus);
+      }
+      if (!selectedEcn && matched) {
+        const target = match.refdes || match.net || found.refdes || found.net;
+        if (target) {
+          selectedEcn = resolveDeepSelect(target);
+        }
+      }
+      if (matched) {
+        const iso = ensureIsolationState();
+        if (selectedEcn) {
+          iso.active = true;
+          iso.source = 'ecn';
+          updateIsolationUi();
+          invalidateOffscreenCaches(false);
+        }
+        if (shouldFocus && Array.isArray(match.bbox_mm) && match.bbox_mm.length === 4) {
+          focusBbox(match.bbox_mm);
+        }
+      }
+      updateSelectedTableRow();
+      scheduleDraw();
+      return true;
+    }
+
+    function locateSchematicItemInEda(schId) {
+      const diff = vcsCurrentDiff();
+      const sd = getSchematicDiffSection(diff);
+      const items = Array.isArray(sd.items) ? sd.items : [];
+      const found = items.find((item) => item.id === schId) || null;
+      if (!found) return Promise.resolve(false);
+      const match = found.pcb_match || {};
+      if (!match.matched) return Promise.resolve(false);
+
+      const d = resolveDeps();
+      const locateFn = typeof d.locateTarget === 'function'
+        ? d.locateTarget
+        : (typeof locateTarget === 'function' ? locateTarget : null);
+      if (!locateFn) return Promise.resolve(false);
+
+      const bb = Array.isArray(match.bbox_mm) && match.bbox_mm.length === 4 ? match.bbox_mm : null;
+      const cx = bb ? 0.5 * (Number(bb[0]) + Number(bb[2])) : null;
+      const cy = bb ? 0.5 * (Number(bb[1]) + Number(bb[3])) : null;
+      const refdes = match.refdes || found.refdes || '';
+      const net = match.net || found.net || '';
+      const payload = {
+        refdes: refdes || undefined,
+        component: refdes || undefined,
+        net: net || undefined,
+        layer: match.layer || undefined,
+        bbox_mm: bb || undefined,
+        x_mm: cx != null && Number.isFinite(cx) ? cx : undefined,
+        y_mm: cy != null && Number.isFinite(cy) ? cy : undefined,
+        label: found.entity + ' (' + found.sheet_name + ')',
+      };
+      const kind = match.target_kind === 'net' ? 'net' : 'component';
+      return Promise.resolve(locateFn(payload, { kind, mode: 'eda', net }));
     }
 
     async function runReviewDiff(opts) {
@@ -2932,23 +3305,73 @@
       const rev = currentReviewData();
       const pins = Array.isArray(rev.pins) ? rev.pins : [];
       const openPins = pins.filter((p) => p.status !== 'resolved').length;
+      const pinFilter = revUi.pinStatusFilter || 'all';
+      const filteredPins = pins
+        .map((p, i) => ({ pin: p, idx: i + 1 }))
+        .filter(({ pin }) => {
+          if (pinFilter === 'open') return pin.status !== 'resolved';
+          if (pinFilter === 'resolved') return pin.status === 'resolved';
+          return true;
+        });
       const cl = Array.isArray(rev.checklist) ? rev.checklist : [];
       const clDone = cl.filter((c) => c.checked).length;
       const sigs = Array.isArray(rev.signoffs) ? rev.signoffs : [];
       const authorDefault = String(state.vcs.owner || 'human:engineer').trim() || 'human:engineer';
 
-      const pinsHtml = pins.length > 0
-        ? pins.map((p, i) => renderPinCardHtml(p, i + 1)).join('')
-        : '<div class="ws-rev-ins-desc">尚无空间图钉批注。点击工具栏「图钉批注」并在画布任意坐标点击即可添加。</div>';
+      const pinFilters = [
+        { k: 'all', l: '全部' },
+        { k: 'open', l: '待处理' },
+        { k: 'resolved', l: '已解决' },
+      ];
+      const pinFilterBarHtml =
+        '<div class="ws-rev-pin-header">' +
+          '<h4>空间图钉批注（待处理 ' + openPins + ' / 共 ' + pins.length + '）</h4>' +
+          '<div class="ws-rev-chip-row" role="group" aria-label="图钉状态筛选">' +
+            pinFilters.map((f) =>
+              '<button type="button" class="ws-rev-chip' + (pinFilter === f.k ? ' active' : '') + '" data-pin-filter="' + f.k + '" aria-pressed="' + String(pinFilter === f.k) + '">' + f.l + '</button>'
+            ).join('') +
+          '</div>' +
+        '</div>' +
+        '<label class="ws-rev-chk ws-rev-hide-resolved-toggle">' +
+          '<input type="checkbox" id="wsRevHideResolvedPins"' + (revUi.hideResolvedPins ? ' checked' : '') + '>' +
+          '<span>隐藏画布已解决图钉</span>' +
+        '</label>';
+
+      const pinsHtml = pins.length === 0
+        ? '<div class="ws-rev-ins-desc">尚无空间图钉批注。点击工具栏「图钉批注」并在画布任意坐标点击即可添加。</div>'
+        : (filteredPins.length > 0
+            ? filteredPins.map(({ pin, idx }) => renderPinCardHtml(pin, idx)).join('')
+            : '<div class="ws-rev-ins-desc">当前筛选条件下无图钉批注。</div>');
 
       const clHtml = cl.length > 0
-        ? cl.map((item) =>
-            '<label class="ws-rev-checklist-item">' +
-              '<input type="checkbox" data-rev-chk="' + escapeHtml(item.item_id) + '"' + (item.checked ? ' checked' : '') + '>' +
-              '<span>' + escapeHtml(item.label || item.item_id) + '</span>' +
-            '</label>'
-          ).join('')
-        : '<div class="ws-rev-ins-desc">加载审查数据后将显示审查清单。</div>';
+        ? '<div class="ws-rev-checklist-list">' + cl.map((item) => {
+            const safeItemId = escapeHtml(item.item_id);
+            const itemLabel = item.label || item.item_id;
+            if (revUi.editingChecklistId === item.item_id) {
+              return '<div class="ws-rev-checklist-row is-editing" data-chk-row="' + safeItemId + '">' +
+                '<input type="text" class="ws-rev-input" data-chk-rename-input="' + safeItemId + '" value="' + escapeHtml(itemLabel) + '" style="flex:1;">' +
+                '<button type="button" class="btn btn-xs btn-primary" data-chk-rename-save="' + safeItemId + '">保存</button>' +
+                '<button type="button" class="btn btn-xs" data-chk-rename-cancel="' + safeItemId + '">取消</button>' +
+              '</div>';
+            }
+            return '<div class="ws-rev-checklist-row" data-chk-row="' + safeItemId + '">' +
+              '<label class="ws-rev-checklist-item' + (item.checked ? ' is-checked' : '') + '">' +
+                '<input type="checkbox" data-rev-chk="' + safeItemId + '"' + (item.checked ? ' checked' : '') + '>' +
+                '<span>' + escapeHtml(itemLabel) + '</span>' +
+              '</label>' +
+              '<div class="ws-rev-checklist-actions">' +
+                '<button type="button" class="btn btn-xs ws-rev-icon-btn" data-chk-rename="' + safeItemId + '" title="重命名" aria-label="重命名">✎</button>' +
+                '<button type="button" class="btn btn-xs ws-rev-icon-btn ws-rev-btn-danger" data-chk-delete="' + safeItemId + '" title="删除" aria-label="删除">×</button>' +
+              '</div>' +
+            '</div>';
+          }).join('') + '</div>'
+        : '<div class="ws-rev-ins-desc">暂无审查清单项，可在下方新增自定义检查项。</div>';
+
+      const clAddHtml =
+        '<div class="ws-rev-inline-row ws-rev-chk-add-row">' +
+          '<input type="text" id="wsRevChecklistAddInput" class="ws-rev-input" placeholder="新增检查项…" style="flex:1;">' +
+          '<button type="button" class="btn btn-xs" id="wsRevChecklistAddBtn">添加</button>' +
+        '</div>';
 
       const sigsHtml = sigs.length > 0
         ? sigs.map((s) =>
@@ -2964,24 +3387,125 @@
 
       return '<div class="ws-rev-review-grid">' +
         '<div class="ws-rev-review-box">' +
-          '<h4>空间图钉批注（待处理 ' + openPins + ' / 共 ' + pins.length + '）</h4>' +
+          pinFilterBarHtml +
           pinsHtml +
         '</div>' +
         '<div class="ws-rev-review-box">' +
           '<h4>审查清单（' + clDone + ' / ' + cl.length + '）</h4>' +
           clHtml +
-          '<h4 style="margin-top:8px;">版本签核与离线审查包导入</h4>' +
+          clAddHtml +
+          '<h4 style="margin-top:8px;">版本签核与审查包</h4>' +
           '<input type="text" id="wsRevSignoffAuthor" class="ws-rev-input" placeholder="签核人姓名" value="' + escapeHtml(authorDefault) + '">' +
           '<input type="text" id="wsRevSignoffNote" class="ws-rev-input" placeholder="签核意见（可选）">' +
           '<div class="ws-rev-inline-row">' +
             '<button type="button" class="btn btn-xs btn-primary" id="wsRevSignoffApprove">批准 (Approve)</button>' +
             '<button type="button" class="btn btn-xs" id="wsRevSignoffChanges">退回修改 (Request Changes)</button>' +
+            '<button type="button" class="btn btn-xs" id="wsRevExportBundleBtn">导出审查包</button>' +
             '<label class="btn btn-xs" style="cursor:pointer;">导入离线审查包<input type="file" id="wsRevImportBundleInput" accept=".json,application/json" style="display:none;"></label>' +
           '</div>' +
           '<h4 style="margin-top:6px;">签核历史</h4>' +
           sigsHtml +
         '</div>' +
       '</div>';
+    }
+
+    function renderSchematicDrawerHtml(diff) {
+      const { sd, allItems, filtered } = getFilteredSchematicItems(diff);
+      if (sd.available === false) {
+        return EDS.EmptyState({
+          title: '原理图差异不可用',
+          description: sd.status_reason || '当前对比的版本不包含 .esch2 原理图文件，可继续在 ECN 与 BOM 标签页查看 PCB 差异。',
+        });
+      }
+      const sheets = Array.isArray(sd.sheets) ? sd.sheets : [];
+      const activeSheet = sheets.some((s) => s.sheet_name === revUi.schSheet) ? revUi.schSheet : 'all';
+      if (activeSheet !== revUi.schSheet) revUi.schSheet = activeSheet;
+      const kinds = [
+        { k: 'all', l: '全部' },
+        { k: 'added', l: '新增' },
+        { k: 'removed', l: '删除' },
+        { k: 'modified', l: '修改' },
+      ];
+      const sheetOptions =
+        '<option value="all"' + (activeSheet === 'all' ? ' selected' : '') + '>Sheet: All (' + allItems.length + ')</option>' +
+        sheets.map((s) =>
+          '<option value="' + escapeHtml(s.sheet_name) + '"' + (activeSheet === s.sheet_name ? ' selected' : '') + '>' +
+            'Sheet: ' + escapeHtml(s.sheet_name) + ' (' + Number(s.total_changes || 0) + ')' +
+          '</option>'
+        ).join('');
+
+      const filterBar =
+        '<div class="ws-rev-filter-row">' +
+          '<div class="ws-rev-group">' +
+            '<select id="wsRevSchSheet" class="ws-rev-select ws-rev-sch-sheet" aria-label="按原理图页筛选">' +
+              sheetOptions +
+            '</select>' +
+            '<span class="ws-rev-filter-sep" aria-hidden="true"></span>' +
+            '<div class="ws-rev-chip-row" role="group" aria-label="原理图变更类型筛选">' +
+              kinds.map((k) =>
+                '<button type="button" class="ws-rev-chip' + (revUi.schKind === k.k ? ' active' : '') + '" data-sch-kind="' + k.k + '" aria-pressed="' + String(revUi.schKind === k.k) + '">' + k.l + '</button>'
+              ).join('') +
+            '</div>' +
+          '</div>' +
+          '<div class="ws-rev-bom-actions">' +
+            EDS.FormField({
+              id: 'wsRevSchSearch',
+              type: 'search',
+              className: 'ws-rev-search',
+              label: '筛选原理图变更',
+              srOnly: true,
+              placeholder: '筛选图页、位号、网络、器件值…',
+              value: revUi.schQuery,
+            }) +
+            '<span class="ws-rev-bom-count" id="wsRevSchCount" role="status" aria-live="polite">显示 <strong>' + filtered.length + ' / ' + allItems.length + '</strong> 项</span>' +
+          '</div>' +
+        '</div>';
+
+      if (allItems.length === 0) {
+        return filterBar + EDS.EmptyState({
+          title: '无原理图变更',
+          description: '当前对比的两个版本在所有原理图页上的符号、引脚连接与网络标签均一致。',
+        });
+      }
+      if (filtered.length === 0) {
+        return filterBar + EDS.EmptyState({
+          title: '无匹配的原理图变更',
+          description: '请调整图页筛选、变更类型或清空搜索关键词。',
+        });
+      }
+
+      const rowsHtml = filtered.map((item) => {
+        const isSelected = revUi.selectedSchId === item.id;
+        const match = item.pcb_match || {};
+        const matched = Boolean(match.matched);
+        const baseStr = item.base_value != null && String(item.base_value) !== '' ? String(item.base_value) : '--';
+        const headStr = item.head_value != null && String(item.head_value) !== '' ? String(item.head_value) : '--';
+        const deltaStr = baseStr + ' → ' + headStr;
+        const matchLabel = match.label || (matched ? 'Matched' : 'Unplaced');
+        const ariaLabel = '定位原理图变更 ' + item.entity + ' (' + item.sheet_name + ')';
+        return '<tr class="clickable' + (isSelected ? ' selected' : '') + '" data-sch-id="' + escapeHtml(item.id) + '">' +
+          '<td>' + escapeHtml(item.sheet_name || '') + '</td>' +
+          '<td class="ws-rev-mono">' +
+            '<button type="button" class="ws-rev-row-trigger" data-sch-trigger="' + escapeHtml(item.id) + '" aria-label="' + escapeHtml(ariaLabel) + '" aria-pressed="' + String(isSelected) + '">' +
+              '<strong>' + escapeHtml(item.entity || '') + '</strong>' +
+            '</button>' +
+          '</td>' +
+          '<td>' + EDS.ChangeChip(item.change_kind || 'modified', schematicChangeTypeLabel(item)) + '</td>' +
+          '<td class="ws-rev-mono ws-rev-sch-delta">' + escapeHtml(deltaStr) + '</td>' +
+          '<td class="ws-rev-mono ' + (matched ? 'ws-rev-sch-match' : 'ws-rev-sch-unplaced') + '">' + escapeHtml(matchLabel) + '</td>' +
+          '<td class="ws-rev-sch-act-cell">' +
+            '<button type="button" class="btn btn-xs ws-rev-sch-locate" data-sch-locate="' + escapeHtml(item.id) + '"' + (matched ? '' : ' disabled') + '>Locate in EDA</button>' +
+          '</td>' +
+        '</tr>';
+      }).join('');
+
+      return filterBar +
+        '<table class="ws-rev-table" data-ws-rev-sch-table>' +
+          '<thead><tr>' +
+            '<th>Sheet</th><th>Entity</th><th>Change</th><th>Base → Head</th><th>PCB Match</th><th class="ws-rev-sch-act-col">Action</th>' +
+          '</tr></thead>' +
+          '<tbody>' + rowsHtml + '</tbody>' +
+        '</table>';
     }
 
     function renderPhysicsDrawerHtml(diff, ctx) {
@@ -3127,6 +3651,72 @@
         '</tbody></table>';
     }
 
+    function computeReviewInspectorMeta(sel, ctx) {
+      const diff = vcsCurrentDiff();
+      if (!diff) {
+        return { key: 'no-diff', fingerprint: 'no-diff', diff: null, pins: [], activePin: null, activePinIdx: -1, ecn: null, allAttrs: [], shownIndices: [], linkedIndices: [], linkedPins: [], curEcnSt: 'pending' };
+      }
+      const bm = diff.base_meta || {};
+      const hm = diff.head_meta || {};
+      const diffSig = getDiffFingerprintId(diff) + '|' + String(diff.schema_version || '') + '|' + String(bm.canonical_sha256 || '') + '|' + String(hm.canonical_sha256 || '');
+      const pins = currentReviewData().pins || [];
+      const activePinId = (sel && sel.kind === 'pin') ? sel.id : revUi.selectedPinId;
+      if (activePinId) {
+        const pinIdx = pins.findIndex((p) => p.pin_id === activePinId);
+        if (pinIdx !== -1) {
+          const pin = pins[pinIdx];
+          const key = 'pin:' + String(pin.pin_id);
+          const isEditingPin = revUi.editingPinId === pin.pin_id;
+          const fingerprint = key + '|' + diffSig + '|' + pinIdx + '|' + (isEditingPin ? 'edit' : 'view') + '|' + safeJsonFingerprint(pin);
+          return { key, fingerprint, diff, pins, activePin: pin, activePinIdx: pinIdx, ecn: null, allAttrs: [], shownIndices: [], linkedIndices: [], linkedPins: [], curEcnSt: 'pending' };
+        }
+      }
+      const allAttrs = Array.isArray(diff.physics_attribution) ? diff.physics_attribution : [];
+      const ecn = (sel && sel.item && sel.kind === 'ecn')
+        ? sel.item
+        : ((diff.ecn_items || []).find((e) => e.id === revUi.selectedEcnId) || null);
+      const attrCtxFp = String(state.vcs.diffHeadRef || '') + '|'
+        + (state.vcs.diffHeadRef === '__WORKDIR__'
+          ? (String((ctx && ctx.revision && ctx.revision.sha) || '') + '|' + String(Boolean(ctx && ctx.revision && ctx.revision.dirty)))
+          : '')
+        + '|' + safeJsonFingerprint(diff.provenance || null)
+        + '|' + (diff.provenance && diff.provenance.conditions ? '' : safeJsonFingerprint((ctx && ctx.conditions) || null));
+
+      if (!ecn) {
+        const key = 'empty';
+        const fingerprint = key + '|' + diffSig + '|' + safeJsonFingerprint(allAttrs.slice(0, 4)) + '|' + (allAttrs.length > 0 ? attrCtxFp : '');
+        return { key, fingerprint, diff, pins, activePin: null, activePinIdx: -1, ecn: null, allAttrs, shownIndices: [], linkedIndices: [], linkedPins: [], curEcnSt: 'pending' };
+      }
+
+      const linkedIndices = [];
+      allAttrs.forEach((a, idx) => {
+        const hitCause = (a.suspected_causes || []).some((c) => c.ecn_id === ecn.id);
+        const hitNet = ecn.net && a.target === ecn.net;
+        if (hitCause || hitNet) linkedIndices.push(idx);
+      });
+      const shownIndices = linkedIndices.length > 0
+        ? linkedIndices
+        : allAttrs.slice(0, 2).map((_a, idx) => idx);
+      const curEcnSt = ecnReviewStatus(ecn.id);
+      const linkedPins = pins
+        .map((p, i) => ({ pin: p, idx: i + 1 }))
+        .filter((x) => (x.pin.ecn_id && x.pin.ecn_id === ecn.id) || (ecn.refdes && x.pin.refdes === ecn.refdes));
+      const placementEntry = (ecn.refdes && Array.isArray(diff.placement_diff))
+        ? (diff.placement_diff.find((p) => p.refdes === ecn.refdes) || null)
+        : null;
+      const shownAttrs = shownIndices.map((idx) => ({ idx, attr: allAttrs[idx] }));
+      const editingLinkedPin = linkedPins.some((x) => x.pin.pin_id === revUi.editingPinId) ? String(revUi.editingPinId) : '';
+      const key = 'ecn:' + String(ecn.id);
+      const fingerprint = key + '|' + diffSig + '|' + curEcnSt + '|'
+        + safeJsonFingerprint(ecn) + '|'
+        + safeJsonFingerprint(placementEntry) + '|'
+        + editingLinkedPin + '|'
+        + safeJsonFingerprint(linkedPins) + '|'
+        + safeJsonFingerprint(shownAttrs) + '|'
+        + (shownIndices.length > 0 ? attrCtxFp : '');
+      return { key, fingerprint, diff, pins, activePin: null, activePinIdx: -1, ecn, allAttrs, shownIndices, linkedIndices, linkedPins, curEcnSt };
+    }
+
     function renderReviewInspector(sel, ctx) {
       const clearStaleNonEcnHeader = () => {
         if (sel && sel.ws === 'review' && sel.kind !== 'ecn' && sel.kind !== 'pin') {
@@ -3135,30 +3725,32 @@
           if (titleEl) titleEl.textContent = '检查器';
         }
       };
-      const diff = vcsCurrentDiff();
-      if (!diff) {
+      const insMeta = computeReviewInspectorMeta(sel, ctx);
+      if (!insMeta.diff || (!insMeta.activePin && !insMeta.ecn)) {
         clearStaleNonEcnHeader();
+      }
+      const body = (typeof $ === 'function' ? $('edsInspectorBody') : null)
+        || (typeof document !== 'undefined' && typeof document.getElementById === 'function' ? document.getElementById('edsInspectorBody') : null);
+      const firstChild = /** @type {HTMLElement | null} */ (body?.firstElementChild || null);
+      if (firstChild && firstChild.dataset && firstChild.dataset.revInspectorKey === insMeta.key && revUi.inspectorFingerprint === insMeta.fingerprint) {
+        return { __edsKeepInspector: true };
+      }
+      revUi.inspectorFingerprint = insMeta.fingerprint;
+
+      const diff = insMeta.diff;
+      if (!diff) {
         return EDS.EmptyState({
           title: '未运行设计对比',
           description: '选择基准版本和对比版本并点击「运行对比」后，在此检查选中变更的前后值与物理归因。',
         });
       }
-      const pins = currentReviewData().pins || [];
-      const activePinId = (sel && sel.kind === 'pin') ? sel.id : revUi.selectedPinId;
-      if (activePinId) {
-        const pinIdx = pins.findIndex((p) => p.pin_id === activePinId);
-        if (pinIdx !== -1) {
-          const pin = pins[pinIdx];
-          return EDS.InspectorSection('空间图钉批注 #' + (pinIdx + 1), renderPinCardHtml(pin, pinIdx + 1));
-        }
+      if (insMeta.activePin) {
+        return EDS.InspectorSection('空间图钉批注 #' + (insMeta.activePinIdx + 1), renderPinCardHtml(insMeta.activePin, insMeta.activePinIdx + 1));
       }
-      const allAttrs = Array.isArray(diff.physics_attribution) ? diff.physics_attribution : [];
-      const ecn = (sel && sel.item && sel.kind === 'ecn')
-        ? sel.item
-        : ((diff.ecn_items || []).find((e) => e.id === revUi.selectedEcnId) || null);
+      const allAttrs = insMeta.allAttrs;
+      const ecn = insMeta.ecn;
 
       if (!ecn) {
-        clearStaleNonEcnHeader();
         const overview = allAttrs.length > 0
           ? EDS.InspectorSection('物理归因概览', allAttrs.slice(0, 4).map((a, idx) =>
               renderAttrMetricAtom(a, ctx, { compact: false, attrIndex: idx })
@@ -3184,6 +3776,7 @@
         '<dl class="eds-ins-kv">' +
           '<dt>编号</dt><dd class="mono">' + escapeHtml(ecn.id) + '</dd>' +
           '<dt>类别</dt><dd>' + escapeHtml(categoryZh(ecn.category)) + '</dd>' +
+          (ecn.sheet_name ? '<dt>图页</dt><dd class="mono">' + escapeHtml(ecn.sheet_name) + '</dd>' : '') +
           (ecn.refdes ? '<dt>位号</dt><dd class="mono">' + escapeHtml(ecn.refdes) + '</dd>' : '') +
           (ecn.net ? '<dt>网络</dt><dd class="mono">' + escapeHtml(ecn.net) + '</dd>' : '') +
           (ecn.layer ? '<dt>铜层</dt><dd>' + escapeHtml(formatLayerDisplay(ecn.layer)) + '</dd>' : '') +
@@ -3196,15 +3789,8 @@
             '</div>'
           : '');
 
-      const linkedIndices = [];
-      allAttrs.forEach((a, idx) => {
-        const hitCause = (a.suspected_causes || []).some((c) => c.ecn_id === ecn.id);
-        const hitNet = ecn.net && a.target === ecn.net;
-        if (hitCause || hitNet) linkedIndices.push(idx);
-      });
-      const shownIndices = linkedIndices.length > 0
-        ? linkedIndices
-        : allAttrs.slice(0, 2).map((_a, idx) => idx);
+      const linkedIndices = insMeta.linkedIndices;
+      const shownIndices = insMeta.shownIndices;
       const physTitle = linkedIndices.length > 0 ? '关联物理归因' : '整板物理影响';
       const physBody = shownIndices.length > 0
         ? shownIndices.map((idx) => renderAttrMetricAtom(allAttrs[idx], ctx, { compact: false, attrIndex: idx })).join('')
@@ -3219,10 +3805,8 @@
         { label: 'raw_bbox_mm', value: ecn.bbox_mm ? JSON.stringify(ecn.bbox_mm) : '' },
       ]);
 
-      const curEcnSt = ecnReviewStatus(ecn.id);
-      const linkedPins = pins
-        .map((p, i) => ({ pin: p, idx: i + 1 }))
-        .filter((x) => (x.pin.ecn_id && x.pin.ecn_id === ecn.id) || (ecn.refdes && x.pin.refdes === ecn.refdes));
+      const curEcnSt = insMeta.curEcnSt;
+      const linkedPins = insMeta.linkedPins;
       const reviewSectionHtml =
         '<div class="ws-rev-inline-row" style="margin-bottom:6px;">' +
           ecnReviewStatusBadge(curEcnSt) +
@@ -3243,12 +3827,16 @@
         techHtml;
     }
 
-    function bindReviewInspector(body, sel) {
-      const diff = vcsCurrentDiff();
+    function bindReviewInspector(body, sel, ctx) {
+      const insMeta = computeReviewInspectorMeta(sel, ctx);
+      if (body && body.firstElementChild) {
+        const el = /** @type {HTMLElement} */ (body.firstElementChild);
+        el.dataset.revInspectorKey = insMeta.key;
+      }
+      revUi.inspectorFingerprint = insMeta.fingerprint;
+      const diff = insMeta.diff;
       const attrs = (diff && diff.physics_attribution) || [];
-      const ecn = (sel && sel.item && sel.kind === 'ecn')
-        ? sel.item
-        : ((diff && diff.ecn_items) || []).find((e) => e.id === revUi.selectedEcnId) || null;
+      const ecn = insMeta.ecn;
       const btnFocus = body.querySelector('#btnInsRevFocus');
       if (btnFocus && ecn && ecn.bbox_mm) {
         btnFocus.addEventListener('click', () => {
@@ -3318,6 +3906,18 @@
       revUi.panel = panel;
       revUi.tokens = readReviewTokens();
 
+      if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) {
+        stopBlinkLoop();
+        stopDiffProgressTick();
+        invalidateOffscreenCaches(true);
+        panel.innerHTML = EDS.OfflineDemoGuard({
+          workspace: '设计审查',
+          description: '当前处于离线演示预览模式（只读），2D 几何 Diff 与物理归因审查需要连接本地引擎并读取工程版本历史。可返回物理分析继续体验示例板，或连接本地引擎启用完整功能。',
+        });
+        EDS.bindOfflineDemoGuard(panel);
+        return;
+      }
+
       const v = state.vcs;
       const scope = vcsDiffScopeKey();
       if (revUi.project !== scope) {
@@ -3326,6 +3926,10 @@
         revUi.preset = null;
         revUi.pendingDeepDiff = false;
         revUi.selectedEcnId = null;
+        revUi.selectedSchId = null;
+        revUi.schQuery = '';
+        revUi.schSheet = 'all';
+        revUi.schKind = 'all';
         revUi.pendingSelect = null;
         revUi.bomQuery = '';
         revUi.bomDomain = 'all';
@@ -3397,6 +4001,7 @@
         ? vcsCurrentDiffError()
         : null;
       const ecnCount = (diff && diff.ecn_items ? diff.ecn_items.length : 0);
+      const schCount = getSchematicChangeCount(diff);
       const attrCount = (diff && diff.physics_attribution ? diff.physics_attribution.length : 0);
       const bd = (diff && diff.bom_diff) || {};
       const nd = (diff && diff.netlist_diff) || {};
@@ -3495,17 +4100,19 @@
                 '<button type="button" class="ws-rev-mode-btn' + (mode === 'side-by-side' ? ' active' : '') + '" role="tab" aria-selected="' + (mode === 'side-by-side' ? 'true' : 'false') + '" tabindex="' + (mode === 'side-by-side' ? '0' : '-1') + '" data-rev-mode="side-by-side">Side-by-Side</button>' +
               '</div>' +
               '<div class="ws-rev-blink' + (mode === 'blink' ? ' show' : '') + '">' +
-                '<button type="button" class="btn btn-xs" id="wsRevBlinkToggle">' + (state.vcs.blinkPlaying ? '暂停' : '播放') + '</button>' +
+                '<button type="button" class="btn btn-xs" id="wsRevBlinkToggle" aria-pressed="' + (state.vcs.blinkPlaying ? 'true' : 'false') + '">' + (state.vcs.blinkPlaying ? '暂停' : '播放') + '</button>' +
+                '<button type="button" class="btn btn-xs" id="wsRevBlinkStep" title="手动切换 A/B 帧" aria-label="手动切换 A/B 帧">切换 A/B</button>' +
                 EDS.FormField({
                   id: 'wsRevBlinkHz',
                   type: 'range',
                   label: '闪烁频率',
                   srOnly: true,
-                  min: '0.5',
-                  max: '4',
-                  step: '0.5',
-                  value: String(state.vcs.blinkHz || 1.5),
+                  min: BlinkUtils.formatBlinkHzValue(BlinkUtils.MIN_HZ),
+                  max: BlinkUtils.formatBlinkHzValue(BlinkUtils.MAX_HZ),
+                  step: String(BlinkUtils.STEP_HZ),
+                  value: BlinkUtils.formatBlinkHzValue(state.vcs.blinkHz),
                 }) +
+                '<span id="wsRevBlinkHzVal" class="ws-rev-blink-hz">' + escapeHtml(BlinkUtils.formatBlinkHz(state.vcs.blinkHz)) + '</span>' +
                 '<span id="wsRevBlinkRole" class="eds-role-badge ' + (state.vcs.blinkShowHead ? 'role-b' : 'role-a') + '">' + (state.vcs.blinkShowHead ? 'B' : 'A') + '</span>' +
               '</div>' +
               '<div class="ws-rev-stepper" aria-label="ECN 变更步进">' +
@@ -3601,6 +4208,7 @@
             '<div class="ws-rev-drawer-bar">' +
               '<div class="ws-rev-tabs" role="tablist" aria-label="变更清单分类">' +
                 '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'ecn' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'ecn' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'ecn' ? '0' : '-1') + '" data-rev-tab="ecn">ECN 变更 (' + ecnCount + ')</button>' +
+                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'schematic' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'schematic' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'schematic' ? '0' : '-1') + '" data-rev-tab="schematic">原理图 (' + schCount + ')</button>' +
                 '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'physics' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'physics' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'physics' ? '0' : '-1') + '" data-rev-tab="physics">物理归因 (' + attrCount + ')</button>' +
                 '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'bom' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'bom' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'bom' ? '0' : '-1') + '" data-rev-tab="bom">BOM 与网表 (' + bomCount + ')</button>' +
                 '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'reviews' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'reviews' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'reviews' ? '0' : '-1') + '" data-rev-tab="reviews">审查与签核 (' + pinCount + ')</button>' + // eds-allow: copy
@@ -3722,6 +4330,7 @@
             });
       }
       if (revUi.activeTab === 'ecn') return renderEcnDrawerHtml(diff);
+      if (revUi.activeTab === 'schematic') return renderSchematicDrawerHtml(diff);
       if (revUi.activeTab === 'physics') return renderPhysicsDrawerHtml(diff, ctx);
       if (revUi.activeTab === 'reviews') return renderReviewsDrawerHtml();
       return renderBomDrawerHtml(diff);
@@ -3749,7 +4358,11 @@
       const applyDiffMode = (nextMode, activeBtn, preserveFocus) => {
         const d = resolveDeps();
         const prevMode = d.state.vcs.diffMode || 'overlay';
-        d.AppStore.patchVcs({ diffMode: nextMode });
+        const modePatch = { diffMode: nextMode };
+        if (nextMode === 'blink' && BlinkUtils.prefersReducedMotion()) {
+          modePatch.blinkPlaying = false;
+        }
+        d.AppStore.patchVcs(modePatch);
         revUi.invalidateRects?.();
         if ((prevMode === 'side-by-side') !== (nextMode === 'side-by-side')) {
           if (nextMode !== 'blink') stopBlinkLoop();
@@ -3783,8 +4396,12 @@
         if (swipeHandle) swipeHandle.classList.toggle('show', nextMode === 'swipe' && hasDiff);
         const modeStatus = panel.querySelector('#wsRevModeStatus');
         if (modeStatus) modeStatus.textContent = '模式 ' + nextMode.toUpperCase();
-        if (nextMode === 'blink') startBlinkLoop();
-        else stopBlinkLoop();
+        if (nextMode === 'blink') {
+          syncBlinkControls(panel);
+          startBlinkLoop();
+        } else {
+          stopBlinkLoop();
+        }
         scheduleDraw();
       };
       panel.querySelectorAll('[data-rev-mode]').forEach((btn) => {
@@ -3835,20 +4452,30 @@
         });
       }
 
+      bindBlinkEnvListeners();
+
       const blinkToggle = panel.querySelector('#wsRevBlinkToggle');
       if (blinkToggle) {
         blinkToggle.addEventListener('click', () => {
           const nextPlaying = !state.vcs.blinkPlaying;
           resolveDeps().AppStore.patchVcs({ blinkPlaying: nextPlaying }, { silent: true });
-          blinkToggle.textContent = nextPlaying ? '暂停' : '播放';
+          syncBlinkControls(panel);
           if (nextPlaying) startBlinkLoop();
           else stopBlinkLoop();
+        });
+      }
+      const blinkStep = panel.querySelector('#wsRevBlinkStep');
+      if (blinkStep) {
+        blinkStep.addEventListener('click', () => {
+          stepBlinkFrame();
         });
       }
       const blinkHz = panel.querySelector('#wsRevBlinkHz');
       if (blinkHz) {
         blinkHz.addEventListener('input', () => {
-          resolveDeps().AppStore.patchVcs({ blinkHz: parseFloat(blinkHz.value) || 1.5 }, { silent: true });
+          const clampedHz = BlinkUtils.clampBlinkHz(blinkHz.value);
+          resolveDeps().AppStore.patchVcs({ blinkHz: clampedHz }, { silent: true });
+          syncBlinkControls(panel);
         });
       }
 
@@ -4194,6 +4821,20 @@
           }, 120);
           return;
         }
+        if (input.id === 'wsRevSchSearch') {
+          revUi.schQuery = input.value;
+          clearTimeout(revUi.schSearchTimer);
+          const diff = vcsCurrentDiff();
+          revUi.schSearchTimer = setTimeout(() => {
+            if (!diff || diff !== state.vcs.diffData || !input.isConnected || !body.contains(input)) return;
+            const focus = document.activeElement === input;
+            const start = input.selectionStart, end = input.selectionEnd;
+            body.innerHTML = renderSchematicDrawerHtml(diff);
+            const next = body.querySelector('#wsRevSchSearch');
+            if (focus && next) { next.focus(); next.setSelectionRange(start, end); }
+          }, 100);
+          return;
+        }
         if (input.id === 'wsRevBomSearch') {
           revUi.bomQuery = input.value;
           clearTimeout(revUi.bomSearchTimer);
@@ -4211,6 +4852,19 @@
       });
       body.addEventListener('change', (ev) => {
         const target = ev.target;
+        if (target && target.id === 'wsRevSchSheet') {
+          clearTimeout(revUi.schSearchTimer);
+          revUi.schSheet = target.value || 'all';
+          const diff = vcsCurrentDiff();
+          if (diff) body.innerHTML = renderSchematicDrawerHtml(diff);
+          const nextSel = body.querySelector('#wsRevSchSheet');
+          if (nextSel && typeof nextSel.focus === 'function') nextSel.focus();
+        }
+        if (target && target.id === 'wsRevHideResolvedPins') {
+          revUi.hideResolvedPins = Boolean(target.checked);
+          scheduleDraw();
+          return;
+        }
         if (target && target.hasAttribute && target.hasAttribute('data-rev-chk')) {
           const itemId = target.getAttribute('data-rev-chk');
           if (itemId) {
@@ -4233,14 +4887,75 @@
           target.value = '';
         }
       });
+      body.addEventListener('keydown', (ev) => {
+        const target = ev.target;
+        if (!target || !target.hasAttribute) return;
+        if (target.hasAttribute('data-pin-edit-input')) {
+          const pid = target.getAttribute('data-pin-edit-input');
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            if (pid) savePinEdit(pid, target.value);
+          } else if (ev.key === 'Escape') {
+            ev.preventDefault();
+            revUi.editingPinId = null;
+            body.innerHTML = renderReviewsDrawerHtml();
+          }
+          return;
+        }
+        if (target.hasAttribute('data-chk-rename-input')) {
+          const itemId = target.getAttribute('data-chk-rename-input');
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            if (itemId) saveChecklistRename(itemId, target.value);
+          } else if (ev.key === 'Escape') {
+            ev.preventDefault();
+            revUi.editingChecklistId = null;
+            body.innerHTML = renderReviewsDrawerHtml();
+          }
+          return;
+        }
+        if (target.id === 'wsRevChecklistAddInput' && ev.key === 'Enter') {
+          ev.preventDefault();
+          const text = target.value.trim();
+          if (text) {
+            target.value = '';
+            handleAddChecklistItem(text);
+          }
+        }
+      });
       body.addEventListener('click', ev => {
-        const pinBtn = ev.target.closest('[data-pin-toggle],[data-pin-focus],[data-pin-reply-save],#wsRevSignoffApprove,#wsRevSignoffChanges');
+        const pinBtn = ev.target.closest(
+          '[data-pin-filter],[data-pin-toggle],[data-pin-focus],[data-pin-edit],[data-pin-edit-save],[data-pin-edit-cancel],[data-pin-delete],[data-pin-reply-save],' +
+          '[data-chk-rename],[data-chk-rename-save],[data-chk-rename-cancel],[data-chk-delete],#wsRevChecklistAddBtn,' +
+          '#wsRevExportBundleBtn,#wsRevSignoffApprove,#wsRevSignoffChanges'
+        );
         if (pinBtn && body.contains(pinBtn)) {
           ev.stopPropagation();
-          if (pinBtn.hasAttribute('data-pin-toggle')) {
+          if (pinBtn.hasAttribute('data-pin-filter')) {
+            revUi.pinStatusFilter = pinBtn.getAttribute('data-pin-filter') || 'all';
+            body.innerHTML = renderReviewsDrawerHtml();
+          } else if (pinBtn.hasAttribute('data-pin-toggle')) {
             vcsSetReviewPinStatus(pinBtn.getAttribute('data-pin-toggle'), pinBtn.getAttribute('data-pin-next') || 'resolved');
           } else if (pinBtn.hasAttribute('data-pin-focus')) {
             selectPinById(pinBtn.getAttribute('data-pin-focus'), true);
+          } else if (pinBtn.hasAttribute('data-pin-edit')) {
+            const pid = pinBtn.getAttribute('data-pin-edit');
+            if (pid) {
+              revUi.editingPinId = pid;
+              body.innerHTML = renderReviewsDrawerHtml();
+              const inp = body.querySelector('[data-pin-edit-input="' + pid + '"]');
+              if (inp) { inp.focus(); inp.select(); }
+            }
+          } else if (pinBtn.hasAttribute('data-pin-edit-save')) {
+            const pid = pinBtn.getAttribute('data-pin-edit-save');
+            const inp = body.querySelector('[data-pin-edit-input="' + pid + '"]');
+            if (pid && inp) savePinEdit(pid, inp.value);
+          } else if (pinBtn.hasAttribute('data-pin-edit-cancel')) {
+            revUi.editingPinId = null;
+            body.innerHTML = renderReviewsDrawerHtml();
+          } else if (pinBtn.hasAttribute('data-pin-delete')) {
+            const pid = pinBtn.getAttribute('data-pin-delete');
+            if (pid) handleDeletePin(pid);
           } else if (pinBtn.hasAttribute('data-pin-reply-save')) {
             const pid = pinBtn.getAttribute('data-pin-reply-save');
             const inp = body.querySelector('[data-pin-reply-input="' + pid + '"]');
@@ -4249,6 +4964,39 @@
               if (inp) inp.value = '';
               vcsReplyReviewPin(pid, text);
             }
+          } else if (pinBtn.hasAttribute('data-chk-rename')) {
+            const itemId = pinBtn.getAttribute('data-chk-rename');
+            if (itemId) {
+              revUi.editingChecklistId = itemId;
+              body.innerHTML = renderReviewsDrawerHtml();
+              const inp = body.querySelector('[data-chk-rename-input="' + itemId + '"]');
+              if (inp) { inp.focus(); inp.select(); }
+            }
+          } else if (pinBtn.hasAttribute('data-chk-rename-save')) {
+            const itemId = pinBtn.getAttribute('data-chk-rename-save');
+            const inp = body.querySelector('[data-chk-rename-input="' + itemId + '"]');
+            if (itemId && inp) saveChecklistRename(itemId, inp.value);
+          } else if (pinBtn.hasAttribute('data-chk-rename-cancel')) {
+            revUi.editingChecklistId = null;
+            body.innerHTML = renderReviewsDrawerHtml();
+          } else if (pinBtn.hasAttribute('data-chk-delete')) {
+            const itemId = pinBtn.getAttribute('data-chk-delete');
+            if (itemId) {
+              if (revUi.editingChecklistId === itemId) revUi.editingChecklistId = null;
+              vcsDeleteReviewChecklistItem(itemId);
+            }
+          } else if (pinBtn.id === 'wsRevChecklistAddBtn') {
+            const inp = body.querySelector('#wsRevChecklistAddInput');
+            const text = inp ? inp.value.trim() : '';
+            if (text) {
+              if (inp) inp.value = '';
+              handleAddChecklistItem(text);
+            }
+          } else if (pinBtn.id === 'wsRevExportBundleBtn') {
+            vcsExportReviewBundle({
+              baseLabel: shortRef(state.vcs.diffBaseRef),
+              headLabel: shortRef(state.vcs.diffHeadRef),
+            });
           } else if (pinBtn.id === 'wsRevSignoffApprove' || pinBtn.id === 'wsRevSignoffChanges') {
             const authorEl = body.querySelector('#wsRevSignoffAuthor');
             const noteEl = body.querySelector('#wsRevSignoffNote');
@@ -4257,11 +5005,28 @@
           }
           return;
         }
-        const el = ev.target.closest('#wsRevIsolateSearch,[data-ecn-sev],[data-bom-domain],[data-bom-kind],#wsRevExportBomCsv,#wsRevExportBomCsvAll,[data-open-physics],[data-cause-ecn],tr[data-ecn-id],tr[data-bom-ref]');
+        const el = ev.target.closest('#wsRevIsolateSearch,[data-ecn-sev],[data-sch-kind],[data-sch-locate],[data-bom-domain],[data-bom-kind],#wsRevExportBomCsv,#wsRevExportBomCsvAll,[data-open-physics],[data-cause-ecn],tr[data-ecn-id],tr[data-sch-id],tr[data-bom-ref]');
         if (!el || !body.contains(el)) return;
         const diff = vcsCurrentDiff();
         const tblCtrl = typeof PhysicsTableController !== 'undefined' ? PhysicsTableController : null;
-        if (el.id === 'wsRevIsolateSearch') {
+        if (el.hasAttribute('data-sch-locate')) {
+          ev.stopPropagation();
+          locateSchematicItemInEda(el.getAttribute('data-sch-locate'));
+        } else if (el.hasAttribute('data-sch-kind')) {
+          clearTimeout(revUi.schSearchTimer);
+          const kind = el.getAttribute('data-sch-kind') || 'all';
+          revUi.schKind = kind;
+          const rerender = () => {
+            if (diff) body.innerHTML = renderSchematicDrawerHtml(diff);
+          };
+          if (tblCtrl && typeof tblCtrl.preserveFocus === 'function') {
+            tblCtrl.preserveFocus(body, '[data-sch-kind="' + kind + '"]', rerender);
+          } else {
+            rerender();
+          }
+        } else if (el.hasAttribute('data-sch-id')) {
+          selectSchematicItemById(el.getAttribute('data-sch-id'), true);
+        } else if (el.id === 'wsRevIsolateSearch') {
           const iso = ensureIsolationState();
           if (iso.active && iso.source === 'search') {
             iso.active = false;
@@ -4424,14 +5189,14 @@
         resolveDeps().AppStore.patchVcs({
           diffTargetCam: null,
           diffCam: Object.assign({}, state.vcs.diffCam, { ox: snap.ox, oy: snap.oy, scale: snap.scale }),
-        });
+        }, { silent: true });
         scheduleDraw();
       };
       const runRevAuxAction = (action) => {
         if (!action || action === 'none') return;
         if (action === 'fit_view') {
           pushRevHist();
-          resolveDeps().AppStore.patchVcs({ diffFocusBox: null });
+          resolveDeps().AppStore.patchVcs({ diffFocusBox: null }, { silent: true });
           fitBbox(state.vcs.diffBoardBbox, true);
           scheduleDraw();
           pushRevHist();
@@ -4477,11 +5242,11 @@
                 ox: revUi.dragStart.ox + dx,
                 oy: revUi.dragStart.oy - dy,
               }),
-            });
+            }, { silent: true });
             scheduleDraw();
           }
           const [wx, wy] = screenToWorld(sx, sy, rect.height);
-          resolveDeps().AppStore.patchVcs({ diffCursorWorld: [wx, wy] });
+          resolveDeps().AppStore.patchVcs({ diffCursorWorld: [wx, wy] }, { silent: true });
           if (coordEl) coordEl.textContent = 'X ' + wx.toFixed(2) + ' mm  Y ' + wy.toFixed(2) + ' mm';
 
           const ruler = ensureRulerState();
@@ -4541,7 +5306,7 @@
           if (!isPanBtn) return;
           pushRevHist();
           revUi.dragging = true;
-          resolveDeps().AppStore.patchVcs({ diffTargetCam: null });
+          resolveDeps().AppStore.patchVcs({ diffTargetCam: null }, { silent: true });
           stage.classList.add('dragging');
           revUi.dragStart = {
             x: ev.clientX,
@@ -4597,9 +5362,14 @@
           cancelPendingMove();
           lastHudKey = null;
           lastHudItem = null;
-          resolveDeps().AppStore.patchVcs({ diffCursorWorld: null });
+          resolveDeps().AppStore.patchVcs({ diffCursorWorld: null }, { silent: true });
           if (hud) hud.classList.remove('show');
-          if ((state.vcs.diffMode || 'overlay') === 'side-by-side' || ensureRulerState().active) {
+          const ruler = ensureRulerState();
+          if (ruler.active) {
+            ruler.snapPoint = null;
+            updateRulerStatus();
+          }
+          if ((state.vcs.diffMode || 'overlay') === 'side-by-side' || ruler.active) {
             scheduleDraw();
           }
         });
@@ -4664,7 +5434,7 @@
         targetCv.addEventListener('wheel', (ev) => {
           if (!state.vcs.diffData) return;
           ev.preventDefault();
-          resolveDeps().AppStore.patchVcs({ diffTargetCam: null });
+          resolveDeps().AppStore.patchVcs({ diffTargetCam: null }, { silent: true });
           revUi.wheelInteracting = true;
           clearWheelSettleTimer();
           revUi.wheelSettleTimer = setTimeout(() => {
@@ -4687,7 +5457,8 @@
               ox: sx - wx * nextScale,
               oy: (rect.height - sy) - wy * nextScale,
             }),
-          });
+          }, { silent: true });
+          if (coordEl) coordEl.textContent = 'X ' + wx.toFixed(2) + ' mm  Y ' + wy.toFixed(2) + ' mm';
           scheduleDraw();
         }, { passive: false });
       };
@@ -4703,30 +5474,33 @@
     }
 
     // Global mouseup/mousemove & theme/vcs bus hooks (registered once)
-    window.addEventListener('mouseup', () => {
-      const wasPanInteracting = revUi.panInteracting;
-      revUi.dragging = false;
-      revUi.panInteracting = false;
-      revUi.swipeDragging = false;
-      const stage = revUi.panel && revUi.panel.querySelector('#wsRevStage');
-      if (stage) stage.classList.remove('dragging');
-      if (wasPanInteracting && !revUi.wheelInteracting && !state.vcs.diffTargetCam && Router.current() === 'review') {
+    if (typeof window !== 'undefined') {
+      window.addEventListener('mouseup', () => {
+        const wasPanInteracting = revUi.panInteracting;
+        revUi.dragging = false;
+        revUi.panInteracting = false;
+        revUi.swipeDragging = false;
+        const stage = revUi.panel && revUi.panel.querySelector('#wsRevStage');
+        if (stage) stage.classList.remove('dragging');
+        if (wasPanInteracting && !revUi.wheelInteracting && !state.vcs.diffTargetCam && Router.current() === 'review') {
+          scheduleDraw();
+        }
+      });
+      window.addEventListener('mousemove', (ev) => {
+        if (!revUi.swipeDragging || !revUi.panel) return;
+        const stage = revUi.panel.querySelector('#wsRevStage');
+        if (!stage) return;
+        const rect = stage.getBoundingClientRect();
+        resolveDeps().AppStore.patchVcs({
+          swipeFrac: Math.max(0.05, Math.min(0.95, (ev.clientX - rect.left) / Math.max(rect.width, 1))),
+        }, { silent: true });
         scheduleDraw();
-      }
-    });
-    window.addEventListener('mousemove', (ev) => {
-      if (!revUi.swipeDragging || !revUi.panel) return;
-      const stage = revUi.panel.querySelector('#wsRevStage');
-      if (!stage) return;
-      const rect = stage.getBoundingClientRect();
-      resolveDeps().AppStore.patchVcs({
-        swipeFrac: Math.max(0.05, Math.min(0.95, (ev.clientX - rect.left) / Math.max(rect.width, 1))),
-      }, { silent: true });
-      scheduleDraw();
-    });
+      });
+    }
 
     // Review-scoped keyboard shortcuts (ECN step, ruler, Escape clear ruler/isolation)
-    document.addEventListener('keydown', (ev) => {
+    if (typeof document !== 'undefined') {
+      document.addEventListener('keydown', (ev) => {
       if (Router.current() !== 'review') return;
       if (ev.defaultPrevented || ev.isComposing) return;
       const shortcutsApi = (typeof EDS !== 'undefined' && EDS && EDS.Shortcuts)
@@ -4802,7 +5576,8 @@
         ev.preventDefault();
         toggleRulerMode();
       }
-    });
+      });
+    }
 
     Bus.on('theme', () => {
       revUi.tokens = readReviewTokens();
@@ -4821,6 +5596,18 @@
       if (invalidated) {
         revUi.selectedEcnId = null;
         revUi.selectedPinId = null;
+        revUi.editingPinId = null;
+        revUi.editingChecklistId = null;
+      } else if (reason === 'review-updated' && revUi.selectedPinId) {
+        const pins = currentReviewData().pins || [];
+        if (!pins.some((p) => p.pin_id === revUi.selectedPinId)) {
+          const prevPinId = revUi.selectedPinId;
+          revUi.selectedPinId = null;
+          const sel = AppStore.selection;
+          if (sel && sel.kind === 'pin' && sel.id === prevPinId) {
+            AppStore.clearSelection('review');
+          }
+        }
       }
       if (invalidated || reason === 'refresh-end' || reason === 'diff-end' ||
           reason === 'diff-start' || reason === 'review-updated' || reason === 'diff-cancelled') {
@@ -4843,6 +5630,7 @@
     Router.register('review', {
       title: '设计审查',
       getSubtitle(ctx) {
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return '离线演示模式（只读）';
         if (!ctx.project.connected) return '连接工程后进行 2D 几何 Diff 与物理归因审查';
         const diff = vcsCurrentDiff();
         if (diff) {
@@ -4853,6 +5641,7 @@
         return '查看 PCB 设计变更';
       },
       getPrimaryAction(ctx) {
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return null;
         if (!ctx.project.connected) {
           return {
             label: '选择对比基线',
@@ -4890,6 +5679,7 @@
         };
       },
       renderSecondaryActions(slot, ctx) {
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return;
         if (!ctx.project.connected) return;
         if (isDiffCurrent() && !state.vcs.diffBusy) {
           const btnRerun = document.createElement('button');
@@ -4933,12 +5723,15 @@
       bindInspector: bindReviewInspector,
       unmount() {
         stopBlinkLoop();
+        revUi.disposeBlinkEnvListeners?.();
+        revUi.disposeBlinkEnvListeners = null;
         stopDiffProgressTick();
         clearWheelSettleTimer();
         revUi.dragging = false;
         revUi.panInteracting = false;
         revUi.wheelInteracting = false;
         revUi.swipeDragging = false;
+        revUi.inspectorFingerprint = null;
         revUi.disposeCanvasInteraction?.();
         revUi.disposeCanvasInteraction = null;
         revUi.invalidateRects = null;
