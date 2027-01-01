@@ -1949,6 +1949,7 @@
     'gate/padcheck': '焊盘检查', 'gate/dfm': '可制造性检查',
     'gate/assertions': '断言检查', 'gate/electrical': '电气检查',
     'report/comparison': '生成对比报告',
+    'report/physics': '生成物理分析报告',
     'vcs/status': '读取工程状态', 'vcs/log': '读取版本记录', 'vcs/ledger': '读取实验记录',
     'vcs/diff': '比较工程版本', 'vcs/visual-diff': '生成可视化对比',
     'vcs/branches': '工程分支', 'vcs/tags': '版本标签', 'vcs/locks': '工程锁',

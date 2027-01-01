@@ -49,7 +49,7 @@
 @@include js/vault_security.js
 @@include js/store.js
     return {
-      LayerUtils, UnitUtils, EscapeUtils,
+      LayerUtils, UnitUtils, EscapeUtils, BlinkUtils,
       MIL_PER_MM, ZOOM_HALF_MIL, WORKBENCH_PANEL_ID, THEME_STORAGE_KEY, BRIDGE_URL_STORAGE_KEY,
       BRIDGE_URL_REMEMBER_REMOTE_KEY, VCS_REPO_STORAGE_KEY, VCS_BOARD_STORAGE_KEY,
       VCS_OWNER_STORAGE_KEY, VCS_OVERRIDE_STORAGE_PREFIX, AUTO_ANALYZE_STORAGE_KEY,
@@ -66,7 +66,7 @@
     };
   }
   const {
-    LayerUtils, UnitUtils, EscapeUtils,
+    LayerUtils, UnitUtils, EscapeUtils, BlinkUtils,
     MIL_PER_MM, ZOOM_HALF_MIL, WORKBENCH_PANEL_ID, THEME_STORAGE_KEY, BRIDGE_URL_STORAGE_KEY,
     BRIDGE_URL_REMEMBER_REMOTE_KEY, VCS_REPO_STORAGE_KEY, VCS_BOARD_STORAGE_KEY,
     VCS_OWNER_STORAGE_KEY, VCS_OVERRIDE_STORAGE_PREFIX, AUTO_ANALYZE_STORAGE_KEY,
@@ -85,9 +85,11 @@
 
   function createWidgetsModule() {
 @@include js/components.js
+@@include js/external_links.js
 @@include js/shortcuts.js
 @@include js/dialog_focus.js
 @@include js/menu_button.js
+@@include js/canvas_search_popover.js
 @@include js/spotlight_guide.js
 @@include js/term_help.js
 @@include js/router.js
@@ -321,13 +323,15 @@
 @@include js/ws_physics.js
 @@include js/physics_standard.js
 @@include js/thermal_section.js
+@@include js/thermal_viewer_3d.js
 @@include js/thermal_canvas.js
 @@include js/physics_thermal.js
 @@include js/physics_comparison.js
     return {
-      PhysicsExport, exportPhysicsHeatmapPng,
+      PhysicsExport, exportPhysicsHeatmapPng, exportPhysicsHtmlReport,
       computeDropPct, syncPhysicsParamStaleTag, renderKpis, physicsLayerNames, renderLayerTabs,
       syncModeTabs, colorRamp, bindHeatmapTelemetryOnce, fitPcbCanvasView, focusPcbCanvasAt,
+      getPhysicsSearchController, openPhysicsCanvasSearch, clearPhysicsSearchHighlight,
       setPcbOverlayVisible, setPcbHighlightCategory, layerNamesMatch, renderHeatmap,
       refreshPhysicsCanvasGuide,
       canvasEventToCoords, bindCanvasLegend, syncPhysicsProbeReadout, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, invalidateCanvasTooltipLayout, showCanvasPatchTooltip,
@@ -344,9 +348,10 @@
     };
   }
   const {
-    PhysicsExport, exportPhysicsHeatmapPng,
+    PhysicsExport, exportPhysicsHeatmapPng, exportPhysicsHtmlReport,
     computeDropPct, syncPhysicsParamStaleTag, renderKpis, physicsLayerNames, renderLayerTabs,
     syncModeTabs, colorRamp, bindHeatmapTelemetryOnce, fitPcbCanvasView, focusPcbCanvasAt,
+    getPhysicsSearchController, openPhysicsCanvasSearch, clearPhysicsSearchHighlight,
     setPcbOverlayVisible, setPcbHighlightCategory, layerNamesMatch, renderHeatmap,
     refreshPhysicsCanvasGuide,
     canvasEventToCoords, bindCanvasLegend, syncPhysicsProbeReadout, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, invalidateCanvasTooltipLayout, showCanvasPatchTooltip,

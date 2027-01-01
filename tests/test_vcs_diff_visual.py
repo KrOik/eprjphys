@@ -1665,6 +1665,241 @@ def test_semantic_diff_pour_keepout_spatial_equivalence_and_raw_normalization(
     )
 
 
+def test_visual_diff_blink_rate_cap_reduced_motion_and_manual_step() -> None:
+    """Standalone HTML diff report caps blink at 2.0 Hz, honors reduced motion, and offers manual A/B flip."""
+    base_snap = _make_base_snapshot()
+    head_snap = copy.deepcopy(base_snap)
+    head_snap["geometry"]["traces"][0]["width_mm"] = 0.35
+    diff = compute_semantic_diff(base_snap, head_snap)
+
+    html_doc = render_visual_diff_html(
+        diff,
+        title="Blink Safety Check",
+        base_label="v1.0",
+        head_label="v1.1",
+    )
+
+    # Offline zero-URL guardrail remains intact
+    assert "http://" not in html_doc.lower()
+    assert "https://" not in html_doc.lower()
+
+    # Slider attributes: 0.5-2.0 Hz range, 0.25 step, 1.0 default, Hz readout
+    assert 'id="blink-speed" type="range" min="0.5" max="2.0" step="0.25" value="1.0"' in html_doc
+    assert '<span id="blink-hz-val">1.0 Hz</span>' in html_doc
+    assert 'max="4.0"' not in html_doc
+
+    # Toggle aria-pressed and manual A/B flip button beside #blink-toggle
+    assert 'id="blink-toggle" class="btn" aria-pressed="true"' in html_doc
+    assert 'id="blink-step" class="btn"' in html_doc
+
+    # Shared safety constants, clamping, reduced-motion, and visibilitychange hooks in embedded JS
+    for token in (
+        "const BLINK_MIN_HZ = 0.5;",
+        "const BLINK_DEFAULT_HZ = 1.0;",
+        "const BLINK_MAX_HZ = 2.0;",
+        "const BLINK_STEP_HZ = 0.25;",
+        "const BLINK_MIN_HALF_CYCLE_MS = 250;",
+        "(prefers-reduced-motion: reduce)",
+        "blinkHalfCycleMs(state.blinkHz)",
+        'addEventListener("visibilitychange"',
+    ):
+        assert token in html_doc
+
+
+@pytest.mark.node
+def test_visual_diff_blink_runtime_cap_and_reduced_motion_in_node() -> None:
+    """Execute embedded standalone viewer JS in Node to verify 2 Hz cap, reduced-motion pause, and A/B step."""
+    import os
+    import shutil
+    import subprocess
+
+    from eprjphys.vcs.visual_diff_assets import _WORKBENCH_JS
+
+    node = shutil.which("node")
+    if not node:
+        return
+
+    base = _make_base_snapshot()
+    head = copy.deepcopy(base)
+    head["geometry"]["traces"][0]["width_mm"] = 0.35
+    diff = compute_semantic_diff(base, head)
+    html_doc = render_visual_diff_html(diff, base_label="v1", head_label="v2")
+    viewer_payload = _extract_embedded_viewer_data(html_doc)
+
+    harness = r"""
+const vm = require("vm");
+const workbenchJs = process.env.WORKBENCH_JS;
+const payload = JSON.parse(process.env.VIEWER_PAYLOAD);
+
+function runScenario(initialReducedMotion) {
+  let nowMs = 1000;
+  let reducedMotion = initialReducedMotion;
+  const mqlListeners = new Set();
+  const docListeners = new Map();
+  const intervals = [];
+  const attrs = new Map();
+
+  const fakeCtx = {
+    save() {}, restore() {}, setLineDash() {}, beginPath() {}, closePath() {},
+    moveTo() {}, lineTo() {}, stroke() {}, fill() {}, fillRect() {}, strokeRect() {},
+    arc() {}, fillText() {}, rect() {}, clip() {}, setTransform() {},
+  };
+  function makeEl(id) {
+    const elAttrs = {};
+    attrs.set(id, elAttrs);
+    const listeners = new Map();
+    return {
+      id,
+      value: "",
+      className: "",
+      textContent: id === "eprjphys-diff-data" ? JSON.stringify(payload) : "",
+      innerHTML: "", style: {}, dataset: {}, width: 800, height: 600,
+      classList: { toggle() {}, add() {}, remove() {} },
+      setAttribute(k, v) { elAttrs[k] = String(v); },
+      getAttribute(k) { return elAttrs[k]; },
+      appendChild() {}, removeChild() {}, click() {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+      getContext: () => fakeCtx,
+      querySelector: () => makeEl(""),
+      querySelectorAll: () => [],
+      addEventListener(ev, fn) {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      _emit(ev, payloadEv) {
+        for (const fn of (listeners.get(ev) || [])) fn(payloadEv || { currentTarget: this, target: this });
+      },
+    };
+  }
+  const els = new Map();
+  const modeBtns = ["overlay", "swipe", "blink", "side-by-side"].map((m) => {
+    const b = makeEl("mode-" + m);
+    b.dataset.mode = m;
+    return b;
+  });
+  const doc = {
+    hidden: false,
+    documentElement: { dataset: { theme: "light" } },
+    body: makeEl("body"),
+    getElementById(id) {
+      if (!els.has(id)) els.set(id, makeEl(id));
+      return els.get(id);
+    },
+    createElement: (tag) => makeEl(tag),
+    createDocumentFragment: () => makeEl("frag"),
+    querySelectorAll: (sel) => (sel === ".mode-btn" ? modeBtns : []),
+    addEventListener(ev, fn) {
+      if (!docListeners.has(ev)) docListeners.set(ev, []);
+      docListeners.get(ev).push(fn);
+    },
+  };
+  const sandbox = {
+    document: doc,
+    window: {
+      devicePixelRatio: 1,
+      addEventListener() {},
+      matchMedia() {
+        return {
+          get matches() { return reducedMotion; },
+          addEventListener(ev, fn) { if (ev === "change") mqlListeners.add(fn); },
+          removeEventListener(ev, fn) { if (ev === "change") mqlListeners.delete(fn); },
+        };
+      },
+    },
+    getComputedStyle: () => ({ getPropertyValue: () => "" }),
+    requestAnimationFrame: () => 1,
+    setInterval: (fn) => { intervals.push(fn); return intervals.length; },
+    setTimeout: (fn) => { fn(); return 1; },
+    performance: { now: () => nowMs },
+    Math, Number, Object, Array, Set, Map, JSON, String, Boolean, isFinite, parseFloat,
+  };
+
+  vm.runInNewContext(workbenchJs, sandbox);
+  const toggleBtn = doc.getElementById("blink-toggle");
+  const stepBtn = doc.getElementById("blink-step");
+  const speedEl = doc.getElementById("blink-speed");
+  const hzValEl = doc.getElementById("blink-hz-val");
+  const sideEl = doc.getElementById("blink-side");
+  const blinkModeBtn = modeBtns[2];
+  const tickBlink = () => { for (const fn of intervals) fn(); };
+
+  return {
+    doc, toggleBtn, stepBtn, speedEl, hzValEl, sideEl, blinkModeBtn, tickBlink,
+    advance(ms) { nowMs += ms; tickBlink(); },
+    setReducedMotion(next) {
+      reducedMotion = Boolean(next);
+      mqlListeners.forEach((fn) => fn({ matches: reducedMotion }));
+    },
+    setHidden(next) {
+      doc.hidden = Boolean(next);
+      for (const fn of (docListeners.get("visibilitychange") || [])) fn({});
+    },
+  };
+}
+
+// 1. Reduced-motion load starts paused, manual A/B flip toggles while paused
+const rm = runScenario(true);
+rm.blinkModeBtn._emit("click");
+if (rm.toggleBtn.textContent !== "播放" || rm.toggleBtn.getAttribute("aria-pressed") !== "false") {
+  throw new Error("Expected paused Play button under reduced motion");
+}
+if (rm.sideEl.textContent !== "B") throw new Error("Expected initial side B");
+rm.advance(2000);
+if (rm.sideEl.textContent !== "B") throw new Error("Paused viewer must not auto-flip");
+rm.stepBtn._emit("click");
+if (rm.sideEl.textContent !== "A" || rm.toggleBtn.getAttribute("aria-pressed") !== "false") {
+  throw new Error("Manual A/B step failed to flip to A while paused");
+}
+rm.stepBtn._emit("click");
+if (rm.sideEl.textContent !== "B" || rm.toggleBtn.getAttribute("aria-pressed") !== "false") {
+  throw new Error("Manual A/B step failed to flip back to B while paused");
+}
+
+// 2. Standard mode clamps > 2.0 Hz input to 2.0 Hz (>= 250ms half-cycle) and pauses on hidden / reduced-motion
+const std = runScenario(false);
+std.blinkModeBtn._emit("click");
+if (std.toggleBtn.textContent !== "暂停" || std.toggleBtn.getAttribute("aria-pressed") !== "true") {
+  throw new Error("Expected active Pause button under standard motion");
+}
+std.speedEl.value = "10.0";
+std.speedEl._emit("input", { target: std.speedEl });
+if (std.speedEl.value !== "2.0" || std.hzValEl.textContent !== "2.0 Hz") {
+  throw new Error("Expected speed slider clamped to 2.0 Hz, got " + std.hzValEl.textContent);
+}
+std.advance(240);
+if (std.sideEl.textContent !== "B") throw new Error("Flipped before 250ms minimum half-cycle");
+std.advance(20);
+if (std.sideEl.textContent !== "A") throw new Error("Did not flip after 260ms >= 250ms");
+
+std.setHidden(true);
+if (std.toggleBtn.textContent !== "播放" || std.toggleBtn.getAttribute("aria-pressed") !== "false") {
+  throw new Error("visibilitychange hidden=true did not pause playback");
+}
+std.setHidden(false);
+std.toggleBtn._emit("click");
+if (std.toggleBtn.getAttribute("aria-pressed") !== "true") throw new Error("Failed to resume playback");
+std.setReducedMotion(true);
+if (std.toggleBtn.textContent !== "播放" || std.toggleBtn.getAttribute("aria-pressed") !== "false") {
+  throw new Error("Runtime prefers-reduced-motion change did not pause playback");
+}
+console.log("BLINK_RUNTIME_OK");
+"""
+    proc = subprocess.run(
+        [node, "-e", harness],
+        env={
+            **os.environ,
+            "WORKBENCH_JS": _WORKBENCH_JS,
+            "VIEWER_PAYLOAD": json.dumps(viewer_payload),
+        },
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Blink runtime harness failed: {proc.stderr}\n{proc.stdout}"
+    assert "BLINK_RUNTIME_OK" in proc.stdout
+
+
 class _VisualDiffA11yParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
