@@ -998,6 +998,74 @@ def test_obj_bridge_and_transient_and_baseline_invariance() -> None:
     assert base1.solid_3d_results == []
 
 
+def test_transient_step_voxel_network_nonuniform_device_waveforms_power_accounting() -> None:
+    """Case B: STEP voxel_network with non-uniform per-device scales/waveforms conserves energy."""
+    dx_mm = 2.0
+    xs = np.arange(1.0, 20.0, dx_mm, dtype=np.float64)
+    ys = np.arange(1.0, 20.0, dx_mm, dtype=np.float64)
+    layers = [
+        ThermalLayerSpec(name="TopLayer", copper_thickness_m=35e-6, copper_fill=0.5, z_mm=0.0),
+        ThermalLayerSpec(name="BottomLayer", copper_thickness_m=35e-6, copper_fill=0.5, z_mm=-1.6),
+    ]
+    mats = ThermalMaterialProps(
+        h_conv_top_w_per_m2k=15.0,
+        h_conv_bottom_w_per_m2k=15.0,
+        include_radiation=False,
+        use_temp_dependent_convection=False,
+    )
+    box_u1 = _make_box_solid(2.0, 2.0, 0.0, 6.0, 6.0, 2.0, name="pkg_u1", refdes="U1", solid_id=0)
+    box_u2 = _make_box_solid(
+        12.0, 12.0, 0.0, 16.0, 16.0, 2.0, name="pkg_u2", refdes="U2", solid_id=1
+    )
+    spec_u1 = Solid3DThermalSpec(solids=(box_u1,), refdes="U1", power_w=1.0, target_voxel_mm=2.0)
+    spec_u2 = Solid3DThermalSpec(solids=(box_u2,), refdes="U2", power_w=2.0, target_voxel_mm=2.0)
+
+    tr = solve_transient_thermal_25d(
+        layers=layers,
+        x_coords_mm=xs,
+        y_coords_mm=ys,
+        dx_mm=dx_mm,
+        dy_mm=dx_mm,
+        duration_s=1.0,
+        n_steps=4,
+        time_grid_mode="uniform",
+        materials=mats,
+        solid_3d_specs=(spec_u1, spec_u2),
+        power_scale=1.0,
+        device_power_scale={"U1": 0.5, "U2": 2.0},
+        device_waveforms={"U1": {"type": "pulse", "t_start_s": 0.0, "pulse_width_s": 0.5}},
+        record_snapshots=True,
+    )
+
+    assert len(tr.snapshots) == 4
+    # t=0: U1 pulse active (1.0 * 0.5 = 0.5 W), U2 constant (2.0 * 2.0 = 4.0 W)
+    assert tr.device_powers_w["U1"][0] == pytest.approx(0.5, rel=1e-9)
+    assert tr.device_powers_w["U2"][0] == pytest.approx(4.0, rel=1e-9)
+    assert tr.total_power_w[0] == pytest.approx(4.5, rel=1e-9)
+
+    for k, snap in enumerate(tr.snapshots, start=1):
+        t_k = float(tr.times_s[k])
+        expected_u1_w = 0.5 if t_k <= 0.5 + 1e-12 else 0.0
+        expected_u2_w = 4.0
+        expected_total_w = expected_u1_w + expected_u2_w
+
+        assert tr.device_powers_w["U1"][k] == pytest.approx(expected_u1_w, rel=1e-9)
+        assert tr.device_powers_w["U2"][k] == pytest.approx(expected_u2_w, rel=1e-9)
+        assert tr.total_power_w[k] == pytest.approx(expected_total_w, rel=1e-9)
+        assert snap.total_power_w == pytest.approx(expected_total_w, rel=1e-9)
+
+        by_ref = {d.refdes: d for d in snap.device_results}
+        assert by_ref["U1"].power_w == pytest.approx(expected_u1_w, rel=1e-9)
+        assert by_ref["U2"].power_w == pytest.approx(expected_u2_w, rel=1e-9)
+        if expected_u1_w == 0.0:
+            assert by_ref["U1"].heat_to_board_ratio == 0.0
+
+        tol_k = max(1.0e-7, 1.0e-4 * float(tr.total_power_w[k]))
+        assert tr.heat_balance_error_w[k] <= tol_k, (
+            f"Step {k} (t={t_k}s): err={tr.heat_balance_error_w[k]} > tol={tol_k}"
+        )
+
+
 # ---------------------------------------------------------------------------
 # 8. Vacuum zero-power radiation equilibrium & ambient sink parity
 # ---------------------------------------------------------------------------
