@@ -76,14 +76,15 @@ test('thermal results keep their solved network, current, return path and feedba
   expect(el('#thForcedH').textContent).toContain('30.0');
   el('#thBaseline').click();
 
-  el('#thLoopGnd').click();
-  edit('#thCurrent', '0.6');
+  el('[data-rail-gnd="+5V"]').click();
+  edit('[data-rail-current="+5V"]', '0.6');
   el('#thJoule').click();
   selectRail('3V3');
   el('#thJoule').click();
+  el('[data-rail-gnd="3V3"]').click();
   expect(calls).toHaveLength(2);
-  expect(el('#thNet').textContent).toBe('3V3');
-  expect(el('#thCurrent').value).toBe('0.1');
+  expect(el('[data-rail-enable="3V3"]').checked).toBe(true);
+  expect(el('[data-rail-current="3V3"]').value).toBe('0.1');
   expect(el('#thMetrics').textContent).toContain('上次结果 · 待重算');
   expect(el('#thDrop').textContent).toBe('上次结果 · +5V · 压降 2.200 mV · 焦耳热 0.400 mW');
   expect(el('#thBalance').textContent).toContain('+5V · 0.3 A · 含地回流');

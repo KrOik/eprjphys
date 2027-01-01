@@ -1300,7 +1300,7 @@ class BoardController(DomainController):
 
     def _handle_thermal(self, body):
         from eprjphys.pipeline import compute_geometry_hash
-        from eprjphys.server.thermal_inputs import joule_inputs, thermal_options
+        from eprjphys.server.thermal_inputs import joule_inputs, joule_rails_inputs, thermal_options
         from eprjphys.server.thermal_study import (
             THERMAL_MESH_MAX_CELLS,
             _ThermalMemoryLimit,
@@ -1342,14 +1342,29 @@ class BoardController(DomainController):
                 eff_data = thermal_options(data, entry.intent, get_catalog)
                 dc = None
                 if eff_data.get("joule"):
-                    terminals = _resolve_cached_rail_inputs(entry, eff_data)
-                    net = terminals[0]
-                    rail = entry.intent.get_rail(net)
-                    if rail is None and entry.draft_intent:
-                        rail = entry.draft_intent.get_rail(net)
-                    dc = joule_inputs(
-                        board, eff_data, terminals, rail, entry.extra_rail_fields.get(net),
-                    )
+                    raw_joule_rails = eff_data.get("joule_rails")
+                    if raw_joule_rails is not None:
+                        resolved_entries = []
+                        for rail_req in raw_joule_rails:
+                            terminals = _resolve_cached_rail_inputs(entry, rail_req)
+                            r_net = terminals[0]
+                            rail = entry.intent.get_rail(r_net)
+                            if rail is None and entry.draft_intent:
+                                rail = entry.draft_intent.get_rail(r_net)
+                            resolved_entries.append(
+                                (rail_req, terminals, rail, entry.extra_rail_fields.get(r_net))
+                            )
+                        dc_list = joule_rails_inputs(board, resolved_entries)
+                        dc = dc_list[0] if len(dc_list) == 1 else dc_list
+                    else:
+                        terminals = _resolve_cached_rail_inputs(entry, eff_data)
+                        net = terminals[0]
+                        rail = entry.intent.get_rail(net)
+                        if rail is None and entry.draft_intent:
+                            rail = entry.draft_intent.get_rail(net)
+                        dc = joule_inputs(
+                            board, eff_data, terminals, rail, entry.extra_rail_fields.get(net),
+                        )
             except BridgeValidationError:
                 raise
             except (ValueError, TypeError) as exc:

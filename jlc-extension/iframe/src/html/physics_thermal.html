@@ -175,14 +175,14 @@
             <div id="thClampList"></div>
           </div>
         </details>
-        <label><input id="thJoule" type="checkbox"> 计入当前网络焦耳热</label>
-        <div id="thDC" hidden>
-          <label title="与供电铜损共同求解温度场，自动匹配回流网络与地焊盘"><input id="thLoopGnd" type="checkbox" checked> 同时计入地回流铜损</label>
-          <label><span id="thNet"></span><input type="number" id="thCurrent" min="0.000001" step="any" aria-label="焦耳热实际工作电流" placeholder="工作电流"> A</label>
-          <small id="thCurrentSource"></small>
-          <button class="btn btn-xs" type="button" id="thUseSuggested" hidden>采用估算电流</button>
-          <small id="thPorts"></small>
-          <small>此处工作电流仅用于铜损。器件耗散功率单独填写，铜路压力测试电流和额定限值均不自动代入。</small>
+        <label><input id="thJoule" type="checkbox"> 计入多网络焦耳热</label>
+        <div id="thDC" class="th-rail-box" hidden>
+          <div class="th-rail-head">
+            <label class="th-rail-all"><input id="thRailsSelectAll" type="checkbox"> 全选 <span id="thRailsCount" class="th-mono"></span></label>
+            <button class="btn btn-xs" type="button" id="thUseSuggested" hidden>采用估算电流</button>
+          </div>
+          <div id="thRailList" class="th-rail-list" role="list"></div>
+          <div id="thJouleSummary" class="th-rail-summary"></div>
         </div>
       </div>
       <div class="th-part" id="thBalance" hidden></div>

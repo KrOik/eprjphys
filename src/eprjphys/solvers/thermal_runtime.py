@@ -22,7 +22,10 @@ class ThermalState:
     model: CachedThermalModel
     result: Thermal25DResult | None = None
     joule_power_w: float = 0.0
+    supply_joule_power_w: float = 0.0
+    ground_joule_power_w: float = 0.0
     drop_mv: float | None = None
+    joule_rails_summary: tuple[dict, ...] = ()
     iterations: int = 0
     feedback_ok: bool = True
 

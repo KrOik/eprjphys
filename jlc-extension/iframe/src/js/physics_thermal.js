@@ -169,6 +169,9 @@
       return null;
     }
     const currentByNet=new Map();
+    const railEnabledByNet=new Map();
+    const railGndByNet=new Map();
+    let userEditedRailSelection=false;
     let scene, catalog, view, owner, controller, result, selected, signature, jouleKey;
     let resistance = null, baseline = null, resultStale = false;
     /** @type {ReturnType<typeof setTimeout> | null} */
@@ -432,36 +435,197 @@
       const sv = Number(state.analysis?.summary?.voltage_v ?? state.analysis?.summary?.nominal_voltage_v);
       return Number.isFinite(sv) && sv > 0 ? sv : 3.3;
     };
-    const railInfo = () => state.rails?.find(r=>r.net===net);
-    function refreshJouleCurrent() {
+    const railInfoFor = railNet => state.rails?.find(r=>r?.net===railNet)
+      || state.intentData?.rails?.find(r=>r?.net===railNet) || null;
+    const railInfo = () => railInfoFor(net);
+    function availableJouleRails() {
+      const seen=new Set();
+      const out=[];
+      const push = r => {
+        const name=String(r?.net || '').trim();
+        if (!name || seen.has(name)) return;
+        seen.add(name);
+        out.push(r);
+      };
+      for (const r of (state.rails || [])) push(r);
+      for (const r of (state.intentData?.rails || [])) push(r);
+      if (net && !seen.has(net)) out.push({net});
+      return out;
+    }
+    function railCurrentValue(railNet) {
       // Never copy the voltage-drop toolbar, stress budget or a previous DC run.
-      const declared=railInfo()?.operating_current_a;
-      $('thCurrent').value=currentByNet.get(net)?.value ?? (declared>0 ? String(declared) : '');
+      const saved=currentByNet.get(railNet);
+      if (saved !== undefined) return saved.value;
+      const declared=railInfoFor(railNet)?.operating_current_a;
+      return declared>0 ? String(declared) : '';
     }
-    function describeJouleCurrent() {
-      const rail=railInfo(), current=currentByNet.get(net);
-      const hint=$('thCurrentSource'), button=$('thUseSuggested');
-      if (!hint || !button) return;
-      const source=current?.value ? (current.estimated?'采用估算工作电流':'已填工作电流') :
-        ($('thCurrent').valueAsNumber>0?'已声明工作电流':'请填写工作电流');
-      hint.textContent=[source,rail?.stress_current_a>0 ? '铜路压力测试 '+rail.stress_current_a+' A（未代入）' : ''].filter(Boolean).join(' · ');
-      const suggested=rail?.suggested_current_a;
-      button.hidden=!(suggested>0) || $('thCurrent').valueAsNumber===suggested;
-      if (!button.hidden) button.textContent='采用估算 '+suggested+' A';
+    function ensureRailState(railNet) {
+      if (!railEnabledByNet.has(railNet)) railEnabledByNet.set(railNet, railNet===net);
+      if (!railGndByNet.has(railNet)) railGndByNet.set(railNet, true);
+      const current=railCurrentValue(railNet);
+      const saved=currentByNet.get(railNet);
+      return {
+        net: railNet,
+        enabled: Boolean(railEnabledByNet.get(railNet)),
+        current,
+        estimated: Boolean(saved?.estimated),
+        include_loop_gnd: Boolean(railGndByNet.get(railNet)),
+      };
     }
-    function jouleInputs() {
-      return {net,current_a:$('thCurrent').valueAsNumber,voltage_v:activeVoltageV(),...trialPorts(),
-        include_loop_gnd:thInput('thLoopGnd').checked};
+    function syncJouleRailDefaults(resetAll=false) {
+      const rails=availableJouleRails();
+      if (resetAll) {
+        railEnabledByNet.clear();
+        railGndByNet.clear();
+        userEditedRailSelection=false;
+      }
+      if (!userEditedRailSelection) {
+        for (const r of rails) railEnabledByNet.set(r.net, r.net===net);
+        if (net) railEnabledByNet.set(net, true);
+      }
+      for (const r of rails) ensureRailState(r.net);
     }
-    const currentJouleKey = () => thInput('thJoule').checked ? JSON.stringify(jouleInputs()) : null;
-    const electricalDescription = req => req.joule
-      ? req.net+' · '+req.current_a+' A · '+(req.include_loop_gnd?'含地回流':'仅供电铜损') : '未计入焦耳热';
-
-    // Use active boundary overrides from the current power intent.
-    function trialPorts() {
-      const {source_refs,sink_refs,sink_currents,sink_weights}=getActiveBoundaryOverrides(net,Number($('thCurrent').value));
+    function enabledJouleRails() {
+      return availableJouleRails().map(r=>ensureRailState(r.net)).filter(r=>r.enabled);
+    }
+    function invalidEnabledJouleRail() {
+      return enabledJouleRails().find(r=>!(Number(r.current)>0)) || null;
+    }
+    function railVoltageV(railNet) {
+      if (railNet===net) return activeVoltageV();
+      const v=Number(railInfoFor(railNet)?.nominal_voltage_v);
+      return Number.isFinite(v) && v>0 ? v : 3.3;
+    }
+    function trialPortsForNet(railNet, amps) {
+      const {source_refs,sink_refs,sink_currents,sink_weights}=getActiveBoundaryOverrides(railNet,Number(amps));
       return {source_refs,sink_refs,sink_currents,sink_weights};
     }
+    function fmtCopperLoss(w) {
+      const val=Number(w);
+      if (!Number.isFinite(val) || val<=0) return '0.00 W';
+      return val>=0.1 ? fmt(val,2)+' W' : fmt(val*1000,1)+' mW';
+    }
+    function renderJouleRails() {
+      const box=$('thDC');
+      if (!box) return;
+      const jouleOn=thInput('thJoule').checked;
+      box.hidden=!jouleOn;
+      if (!jouleOn) return;
+      const rails=availableJouleRails();
+      const states=rails.map(r=>ensureRailState(r.net));
+      const enabledCount=states.filter(s=>s.enabled).length;
+      const selectAll=/** @type {HTMLInputElement | null} */ ($('thRailsSelectAll'));
+      if (selectAll) {
+        selectAll.checked=states.length>0 && enabledCount===states.length;
+        selectAll.indeterminate=enabledCount>0 && enabledCount<states.length;
+      }
+      const countEl=$('thRailsCount');
+      if (countEl) countEl.textContent=`(${enabledCount}/${states.length})`;
+      const suggestBtn=$('thUseSuggested');
+      if (suggestBtn) {
+        const targets=enabledCount>0 ? states.filter(s=>s.enabled) : states;
+        const canSuggest=targets.some(s=>{
+          const sug=railInfoFor(s.net)?.suggested_current_a;
+          return sug>0 && Number(s.current)!==sug;
+        });
+        suggestBtn.hidden=!canSuggest;
+        if (canSuggest && targets.length===1) {
+          const sug=railInfoFor(targets[0].net)?.suggested_current_a;
+          suggestBtn.textContent=sug>0 ? '采用估算 '+sug+' A' : '采用估算电流';
+        } else {
+          suggestBtn.textContent='采用估算电流';
+        }
+      }
+      const list=$('thRailList');
+      if (list) {
+        const existingRows=Array.from(list.querySelectorAll('.th-rail-row'));
+        const sameOrder=existingRows.length===states.length
+          && existingRows.every((row,i)=>row.getAttribute('data-rail-net')===states[i].net);
+        if (!sameOrder) {
+          list.innerHTML=states.map(s=>{
+            const info=railInfoFor(s.net);
+            const ports=trialPortsForNet(s.net, Number(s.current));
+            const src=ports.source_refs?.join('、'), snk=ports.sink_refs?.join('、');
+            const portHint=src || snk ? `${src || '自动供电端'} → ${snk || '自动负载端'}` : '自动识别供电端和负载端';
+            const stressHint=info?.stress_current_a>0 ? ` · 压力测试 ${info.stress_current_a} A（未代入）` : '';
+            const title=`${s.net} · ${portHint}${stressHint}`;
+            return `<div class="th-rail-row${s.enabled?'':' is-off'}" role="listitem" data-rail-net="${esc(s.net)}">`+
+              `<label class="th-rail-name" title="${esc(title)}">`+
+                `<input type="checkbox" data-rail-enable="${esc(s.net)}"${s.enabled?' checked':''}>`+
+                `<span class="th-rail-net">${esc(s.net)}</span>`+
+              `</label>`+
+              `<div class="th-rail-controls">`+
+                `<span class="th-rail-curr-wrap">`+
+                  `<input type="number" class="th-rail-curr" data-rail-current="${esc(s.net)}" min="0.000001" step="any" placeholder="电流" aria-label="${esc(s.net)} 工作电流" value="${esc(s.current)}">`+
+                  `<span>A</span>`+
+                `</span>`+
+                `<label class="th-rail-gnd" title="同时计入 ${esc(s.net)} 的地回流铜损">`+
+                  `<input type="checkbox" data-rail-gnd="${esc(s.net)}"${s.include_loop_gnd?' checked':''}>`+
+                  `<span>含地</span>`+
+                `</label>`+
+              `</div>`+
+            `</div>`;
+          }).join('');
+        } else {
+          for (let i=0; i<states.length; i++) {
+            const s=states[i], row=existingRows[i];
+            row.classList.toggle('is-off', !s.enabled);
+            const en=/** @type {HTMLInputElement | null} */ (row.querySelector('[data-rail-enable]'));
+            if (en) en.checked=s.enabled;
+            const cur=/** @type {HTMLInputElement | null} */ (row.querySelector('[data-rail-current]'));
+            if (cur && document.activeElement!==cur && cur.value!==s.current) cur.value=s.current;
+            const gnd=/** @type {HTMLInputElement | null} */ (row.querySelector('[data-rail-gnd]'));
+            if (gnd) gnd.checked=s.include_loop_gnd;
+          }
+        }
+      }
+      const summary=$('thJouleSummary');
+      if (summary) {
+        const req=result?.solved_request;
+        const solvedJoule=Boolean(result && req?.joule && (Number(result.joule_power_w)>0 || result.joule_rails?.length));
+        const missing=invalidEnabledJouleRail();
+        let line1;
+        if (solvedJoule) {
+          const totalW=Number(result.joule_power_w) || 0;
+          const groundW=Number(result.ground_joule_power_w) || 0;
+          const supplyW=Number.isFinite(Number(result.supply_joule_power_w))
+            ? Number(result.supply_joule_power_w) : Math.max(0, totalW - groundW);
+          line1=`累计铜损: <b class="th-rail-loss-val">${esc(fmtCopperLoss(totalW))}</b> (供电 ${esc(fmtCopperLoss(supplyW))} + 地回流 ${esc(fmtCopperLoss(groundW))})`;
+        } else if (enabledCount===0) {
+          line1='请至少勾选一个供电网络';
+        } else if (missing) {
+          line1=`请为 ${esc(missing.net)} 填写工作电流 (A)`;
+        } else {
+          line1=`已选 ${enabledCount}/${states.length} 路供电网络`;
+        }
+        summary.innerHTML=`<div class="th-rail-loss">${line1}</div><div class="th-rail-note">各网络铜损独立求解后叠加至热场</div>`;
+      }
+    }
+    function jouleInputs() {
+      const entries=enabledJouleRails().map(r=>{
+        const amps=Number(r.current);
+        return {
+          net: r.net,
+          current_a: amps,
+          voltage_v: railVoltageV(r.net),
+          ...trialPortsForNet(r.net, amps),
+          include_loop_gnd: r.include_loop_gnd,
+        };
+      });
+      if (entries.length===1) {
+        return { ...entries[0], joule_rails: entries };
+      }
+      return { joule_rails: entries };
+    }
+    const currentJouleKey = () => thInput('thJoule').checked ? JSON.stringify(jouleInputs()) : null;
+    const electricalDescription = req => {
+      if (!req.joule) return '未计入焦耳热';
+      if (Array.isArray(req.joule_rails) && req.joule_rails.length > 1) {
+        return req.joule_rails.map(r=>r.net+' '+r.current_a+' A'+(r.include_loop_gnd?'+地':'')).join(' + ');
+      }
+      const single = Array.isArray(req.joule_rails) && req.joule_rails.length === 1 ? req.joule_rails[0] : req;
+      return single.net+' · '+single.current_a+' A · '+(single.include_loop_gnd?'含地回流':'仅供电铜损');
+    };
     const message = (s='',cls='') => {
       $('thStatus').textContent=s; $('thStatus').className=cls; $('thStatus').hidden=!s;
     };
@@ -682,7 +846,7 @@
       if (activeDevs.some(d => !(d.spec.dissipation_w > 0))) return false;
       const joule = thInput('thJoule').checked;
       if (!activeDevs.length && !joule) return false;
-      if (joule && (!net || !($('thCurrent').valueAsNumber > 0))) return false;
+      if (joule && (!enabledJouleRails().length || Boolean(invalidEnabledJouleRail()))) return false;
       return true;
     }
     function isPowerShuntResistor(ref, val, fp) {
@@ -893,7 +1057,7 @@
         : '';
       if ($('thConnK')) /** @type {HTMLInputElement} */ ($('thConnK')).value=teConnMap;
       $('thPitch').value=$('dxSelect')?.value || '0.5';
-      refreshJouleCurrent();
+      syncJouleRailDefaults(true);
       for (const id of ['thCopper','thVias']) /** @type {HTMLInputElement} */ ($(id)).checked=true;
       // First paint uses the selected pitch. Certification still requires
       // the server's full multi-grid check and its original tolerance.
@@ -1012,9 +1176,11 @@
           line('顶 / 底 h',fmt(result.h_conv_top_w_per_m2k)+' / '+fmt(result.h_conv_bottom_w_per_m2k)+' W/m²·K')+
           line('边界迭代',convergence(result.boundary_converged)+(Number.isFinite(result.boundary_iterations) ? ' · '+result.boundary_iterations+' 次' : ''))+
           line('电热反馈',req.joule?fmt(result.feedback_iterations,0)+' 次 · '+convergence(result.feedback_converged):'关闭')+
-          (result.return_net ? line('供电铜损',fmt(result.supply_joule_power_w*1000,3)+' mW')+
-            line('回流铜损 · '+esc(result.return_net),fmt(result.ground_joule_power_w*1000,3)+' mW'+
+          (result.return_net || (Number(result.ground_joule_power_w) > 0) ? line('供电铜损',fmt((result.supply_joule_power_w||0)*1000,3)+' mW')+
+            line('回流铜损'+(result.return_net ? ' · '+esc(result.return_net) : ''),fmt((result.ground_joule_power_w||0)*1000,3)+' mW'+
               (result.ground_return_estimated?'（端子估算）':'')) : '')+
+          (Array.isArray(result.joule_rails) && result.joule_rails.length > 1
+            ? result.joule_rails.map(r=>line(esc(r.net)+' 铜损',fmt((r.joule_power_w||0)*1000,3)+' mW')).join('') : '')+
           (result.solver_used ? line('求解器',esc(result.solver_used)) : '')+
           (Number.isFinite(result.solver_nodes) ? line('未知量',result.solver_nodes.toLocaleString()) : '')+
           (Number.isFinite(result.grid_cells) ? line('网格数',result.grid_cells.toLocaleString()) : '')+
@@ -1026,8 +1192,10 @@
       }
       const s=state.analysis?.summary;
       const prevDrop=s?.max_drop_mv==null ? NaN : Number(s.max_drop_mv);
+      const isMultiJoule=Array.isArray(req?.joule_rails) && req.joule_rails.length>1;
+      const dropNetLabel=isMultiJoule ? req.joule_rails.length+' 路供电' : (req?.net || req?.joule_rails?.[0]?.net || '');
       $('thDrop').textContent=req?.joule && Number.isFinite(result.drop_mv)
-        ? (stale?'上次结果 · ':'')+req.net+' · 压降 '+fmt(result.drop_mv,3)+' mV · 焦耳热 '+fmt((result.joule_power_w||0)*1000,3)+' mW'
+        ? (stale?'上次结果 · ':'')+dropNetLabel+' · '+(isMultiJoule?'最大压降 ':'压降 ')+fmt(result.drop_mv,3)+' mV · 焦耳热 '+fmt((result.joule_power_w||0)*1000,3)+' mW'
         : Number.isFinite(prevDrop) && s?.net===net ? net+' · 压降页上次结果 '+fmt(prevDrop,2)+' mV' : '';
     }
     function sourceList() {
@@ -1939,16 +2107,7 @@
           ? `当前换热系数: 顶 ${fmt(result.h_conv_top_w_per_m2k,1)} / 底 ${fmt(result.h_conv_bottom_w_per_m2k,1)} W/(m²·K)`
           : '';
       }
-      $('thDC').hidden=!thInput('thJoule').checked;
-      $('thNet').textContent=net || '未选网络';
-      if (thInput('thJoule').checked && scene) {
-        describeJouleCurrent();
-        const ports=trialPorts();
-        const sources=ports.source_refs?.join('、'), sinks=ports.sink_refs?.join('、');
-        $('thPorts').textContent=sources || sinks
-          ? (sources || '自动识别供电端')+' → '+(sinks || '自动识别负载端')
-          : '自动识别供电端和负载端';
-      }
+      renderJouleRails();
       const baseBtn = /** @type {HTMLButtonElement | null} */ ($('thBaseline'));
       if (baseBtn) {
         baseBtn.disabled = !baseline && (!result || resultStale || busy || state.boardDirty);
@@ -2134,7 +2293,11 @@
       if (!req.devices.length && !req.joule) throw new Error('请选择发热器件并填写功耗，或开启焦耳热。');
       if (req.joule) {
         const electrical=jouleInputs();
-        if (!electrical.net || !(electrical.current_a>0)) throw new Error('请先选择供电网络并填写焦耳热负载电流。');
+        if (!Array.isArray(electrical.joule_rails) || !electrical.joule_rails.length) {
+          throw new Error('请至少勾选一个供电网络。');
+        }
+        const badRail=electrical.joule_rails.find(r=>!r.net || !(r.current_a>0));
+        if (badRail) throw new Error('请先为已勾选网络填写大于 0 的焦耳热负载电流。');
         Object.assign(req,electrical);
       }
       return req;
@@ -2369,7 +2532,7 @@
           syncAutoHeatsinkRth();
           resultStale = Boolean(result);
         }
-        refreshJouleCurrent();
+        syncJouleRailDefaults(false);
         const nextJouleKey=currentJouleKey();
         if (jouleKey!==nextJouleKey) resultStale = Boolean(result);
         jouleKey=nextJouleKey;
@@ -2403,7 +2566,7 @@
     }
     function acceptsResult(ticket) {
       if (ticket!==revision || !here()) return false;
-      if (currentJouleKey()===jouleKey && (!thInput('thJoule').checked || net===$('railSelect').value)) return true;
+      if (currentJouleKey()===jouleKey && (!thInput('thJoule').checked || userEditedRailSelection || net===$('railSelect').value)) return true;
       sync();
       return false;
     }
@@ -2428,7 +2591,7 @@
       const netChanged=net!==$('railSelect').value;
       if (netChanged) {
         net=$('railSelect').value;
-        refreshJouleCurrent();
+        syncJouleRailDefaults(false);
       }
       if (scene && currentJouleKey()!==jouleKey) {
         afterParamEdit();
@@ -2465,8 +2628,10 @@
         changed(missingPowerHint(missing)+(result?'当前保留上次温度场。':''),true);
       } else if (thInput('thConnectorCooling').checked && parseConnectorConductances(false) === undefined) {
         changed('端子热导格式应为 位号=数值(W/K)，例如 J1=0.08, USB1=0.12。', true);
-      } else if (thInput('thJoule').checked && (!net || !($('thCurrent').valueAsNumber>0))) {
-        changed('请先选择供电网络并填写焦耳热负载电流 (A)。', true);
+      } else if (thInput('thJoule').checked && !enabledJouleRails().length) {
+        changed('请至少勾选一个供电网络。', true);
+      } else if (thInput('thJoule').checked && invalidEnabledJouleRail()) {
+        changed('请为已勾选网络填写焦耳热负载电流 (A)。', true);
       } else if (!enabled().length && !$('thJoule').checked) {
         changed('请勾选至少一个发热器件并填写功耗，或开启焦耳热。', true);
       } else {
@@ -2564,8 +2729,29 @@
         if (item) { devices.push(structuredClone(item)); filter='all'; showDevice(item.ref); }
         return;
       }
-      if (input.id==='thCurrent') {
-        currentByNet.set(net,{value:input.value,estimated:false});
+      if (input.id==='thRailsSelectAll') {
+        userEditedRailSelection=true;
+        for (const r of availableJouleRails()) railEnabledByNet.set(r.net, input.checked);
+        return afterParamEdit();
+      }
+      if (input.dataset.railEnable) {
+        userEditedRailSelection=true;
+        railEnabledByNet.set(input.dataset.railEnable, input.checked);
+        return afterParamEdit();
+      }
+      if (input.dataset.railCurrent) {
+        const rNet=input.dataset.railCurrent;
+        currentByNet.set(rNet,{value:input.value,estimated:false});
+        if (railEnabledByNet.get(rNet)) return afterParamEdit();
+        renderJouleRails();
+        return;
+      }
+      if (input.dataset.railGnd) {
+        const rNet=input.dataset.railGnd;
+        railGndByNet.set(rNet, input.checked);
+        if (railEnabledByNet.get(rNet)) return afterParamEdit();
+        renderJouleRails();
+        return;
       }
       const ref=input.dataset.enable, key=input.dataset.spec;
       let focusWattInput = false;
@@ -2966,11 +3152,19 @@
         void solve();
       };
       if ($('thUseSuggested')) $('thUseSuggested').onclick=()=>{
-        const suggested=railInfo()?.suggested_current_a;
-        if (!here() || !(suggested>0)) return;
-        $('thCurrent').value=String(suggested);
-        currentByNet.set(net,{value:String(suggested),estimated:true});
-        afterParamEdit();
+        if (!here()) return;
+        const all=availableJouleRails().map(r=>ensureRailState(r.net));
+        const activeRails=all.filter(r=>r.enabled);
+        const targets=activeRails.length ? activeRails : all;
+        let updated=false;
+        for (const r of targets) {
+          const suggested=railInfoFor(r.net)?.suggested_current_a;
+          if (suggested>0 && Number(r.current)!==suggested) {
+            currentByNet.set(r.net,{value:String(suggested),estimated:true});
+            updated=true;
+          }
+        }
+        if (updated) afterParamEdit();
       };
       $('thReset').onclick=reset;
       if ($('thExportPng')) $('thExportPng').onclick=()=>exportThermalHeatmapPng();
