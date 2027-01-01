@@ -227,7 +227,13 @@ def _vcs_discover_manifest_path(
     repo_root: Path | None,
 ) -> Path | None:
     if manifest_path_raw is not None:
-        return _vcs_resolve_path(manifest_path_raw, repo_root)
+        return _vcs_resolve_path(
+            manifest_path_raw,
+            repo_root,
+            field_name="manifest_path",
+            require_root=True,
+            reject_protected_metadata=True,
+        )
     if repo_root is not None:
         for fname in ("eprjphys.yaml", "eprjphys.yml"):
             candidate = repo_root / fname
@@ -244,20 +250,37 @@ def _vcs_discover_intent_path(
     repo_root: Path | None,
 ) -> Path | None:
     if intent_raw is not None:
-        return _vcs_resolve_path(intent_raw, repo_root)
+        return _vcs_resolve_path(
+            intent_raw,
+            repo_root,
+            field_name="intent",
+            require_root=True,
+            reject_protected_metadata=True,
+        )
     if manifest_intent:
         raw = Path(manifest_intent)
-        if raw.is_absolute():
-            if raw.is_file():
-                return raw
-        else:
-            if manifest_path is not None:
-                cand = manifest_path.parent / raw
+        if repo_root is not None:
+            base = repo_root.resolve()
+            if not raw.is_absolute() and manifest_path is not None:
+                cand = (manifest_path.parent / raw).resolve()
+                if cand.is_relative_to(base) and cand.is_file():
+                    return cand
+            with contextlib.suppress(BridgeValidationError):
+                cand = _vcs_resolve_path(
+                    manifest_intent,
+                    repo_root,
+                    field_name="intent",
+                    reject_protected_metadata=True,
+                )
                 if cand.is_file():
                     return cand
-            if repo_root is not None:
-                cand = repo_root / raw
-                if cand.is_file():
+        else:
+            if raw.is_absolute():
+                if raw.is_file():
+                    return raw
+            elif manifest_path is not None:
+                cand = (manifest_path.parent / raw).resolve()
+                if cand.is_relative_to(manifest_path.parent.resolve()) and cand.is_file():
                     return cand
     if repo_root is not None:
         cand = repo_root / "power-intent.yaml"
@@ -314,15 +337,25 @@ def _vcs_compute_diff_bundle(
     check_solver_cancelled()
     base_board: BoardGeometry | None = None
     head_board: BoardGeometry | None = None
+    resolved_base_p: Path | None = None
+    resolved_head_p: Path | None = None
 
     if base_ref is not None:
         assert repo is not None
         base_snapshot = repo.load_snapshot(base_ref)
     else:
         assert base_path_raw is not None
-        base_p = _vcs_resolve_path(base_path_raw, repo_base)
+        base_p = _vcs_resolve_path(
+            base_path_raw,
+            repo_base,
+            field_name="base_path",
+            reject_protected_metadata=True,
+        )
         if not base_p.exists():
-            raise FileNotFoundError(f"Base board path does not exist: {base_path_raw}")
+            raise FileNotFoundError(
+                f"Base board path does not exist: {sanitize_error_text(base_path_raw)}"
+            )
+        resolved_base_p = base_p
         base_snapshot, base_board = _load_or_cache_snapshot_and_board(
             base_p, board_cache=board_cache
         )
@@ -333,9 +366,17 @@ def _vcs_compute_diff_bundle(
         head_snapshot = repo.load_snapshot(head_ref)
     else:
         assert head_path_raw is not None
-        head_p = _vcs_resolve_path(head_path_raw, repo_base)
+        head_p = _vcs_resolve_path(
+            head_path_raw,
+            repo_base,
+            field_name="head_path",
+            reject_protected_metadata=True,
+        )
         if not head_p.exists():
-            raise FileNotFoundError(f"Head board path does not exist: {head_path_raw}")
+            raise FileNotFoundError(
+                f"Head board path does not exist: {sanitize_error_text(head_path_raw)}"
+            )
+        resolved_head_p = head_p
         head_snapshot, head_board = _load_or_cache_snapshot_and_board(
             head_p, board_cache=board_cache
         )
@@ -358,7 +399,12 @@ def _vcs_compute_diff_bundle(
                 or _vcs_opt_str(data, "intent_path")
             )
         )
-        manifest_p = _vcs_discover_manifest_path(manifest_path_raw, repo_base)
+        effective_root = (
+            repo_base
+            or (resolved_head_p.parent if resolved_head_p is not None else None)
+            or (resolved_base_p.parent if resolved_base_p is not None else None)
+        )
+        manifest_p = _vcs_discover_manifest_path(manifest_path_raw, effective_root)
         discovered_manifest = None
         if manifest_p is not None:
             if manifest_path_raw is not None:
@@ -431,7 +477,7 @@ def _vcs_compute_diff_bundle(
             manifest_intent=(
                 discovered_manifest.project.intent if discovered_manifest is not None else None
             ),
-            repo_root=repo_base,
+            repo_root=effective_root,
         )
 
         with (
@@ -470,7 +516,12 @@ def _vcs_compute_diff_bundle(
                         )
                     phys_base = mat_base
             elif base_path_raw is not None:
-                phys_base = _vcs_resolve_path(base_path_raw, repo_base)
+                phys_base = resolved_base_p or _vcs_resolve_path(
+                    base_path_raw,
+                    repo_base,
+                    field_name="base_path",
+                    reject_protected_metadata=True,
+                )
 
             if head_ref is not None and repo is not None:
                 head_commit = repo.get_commit(head_ref)
@@ -495,7 +546,12 @@ def _vcs_compute_diff_bundle(
                         )
                     phys_head = mat_head
             elif head_path_raw is not None:
-                phys_head = _vcs_resolve_path(head_path_raw, repo_base)
+                phys_head = resolved_head_p or _vcs_resolve_path(
+                    head_path_raw,
+                    repo_base,
+                    field_name="head_path",
+                    reject_protected_metadata=True,
+                )
 
             base_ready = base_board is not None or (phys_base is not None and phys_base.exists())
             head_ready = head_board is not None or (phys_head is not None and phys_head.exists())

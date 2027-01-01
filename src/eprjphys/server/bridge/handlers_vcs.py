@@ -461,7 +461,12 @@ class VcsController(DomainController):
                 if raw_p is None:
                     out[path_key] = fb_board
                 else:
-                    resolved = _vcs_resolve_path(raw_p, base_root)
+                    resolved = _vcs_resolve_path(
+                        raw_p,
+                        base_root,
+                        field_name=path_key,
+                        reject_protected_metadata=True,
+                    )
                     if not resolved.is_file():
                         out[path_key] = fb_board
         return out
@@ -492,7 +497,16 @@ class VcsController(DomainController):
         base_root = Path(repo_root).resolve() if repo_root else None
         cand = _vcs_discover_manifest_path(manifest_path, base_root)
         if cand is None and board_path:
-            bp = Path(board_path).resolve()
+            bp = (
+                _vcs_resolve_path(
+                    str(board_path),
+                    base_root,
+                    field_name="board_path",
+                    reject_protected_metadata=True,
+                )
+                if base_root is not None
+                else Path(board_path).resolve()
+            )
             for name in ("eprjphys.yaml", "eprjphys.yml"):
                 c = bp.parent / name
                 if c.is_file():
@@ -527,9 +541,19 @@ class VcsController(DomainController):
         manifest_path_raw = _vcs_opt_str(data, "manifest_path")
         include_git = bool(data.get("include_git", False))
         repo = HardwareRepo(repo_root)
+        resolved_board_p: Path | None = (
+            _vcs_resolve_path(
+                board_path_raw,
+                repo.root_dir,
+                field_name="board_path",
+                reject_protected_metadata=True,
+            )
+            if board_path_raw is not None
+            else None
+        )
         manifest_summary = self._build_manifest_summary(
             repo.root_dir,
-            board_path=board_path_raw or fb_board,
+            board_path=resolved_board_p or fb_board,
             manifest_path=manifest_path_raw,
         )
 
@@ -557,12 +581,14 @@ class VcsController(DomainController):
             head_commit = repo.get_commit("HEAD")
 
         board_status: dict[str, Any] | None = None
-        if board_path_raw is not None:
-            board_p = _vcs_resolve_path(board_path_raw, repo.root_dir)
+        if resolved_board_p is not None:
+            board_p = resolved_board_p
             if not board_p.exists() and fb_board and Path(fb_board).is_file():
                 board_p = Path(fb_board)
             if not board_p.exists():
-                raise FileNotFoundError(f"Board path does not exist: {board_path_raw}")
+                raise FileNotFoundError(
+                    f"Board path does not exist: {sanitize_error_text(board_path_raw or '')}"
+                )
             board_status = repo.status(board_p)
         elif fb_board and Path(fb_board).is_file():
             board_status = repo.status(Path(fb_board))
@@ -639,7 +665,12 @@ class VcsController(DomainController):
         metadata = _vcs_opt_dict(data, "metadata")
 
         repo = HardwareRepo(repo_root)
-        board_p = _vcs_resolve_path(board_path_raw, repo.root_dir)
+        board_p = _vcs_resolve_path(
+            board_path_raw,
+            repo.root_dir,
+            field_name="board_path",
+            reject_protected_metadata=True,
+        )
         if not board_p.exists() and fb_board and Path(fb_board).is_file():
             board_p = Path(fb_board)
         token = _vcs_opt_str(data, "board_token")
@@ -777,7 +808,12 @@ class VcsController(DomainController):
         if ((action == "overwrite" or force_editor_sync)
                 and data.get("overwrite_confirmed") is not True):
             raise ValueError("覆盖工作区需要再次确认。")
-        board = _vcs_resolve_path(_vcs_require_str(data, "board_path"), repo.root_dir)
+        board = _vcs_resolve_path(
+            _vcs_require_str(data, "board_path"),
+            repo.root_dir,
+            field_name="board_path",
+            reject_protected_metadata=True,
+        )
         if (board.is_symlink() or not board.is_file()
                 or not board.resolve().is_relative_to(repo.root_dir)
                 or repo.config_file.parent in board.resolve().parents):
@@ -1563,13 +1599,25 @@ class VcsController(DomainController):
         base_job_id = _vcs_opt_str(data, "base_job_id")
 
         base_root = Path(repo_root).resolve() if repo_root is not None else None
-        board_p = _vcs_resolve_path(board_path_raw, base_root)
+        board_p = _vcs_resolve_path(
+            board_path_raw,
+            base_root,
+            field_name="board_path",
+            reject_protected_metadata=True,
+        )
         if not board_p.exists() and fb_board and Path(fb_board).is_file():
             board_p = Path(fb_board)
-        manifest_p = _vcs_discover_manifest_path(manifest_path_raw, base_root)
+        effective_root = base_root or board_p.parent
+        manifest_p = _vcs_discover_manifest_path(manifest_path_raw, effective_root)
         manifest_obj = None
         if intent_raw is not None:
-            resolved_intent = _vcs_resolve_path(intent_raw, base_root)
+            resolved_intent = _vcs_resolve_path(
+                intent_raw,
+                effective_root,
+                field_name="intent",
+                require_root=True,
+                reject_protected_metadata=True,
+            )
             if manifest_p is not None and manifest_p.is_file():
                 with contextlib.suppress(Exception):
                     manifest_obj = load_manifest(manifest_p)
@@ -1610,7 +1658,15 @@ class VcsController(DomainController):
                     )
 
         base_p = (
-            _vcs_resolve_path(base_board_raw, base_root) if base_board_raw is not None else None
+            _vcs_resolve_path(
+                base_board_raw,
+                effective_root,
+                field_name="base_board",
+                require_root=True,
+                reject_protected_metadata=True,
+            )
+            if base_board_raw is not None
+            else None
         )
         out_p: Path | None = (
             _vcs_validate_output_path(
