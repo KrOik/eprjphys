@@ -1,11 +1,5 @@
   // ===== Independent Full-Width Compliance & Silkscreen Studio Workbench =====
   const SilkscreenWorkbench = (() => {
-    /** @param {Event} event @param {string} selector */
-    function closestControl(event, selector) {
-      const match = event.target instanceof Element ? event.target.closest(selector) : null;
-      return match instanceof HTMLElement ? match : null;
-    }
-
     const LAYER_LABELS = {
       3: '顶层丝印 (L3)',
       4: '底层丝印 (L4)',
@@ -1328,6 +1322,9 @@
     function bindBoardCanvasInteractions() {
       const canvas = $('silkBoardCanvas');
       if (!canvas || !boardEngine) return;
+      if (typeof EDS !== 'undefined' && EDS && typeof EDS.attachCanvasSemantics === 'function') {
+        EDS.attachCanvasSemantics(canvas, { label: 'PCB 实时丝印放置预览，拖拽标识定位，四角缩放，顶部手柄旋转，滚轮缩放', focusable: true });
+      }
       let dragKind = null; // 'mark' | 'resize' | 'rotate' | 'pan'
       let pointerId = null;
       let dragStartSnap = null;
@@ -2099,14 +2096,7 @@
     }
 
     function downloadBinaryBlob(blob, dataUrl, filename) {
-      const url = blob ? URL.createObjectURL(blob) : dataUrl;
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      if (blob) setTimeout(() => URL.revokeObjectURL(url), 1000);
+      downloadBlob(blob, filename, { dataUrl, revokeDelayMs: 1000 });
     }
 
     function currentExportBaseName() {
@@ -2273,7 +2263,7 @@
         return true;
       }
 
-      state.txRunning = true;
+      AppStore.patchUi({ txRunning: true });
       const task = eprjphysTaskModule;
       let releaseGuard = null;
       try {
@@ -2301,7 +2291,7 @@
         }
         return res;
       } finally {
-        try { releaseGuard?.(); } finally { state.txRunning = false; }
+        try { releaseGuard?.(); } finally { AppStore.patchUi({ txRunning: false }); }
       }
     }
 

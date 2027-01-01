@@ -23,7 +23,8 @@
     <select id="thPitch" aria-label="热网格"><option value="1">1 mm</option><option value="0.5" selected>0.5 mm</option><option value="0.25">0.25 mm</option></select>
     <button class="btn btn-xs" id="thBaseline" type="button" disabled title="将当前热检结果固定为对比基准，修改风冷、散热片或功耗后对比 ΔTb、ΔTj 与 Δ裕量">设为基准</button>
     <button class="btn btn-xs" id="thCompareAir" type="button" disabled title="保留当前基准，切换对流方式并重新计算。若未设基准，将当前结果设为基准。">对比风冷</button>
-    <button class="btn btn-xs" id="thMetricsFold" type="button" aria-expanded="true" title="收起或展开顶部热检指标栏">指标 ▴</button>
+    <button class="btn btn-xs" id="th3dToggle" type="button" aria-expanded="false" aria-controls="th3dBar" title="展开或收起 3D STEP/OBJ/KiCad 封装导热配置栏">3D 导热 ▾</button>
+    <button class="btn btn-xs" id="thMetricsFold" type="button" aria-expanded="true" aria-controls="thMetrics" title="收起或展开顶部热检指标栏">指标 ▴</button>
     <button class="btn btn-primary btn-xs" id="thSolve" type="button">▶ 快速热检</button>
     <button class="btn btn-xs" id="thCancel" type="button" hidden title="中止当前热检求解">取消</button>
   </div>
@@ -67,6 +68,17 @@
     <span class="spacer"></span>
     <span id="thTransientSummary" class="th-forced-h"></span>
   </div>
+  <div id="th3dBar" class="th-3d-bar" hidden>
+    <strong>3D 实体导热</strong>
+    <label title="板级或装配体 STEP 路径（支持相对工作区路径）">STEP <input id="thStepPath" type="text" placeholder="assembly.step" aria-label="STEP 装配体文件路径"></label>
+    <label title="Wavefront OBJ 网格路径（可选）">OBJ <input id="thObjPath" type="text" placeholder="assembly.obj" aria-label="OBJ 网格文件路径"></label>
+    <label title="自动发现并耦合 KiCad 封装 (model ...) 指定的 STEP/OBJ 3D 模型"><input id="thDiscoverKicad" type="checkbox"> KiCad 封装 3D</label>
+    <label title="额外的 KiCad 3D 模型搜索目录（逗号分隔）">模型目录 <input id="thKicad3dDirs" type="text" placeholder="逗号分隔目录" aria-label="KiCad 3D 模型目录"></label>
+    <label title="3D 实体与 PCB 接触界面的 TIM 导热垫厚度">TIM <input id="thTimThickMm" type="number" min="0" max="50" step="0.05" placeholder="0" aria-label="TIM 厚度"> mm</label>
+    <label title="TIM 导热系数">k <input id="thTimK" type="number" min="0.01" max="500" step="0.1" placeholder="3.0" aria-label="TIM 导热系数"> W/m·K</label>
+    <span class="spacer"></span>
+    <span id="th3dSummary" class="th-forced-h"></span>
+  </div>
   <div id="thStatus" role="status" hidden></div>
   <div id="thMetrics"></div>
   <details id="thMeshReport" hidden>
@@ -74,8 +86,8 @@
     <div></div>
   </details>
   <div class="th-grid">
-    <aside class="th-sources">
-      <div class="th-heading"><strong>发热器件</strong><span id="thCount"></span><span class="spacer"></span><button id="thReset" type="button" title="恢复当前板卡的默认热源配置">重置</button><button id="thSourcesFold" type="button" aria-expanded="true" title="收起左侧发热器件栏以扩大温度图">收起 ◂</button></div>
+    <aside id="thSourcesPanel" class="th-sources">
+      <div class="th-heading"><strong>发热器件</strong><span id="thCount"></span><span class="spacer"></span><button id="thReset" type="button" title="恢复当前板卡的默认热源配置">重置</button><button id="thSourcesFold" type="button" aria-expanded="true" aria-controls="thSourcesPanel" title="收起左侧发热器件栏以扩大温度图">收起 ◂</button></div>
       <div class="th-filter"><button type="button" data-show="all">全部</button><button type="button" data-show="on">已启用</button><button type="button" data-show="pending">待确认</button></div>
       <div class="th-source-tools" role="group" aria-label="发热器件分组">
         <button type="button" data-groups="expand" aria-controls="thList" title="展开当前列表的所有分组">全部展开</button>
@@ -86,7 +98,7 @@
     </aside>
     <section class="th-map" aria-label="板温分布">
       <div class="th-mapbar">
-        <button class="btn btn-xs" type="button" id="thShowSources" hidden title="展开左侧发热器件列表">器件 ▸</button>
+        <button class="btn btn-xs" type="button" id="thShowSources" hidden aria-controls="thSourcesPanel" title="展开左侧发热器件列表">器件 ▸</button>
         <div class="th-filter"><button type="button" data-face="0">顶层</button><button type="button" data-face="1">底层</button></div>
         <select id="thLayer" aria-label="选择铜层" hidden></select>
         <span class="spacer"></span>
@@ -94,7 +106,7 @@
         <label><input id="thContours" type="checkbox" checked> 等温线</label>
         <button class="btn btn-xs" type="button" id="thProbe" aria-pressed="false" title="启用/关闭两点差分探针与测距 (快捷键 M)">差分探针 (M)</button>
         <button class="btn btn-xs canvas-search-btn" type="button" id="thSearch" aria-haspopup="dialog" aria-expanded="false" title="查找元件或网络并缩放定位 (快捷键 Ctrl+F)">查找</button>
-        <button class="btn btn-xs" type="button" id="thSectionToggle" aria-expanded="false" title="展开/收起 1D 温度剖线与 2D Z向截面切片抽屉">剖面切片</button>
+        <button class="btn btn-xs" type="button" id="thSectionToggle" aria-expanded="false" aria-controls="thSectionDrawer" title="展开/收起 1D 温度剖线与 2D Z向截面切片抽屉">剖面切片</button>
         <button class="btn btn-xs" type="button" id="thView3dToggle" aria-pressed="false" title="切换 WebGL2 3D 多层与体素切片视图">3D 视图</button>
         <button class="btn btn-xs scale-pop-btn" type="button" id="thScaleBtn" aria-haspopup="dialog" aria-expanded="false" title="色阶范围、对数刻度、不透明度与配色方案">色阶<span class="scale-pop-badge" hidden></span></button>
         <button class="btn btn-xs" type="button" id="thFit" title="重置缩放并适配整板视图 (快捷键 K)">适配视图</button>
@@ -103,7 +115,7 @@
           <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/><path d="M6 8h4M6 10.5h3"/></svg>
           <span>导出报告 ▾</span>
         </button>
-        <button class="btn btn-xs" type="button" id="thShowInspector" hidden title="展开右侧器件检查器">◂ 检查器</button>
+        <button class="btn btn-xs" type="button" id="thShowInspector" hidden aria-controls="thInspectorPanel" title="展开右侧器件检查器">◂ 检查器</button>
       </div>
       <div id="thReportExportMenu" class="report-export-menu" role="menu" aria-label="导出热分析报告" hidden>
         <button id="thExportReportHtml" class="report-export-item" type="button" role="menuitem" data-report-action="html">
@@ -123,7 +135,7 @@
       </div>
       <div class="field-viewport">
         <div class="th-image">
-          <canvas id="thCanvas" aria-label="板温分布画布"></canvas>
+          <canvas id="thCanvas" role="img" tabindex="0" aria-label="板温分布画布"></canvas>
           <div id="th3dWrap" class="th-3d-wrap" hidden>
             <canvas id="th3dCanvas" aria-label="3D 热力视图画布"></canvas>
             <div id="th3dClipBar" class="th-3d-clipbar">
@@ -159,8 +171,9 @@
           <button class="btn btn-xs" type="button" id="thSectionClose" title="收起剖面切片抽屉">收起</button>
         </div>
         <div id="thSectionPins" class="th-section-pins" hidden></div>
+        <div id="thSectionLegend" class="th-section-legend" hidden></div>
         <div class="th-section-body">
-          <canvas id="thSectionCanvas" aria-label="温度剖面切片画布"></canvas>
+          <canvas id="thSectionCanvas" role="img" tabindex="0" aria-label="温度剖面切片画布" aria-describedby="thSectionLegend"></canvas>
         </div>
       </div>
       <div id="thScrubberBar" class="th-scrubber-bar" hidden>
@@ -186,8 +199,8 @@
         </span>
       </div>
     </section>
-    <aside class="th-inspector">
-      <div class="th-heading"><strong>器件检查器</strong><span class="spacer"></span><button type="button" id="thRestore">恢复默认</button><button type="button" id="thInspectorFold" aria-expanded="true" title="收起右侧器件检查器以扩大温度图">收起 ▸</button></div>
+    <aside id="thInspectorPanel" class="th-inspector">
+      <div class="th-heading"><strong>器件检查器</strong><span class="spacer"></span><button type="button" id="thRestore">恢复默认</button><button type="button" id="thInspectorFold" aria-expanded="true" aria-controls="thInspectorPanel" title="收起右侧器件检查器以扩大温度图">收起 ▸</button></div>
       <div id="thDevice"></div>
       <div class="th-part" id="thPhysics">
         <strong>热扩散与自热</strong>
@@ -238,12 +251,13 @@
         <button type="button" data-table="cooling">散热措施</button>
         <button type="button" data-table="derating">热降额/降频</button>
         <button type="button" data-table="transient" id="thTabTransient" hidden>瞬态 T(t)</button>
+        <button type="button" data-table="solid3d" id="thTabSolid3d" hidden>3D 实体</button>
         <span id="thResistanceStatus" role="status" aria-live="polite"></span>
         <button type="button" id="thRetryResistance" hidden>重试热阻</button>
         <span class="spacer"></span><span id="thDrop"></span>
         <button class="btn btn-xs" type="button" id="thExportTable" disabled title="导出当前热检结果表格或图表">导出 CSV</button>
         <button class="btn btn-xs" type="button" id="thExportDeratingSvg" hidden disabled title="导出当前热降额曲线为矢量 SVG">导出 SVG</button>
-        <button type="button" id="thFold" aria-expanded="true">收起</button>
+        <button type="button" id="thFold" aria-expanded="true" aria-controls="thTable">收起</button>
       </div>
       <div id="thTable"></div>
     </section>

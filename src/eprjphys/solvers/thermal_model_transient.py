@@ -187,10 +187,6 @@ def build_node_heat_capacity(
             else:
                 c_j = 0.0
             cap[junc.node_idx] = c_j
-    if self.voxel_network is not None and self.voxel_network.n_voxels > 0:
-        s0 = self.voxel_network.start_node_idx
-        s1 = s0 + self.voxel_network.n_voxels
-        cap[s0:s1] = self.voxel_network.voxel_cap_j_per_k
     return cap
 
 
@@ -309,11 +305,11 @@ def solve_transient_model(
         for extra_idx in junc.internal_node_indices:
             delta_t[extra_idx] = tj0 - self.ambient_temp_c
 
-    if self.voxel_network is not None and self.voxel_network.n_voxels > 0:
-        s0 = self.voxel_network.start_node_idx
-        s1 = s0 + self.voxel_network.n_voxels
+    if self.n_solid_voxels > 0 and initial_temp_c is not None and np.ndim(initial_temp_c) != 0:
         t0_mean = float(np.mean(t0_grid))
-        delta_t[s0:s1] = t0_mean - self.ambient_temp_c
+        delta_t[self.solid_node_start : self.solid_node_start + self.n_solid_voxels] = (
+            t0_mean - self.ambient_temp_c
+        )
 
     n_pts = len(times_s)
     peak_traj = np.empty(n_pts, dtype=np.float64)
@@ -325,18 +321,26 @@ def solve_transient_model(
     dev_traj: dict[str, np.ndarray] = {
         j.refdes: np.empty(n_pts, dtype=np.float64) for j in self.junction_specs
     }
-    if self.voxel_network is not None:
-        for vdev in self.voxel_network.devices:
-            dev_traj[vdev.refdes] = np.empty(n_pts, dtype=np.float64)
+    for _s_idx, _g_i, rec in self._solid_group_ports:
+        dev_traj[rec.refdes] = np.empty(n_pts, dtype=np.float64)
     board_traj = {
         name: np.empty(n_pts, dtype=np.float64) for name in self.port_refs
     }
-    solid_peak_traj: dict[str, np.ndarray] = {
-        m.name: np.empty(n_pts, dtype=np.float64) for m in self.solid_meshes
-    }
+    solid_peak_traj: dict[str, np.ndarray] = {}
     for m_s, s_off in zip(self.solid_meshes, self.solid_node_offsets, strict=True):
-        s_t0 = self.ambient_temp_c + delta_t[s_off : s_off + m_s.n_cells]
-        solid_peak_traj[m_s.name][0] = float(np.max(s_t0))
+        if m_s.group_records:
+            for rec in m_s.group_records:
+                arr_g = np.empty(n_pts, dtype=np.float64)
+                arr_g[0] = float(
+                    np.max(self.ambient_temp_c + delta_t[s_off + rec.local_cell_ids])
+                )
+                solid_peak_traj[rec.refdes] = arr_g
+        else:
+            arr_s = np.empty(n_pts, dtype=np.float64)
+            arr_s[0] = float(
+                np.max(self.ambient_temp_c + delta_t[s_off : s_off + m_s.n_cells])
+            )
+            solid_peak_traj[m_s.name] = arr_s
     dev_power_traj = {
         name: np.zeros(n_pts, dtype=np.float64) for name in self.port_refs
     }
@@ -356,21 +360,19 @@ def solve_transient_model(
         board_traj[device.refdes][0] = self.ambient_temp_c + float(
             np.sum(device.cell_weights * delta_t[contacts])
         )
-    if self.voxel_network is not None:
-        for vdev in self.voxel_network.devices:
-            dev_traj[vdev.refdes][0] = self.ambient_temp_c + float(
-                np.max(delta_t[vdev.voxel_nodes])
+    for s_idx, g_i, rec in self._solid_group_ports:
+        s_off = self.solid_node_offsets[s_idx]
+        v_nodes = s_off + rec.local_cell_ids
+        dev_traj[rec.refdes][0] = self.ambient_temp_c + float(np.max(delta_t[v_nodes]))
+        c_rec = self.solid_group_contacts.get((s_idx, g_i))
+        if c_rec is not None and c_rec[1].size > 0:
+            c_pcb, c_area = c_rec[1], c_rec[3]
+            a_sum = float(np.sum(c_area))
+            board_traj[rec.refdes][0] = self.ambient_temp_c + float(
+                np.sum(c_area * delta_t[c_pcb]) / max(a_sum, 1.0e-30)
             )
-            if vdev.contact_pcb_nodes.size > 0:
-                a_sum = float(np.sum(vdev.contact_areas_m2))
-                board_traj[vdev.refdes][0] = self.ambient_temp_c + float(
-                    np.sum(vdev.contact_areas_m2 * delta_t[vdev.contact_pcb_nodes])
-                    / max(a_sum, 1.0e-30)
-                )
-            else:
-                board_traj[vdev.refdes][0] = self.ambient_temp_c + float(
-                    np.mean(delta_t[vdev.voxel_nodes])
-                )
+        else:
+            board_traj[rec.refdes][0] = self.ambient_temp_c + float(np.mean(delta_t[v_nodes]))
 
     if isinstance(joule_temp_coeff_per_k, bool):
         raise ValueError("joule_temp_coeff_per_k must be a finite non-negative number.")
@@ -479,7 +481,7 @@ def solve_transient_model(
         power_traj[0] = (
             float(np.sum(self.device_power_map_w)) * sc0
             + sum(j.power_w for j in self.junction_specs) * sc0
-            + (sum(d.power_w for d in self.voxel_network.devices) * sc0 if self.voxel_network is not None else 0.0)
+            + sum(rec.power_w for _, _, rec in self._solid_group_ports) * sc0
             + solid_patch_p0
             + (float(np.sum(j0)) if j0 is not None else 0.0)
         )
@@ -659,18 +661,17 @@ def solve_transient_model(
         else:
             worst_margin_map[surf.refdes] = None
             t_reach_map[surf.refdes] = None
-    if self.voxel_network is not None:
-        for vdev in self.voxel_network.devices:
-            if vdev.tj_max_c is not None:
-                worst_margin_map[vdev.refdes] = float(
-                    vdev.tj_max_c - peak_junc_map[vdev.refdes]
-                )
-                t_reach_map[vdev.refdes] = _first_crossing_time_s(
-                    times_s, dev_traj[vdev.refdes], vdev.tj_max_c
-                )
-            else:
-                worst_margin_map[vdev.refdes] = None
-                t_reach_map[vdev.refdes] = None
+    for _s_i, _g_i, rec in self._solid_group_ports:
+        if rec.tj_max_c is not None:
+            worst_margin_map[rec.refdes] = float(
+                rec.tj_max_c - peak_junc_map[rec.refdes]
+            )
+            t_reach_map[rec.refdes] = _first_crossing_time_s(
+                times_s, dev_traj[rec.refdes], rec.tj_max_c
+            )
+        else:
+            worst_margin_map[rec.refdes] = None
+            t_reach_map[rec.refdes] = None
 
     return TransientThermal25DResult(
         times_s=times_s,

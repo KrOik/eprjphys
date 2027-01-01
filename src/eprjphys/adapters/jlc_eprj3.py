@@ -589,6 +589,7 @@ class PCBSource:
     kicad: bool = False
     document_uuid: str | None = None
     board_id: str = ""
+    format_kind: str = ""
 
 
 def _scan_jlc_pcb_stream(

@@ -160,6 +160,7 @@ def _post_json(url: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         return exc.code, json.loads(exc.read().decode("utf-8"))
 
 
+@pytest.mark.integration
 def test_zip_in_allowed_extensions() -> None:
     assert ".zip" in ALLOWED_EXTENSIONS
 

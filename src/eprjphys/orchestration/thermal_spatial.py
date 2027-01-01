@@ -62,7 +62,11 @@ def _extract_solid_volumes(res: Any) -> list[dict[str, Any]]:
             )
     mesh_list = getattr(res, "solid_3d_results", None)
     if isinstance(mesh_list, (list, tuple)):
+        seen_ids = {s["solid_id"] for s in solids}
         for idx, mres in enumerate(mesh_list):
+            refdes = str(getattr(mres, "refdes", "") or f"SOLID3D_{idx + 1}")
+            if refdes in seen_ids:
+                continue
             centers = getattr(mres, "centers_mm", None)
             sizes = getattr(mres, "cell_sizes_mm", None)
             temps = getattr(mres, "temperatures_c", None)
@@ -76,7 +80,6 @@ def _extract_solid_volumes(res: Any) -> list[dict[str, Any]]:
             half = 0.5 * s_arr
             aabb_min = np.min(c_arr - half, axis=0)
             aabb_max = np.max(c_arr + half, axis=0)
-            refdes = str(getattr(mres, "refdes", "") or f"SOLID3D_{idx + 1}")
             snames = tuple(str(n) for n in (getattr(mres, "solid_names", ()) or ()))
             solids.append(
                 {

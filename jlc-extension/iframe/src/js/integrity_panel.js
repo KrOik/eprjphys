@@ -2097,8 +2097,10 @@
           const saveBtn = /** @type {HTMLButtonElement} */ (dialog.querySelector('[data-save]'));
           try {
             const {intent={},...analysis}=config({ forSave: true });
-            state.intentData={...state.intentData,...intent,schema_version:'0.2',analysis};
-            state.intentDirty=true;
+            AppStore.patchIntent({
+              intentData: { ...state.intentData, ...intent, schema_version: '0.2', analysis },
+              intentDirty: true,
+            });
             if (saveBtn) saveBtn.disabled = true;
             await saveIntentToBridge();
             if (saveBtn) {
@@ -2123,9 +2125,7 @@
         download.onclick=()=>{
           if (!last||token!==state.boardToken) return;
           const blob=new Blob([EpWatermark.weaveStructuredJson(JSON.stringify(last))],{type:'application/json'});
-          const a=document.createElement('a');
-          a.href=URL.createObjectURL(blob);a.download=active+'.json';a.click();
-          setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+          downloadBlob(blob, active+'.json', { revokeDelayMs: 1000 });
           EpTelemetry.track('artifact.export',{ws:'physics',format:'json'});
         };
         let checkingSerial=null;

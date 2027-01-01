@@ -23,15 +23,13 @@ from eprjphys.solvers.dc_ir_25d import (
 from eprjphys.solvers.dc_types import ContactCalibration, CoupledRoiConfig
 from eprjphys.solvers.electro_thermal import is_electro_thermal_diverging
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled, record_progress_hook
-from eprjphys.solvers.thermal_3d_mesh_voxel import (
+from eprjphys.solvers.thermal_3d_voxel import (
     DEFAULT_CONTACT_TOL_MM,
+    DEFAULT_MAX_SOLID_VOXELS,
     DEFAULT_MAX_TOTAL_VOXELS,
     DEFAULT_MAX_VOXELS_PER_SOLID,
-    Solid3DThermalSpec,
-)
-from eprjphys.solvers.thermal_3d_voxel import (
-    DEFAULT_MAX_SOLID_VOXELS,
     AirGapSpec,
+    Solid3DThermalSpec,
     ThermalSolid3DSpec,
 )
 from eprjphys.solvers.thermal_convection import heat_balance_ok

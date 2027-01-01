@@ -2,75 +2,25 @@
   // explicit secondary confirmation and remain session-only unless the user checks "保存并记住".
   // OTA updates remain strictly loopback-only via validateLoopbackOtaOrigin().
   const BridgeClient = (() => {
-    let activeDeps = null;
-
-    function createFallbackStore(st) {
-      const target = st && typeof st === 'object' ? st : {};
-      const applyRoot = (patch) => {
-        if (patch && typeof patch === 'object') Object.assign(target, patch);
-        return target;
-      };
-      const applyVcs = (patch) => {
-        if (patch && typeof patch === 'object') {
-          if (!target.vcs || typeof target.vcs !== 'object') target.vcs = {};
-          Object.assign(target.vcs, patch);
-        }
-        return target.vcs;
-      };
-      return {
-        patchBoard: applyRoot,
-        patchAnalysis: applyRoot,
-        patchCanvas: applyRoot,
-        patchEngine: applyRoot,
-        patchVcs: applyVcs,
-        patchSignoff: applyVcs,
-        refresh() {},
-      };
-    }
-
-    function buildDefaultDeps(overrides) {
-      const o = overrides && typeof overrides === 'object' ? overrides : null;
-      const st = o && o.state !== undefined ? o.state : (typeof state !== 'undefined' ? state : { vcs: {} });
-      const store = (o && o.AppStore)
-        || (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.patchEngine === 'function' && (!o || o.state === undefined)
-          ? AppStore
-          : createFallbackStore(st));
-      const base = {
-        state: st,
-        AppStore: store,
-        Bus: typeof Bus !== 'undefined' ? Bus : null,
-        EpTelemetry: typeof EpTelemetry !== 'undefined' ? EpTelemetry : null,
-        EpWatermark: typeof EpWatermark !== 'undefined' ? EpWatermark : null,
-        VaultSecurity: typeof VaultSecurity !== 'undefined' ? VaultSecurity : null,
-        WorkbenchBridge: typeof WorkbenchBridge !== 'undefined' ? WorkbenchBridge : null,
-        $: typeof $ === 'function' ? $ : (id) => (typeof document !== 'undefined' ? document.getElementById(id) : null),
-        hasEda: typeof hasEda === 'function' ? hasEda : () => false,
-        emptyEngineSession: typeof emptyEngineSession === 'function' ? emptyEngineSession : () => ({}),
-        resetTaskOta: typeof resetTaskOta === 'function' ? resetTaskOta : null,
-        resetBoardAnalysisState: typeof resetBoardAnalysisState === 'function' ? resetBoardAnalysisState : null,
-        invalidateSignoff: typeof invalidateSignoff === 'function' ? invalidateSignoff : null,
-        clearAutoWorkspaceBinding: typeof clearAutoWorkspaceBinding === 'function' ? clearAutoWorkspaceBinding : null,
-        formatRunningEngineVersion: typeof formatRunningEngineVersion === 'function' ? formatRunningEngineVersion : null,
-        renderBuildTrustUi: typeof renderBuildTrustUi === 'function' ? renderBuildTrustUi : null,
-        engineVersionMismatch: typeof engineVersionMismatch === 'function' ? engineVersionMismatch : null,
-        renderRightPane: typeof renderRightPane === 'function' ? renderRightPane : null,
-        refreshPhysicsCanvasGuide: typeof refreshPhysicsCanvasGuide === 'function' ? refreshPhysicsCanvasGuide : null,
-      };
-      return o ? Object.assign(base, o) : base;
-    }
-
-    function resolveDeps(deps) {
-      if (deps && typeof deps === 'object') {
-        activeDeps = buildDefaultDeps(deps);
-        return activeDeps;
-      }
-      if (activeDeps) return activeDeps;
-      return buildDefaultDeps();
-    }
-
-    function resetDeps() {
-      activeDeps = null;
-    }
+    const { resolveDeps, resetDeps } = AppStore.createDepsResolver(() => ({
+      Bus: typeof Bus !== 'undefined' ? Bus : null,
+      EpTelemetry: typeof EpTelemetry !== 'undefined' ? EpTelemetry : null,
+      EpWatermark: typeof EpWatermark !== 'undefined' ? EpWatermark : null,
+      VaultSecurity: typeof VaultSecurity !== 'undefined' ? VaultSecurity : null,
+      WorkbenchBridge: typeof WorkbenchBridge !== 'undefined' ? WorkbenchBridge : null,
+      $: typeof $ === 'function' ? $ : (id) => (typeof document !== 'undefined' ? document.getElementById(id) : null),
+      hasEda: typeof hasEda === 'function' ? hasEda : () => false,
+      emptyEngineSession: typeof emptyEngineSession === 'function' ? emptyEngineSession : () => ({}),
+      resetTaskOta: typeof resetTaskOta === 'function' ? resetTaskOta : null,
+      resetBoardAnalysisState: typeof resetBoardAnalysisState === 'function' ? resetBoardAnalysisState : null,
+      invalidateSignoff: typeof invalidateSignoff === 'function' ? invalidateSignoff : null,
+      clearAutoWorkspaceBinding: typeof clearAutoWorkspaceBinding === 'function' ? clearAutoWorkspaceBinding : null,
+      formatRunningEngineVersion: typeof formatRunningEngineVersion === 'function' ? formatRunningEngineVersion : null,
+      renderBuildTrustUi: typeof renderBuildTrustUi === 'function' ? renderBuildTrustUi : null,
+      engineVersionMismatch: typeof engineVersionMismatch === 'function' ? engineVersionMismatch : null,
+      renderRightPane: typeof renderRightPane === 'function' ? renderRightPane : null,
+      refreshPhysicsCanvasGuide: typeof refreshPhysicsCanvasGuide === 'function' ? refreshPhysicsCanvasGuide : null,
+    }));
 
   let activeBridgeOrigin = DEFAULT_BRIDGE_URL;
   const confirmedRemoteOrigins = new Set();

@@ -953,9 +953,7 @@
       }
 
       const target = entity.toActiveTarget();
-      if (typeof state !== 'undefined' && state) {
-        state.activeTarget = target;
-      }
+      AppStore.patchUi({ activeTarget: target }, { silent: true });
 
       if (target.layer && typeof switchLayerIfAvailable === 'function') {
         switchLayerIfAvailable(target.layer);

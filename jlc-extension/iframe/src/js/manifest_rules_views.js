@@ -11,10 +11,6 @@
       mf_dnp: '必须贴装的网络',
     };
 
-    function getStateSafe() {
-      return typeof state !== 'undefined' && state ? state : {};
-    }
-
     function esc(s) {
       return EscapeUtils.escapeHtml(s);
     }
@@ -104,7 +100,7 @@
       if (!pane || typeof document === 'undefined' || !document || typeof document.createElement !== 'function') {
         return;
       }
-      const st = getStateSafe();
+      const st = getStateSafe({});
       const summary = st.boardSummary || {};
       const nets = new Set(summary.net_names || []);
       const refs = new Set(summary.component_refs || []);
@@ -151,7 +147,7 @@
 
     // ---- View 1: mf_project / mf_branch / mf_source ----
     function renderProjectView(pane, nodeId, ctx) {
-      const st = getStateSafe();
+      const st = getStateSafe({});
       const m = ctx.ensureManifestStructure(ctx.getManifestData());
       ctx.setManifestData(m);
       const p = m.project;
@@ -432,7 +428,7 @@
 
     // ---- View 3: mf_constraints / mf_trace / mf_vias / mf_keepout / mf_bom / mf_dnp ----
     function renderConstraintsView(pane, nodeId, ctx) {
-      const st = getStateSafe();
+      const st = getStateSafe({});
       const m = ctx.ensureManifestStructure(ctx.getManifestData());
       ctx.setManifestData(m);
       const c = m.constraints;
@@ -719,7 +715,7 @@
     }
 
     function renderWaiversView(pane, ctx, opts) {
-      const st = getStateSafe();
+      const st = getStateSafe({});
       const m = ctx.ensureManifestStructure(ctx.getManifestData());
       ctx.setManifestData(m);
       const waivers = m.waivers || [];

@@ -33,14 +33,34 @@ EXT_DIR = Path(__file__).resolve().parent
 SRC_DIR = EXT_DIR / "iframe" / "src"
 TEMPLATE_NAME = "index.tpl.html"
 OUTPUT_PATH = EXT_DIR / "iframe" / "index.html"
-HOST_SRC_PATH = EXT_DIR / "src" / "index.js"
+HOST_SRC_DIR = EXT_DIR / "src"
+HOST_SRC_PATH = HOST_SRC_DIR / "index.js"
 HOST_OUTPUT_PATH = EXT_DIR / "dist" / "index.js"
+SHARED_DIR = HOST_SRC_DIR / "shared"
+TASK_SRC_PATH = HOST_SRC_DIR / "task" / "index.js"
+TASK_OUTPUT_PATH = EXT_DIR / "task_module.js"
 BRIDGE_PROTOCOL_PATH = SRC_DIR / "js" / "bridge_protocol.js"
 BRIDGE_PROTOCOL_MARKER = "/* @@bridge-protocol */"
 BOARD_LOAD_WORKER_PATH = SRC_DIR / "js" / "board_load_worker.js"
 BOARD_LOAD_WORKER_MARKER = "/* @@board-load-worker */"
 
+PANEL_FOCUS_PARTIALS = (
+    "host_diagnostics.js",
+    "panel_focus.js",
+)
+PANEL_LAYOUT_PARTIALS = (
+    "panel_constants_state.js",
+    "panel_dialog_discovery.js",
+    "panel_style_heal.js",
+    "panel_drag_lifecycle.js",
+    "panel_pointer_tracker.js",
+    "panel_collapse_layout.js",
+)
+
 INCLUDE_RE = re.compile(r"^@@include ([A-Za-z0-9_./-]+)$")
+MODULE_CLOSE_RE = re.compile(r"^@@module-close ([a-z0-9_-]+)$")
+MANIFEST_NAME = "module_manifest.json"
+JS_INCLUDE_RE = re.compile(r"^\s*(?://\s*|/\*\s*)?@@include ([A-Za-z0-9_./-]+)(?:\s*\*/)?\s*$")
 TOKENS_DIRECTIVE = "@@eds-tokens"
 METRIC_CATALOG_DIRECTIVE = "@@metric-catalog"
 PROVENANCE_COPY_DIRECTIVE = "@@provenance-copy"
@@ -64,22 +84,67 @@ def _extract_shared_section(text: str, section: str, source_label: str) -> str:
     return shared.strip("\n").rstrip()
 
 
+def _expand_js_includes(
+    path: Path,
+    base_dir: Path,
+    depth: int = 0,
+    seen: tuple[Path, ...] = (),
+) -> list[str]:
+    if depth > MAX_DEPTH:
+        raise IframeBuildError(f"Include depth exceeded at {path}")
+    resolved = path.resolve()
+    if resolved in seen:
+        raise IframeBuildError(f"Include cycle: {' -> '.join(p.name for p in (*seen, resolved))}")
+    if not resolved.is_file():
+        raise IframeBuildError(f"Missing JS partial: {path}")
+    base_resolved = base_dir.resolve()
+    text = _read_text_lf(resolved)
+    out: list[str] = []
+    for line in text.split("\n"):
+        m = JS_INCLUDE_RE.match(line)
+        if m:
+            rel = m.group(1)
+            if ".." in Path(rel).parts:
+                raise IframeBuildError(f"Include path must stay inside {base_resolved.name}/: {rel}")
+            child = (base_resolved / rel).resolve()
+            if not child.is_relative_to(base_resolved):
+                raise IframeBuildError(f"Include path must stay inside {base_resolved.name}/: {rel}")
+            child_text = "\n".join(_expand_js_includes(child, base_resolved, depth + 1, (*seen, resolved)))
+            if child_text.endswith("\n"):
+                child_text = child_text[:-1]
+            out.append(child_text)
+        else:
+            out.append(line)
+    return out
+
+
+def _read_shared_partials(names: tuple[str, ...], shared_dir: Path = SHARED_DIR) -> str:
+    chunks: list[str] = []
+    for name in names:
+        partial_path = shared_dir / name
+        if not partial_path.is_file():
+            raise IframeBuildError(f"Missing shared panel partial: {partial_path}")
+        chunks.append(_read_text_lf(partial_path).rstrip())
+    return "\n\n".join(chunks)
+
+
 def assemble_host(
     host_src_path: Path = HOST_SRC_PATH,
     protocol_path: Path = BRIDGE_PROTOCOL_PATH,
     worker_path: Path = BOARD_LOAD_WORKER_PATH,
 ) -> str:
-    """Deterministically assemble ``dist/index.js`` from ``src/index.js`` + shared helpers."""
+    """Deterministically assemble ``dist/index.js`` from ``src/index.js`` partials + shared helpers."""
     if not host_src_path.is_file():
         raise IframeBuildError(f"Missing host entry source: {host_src_path}")
     if not protocol_path.is_file():
         raise IframeBuildError(f"Missing shared bridge protocol: {protocol_path}")
     if not worker_path.is_file():
         raise IframeBuildError(f"Missing shared board load worker: {worker_path}")
-    host_src = _read_text_lf(host_src_path)
-    if BRIDGE_PROTOCOL_MARKER not in host_src:
+    expanded_lines = _expand_js_includes(host_src_path, host_src_path.parent)
+    expanded_text = "\n".join(expanded_lines)
+    if BRIDGE_PROTOCOL_MARKER not in expanded_text:
         raise IframeBuildError(f"Missing {BRIDGE_PROTOCOL_MARKER} marker in {host_src_path.name}")
-    if BOARD_LOAD_WORKER_MARKER not in host_src:
+    if BOARD_LOAD_WORKER_MARKER not in expanded_text:
         raise IframeBuildError(f"Missing {BOARD_LOAD_WORKER_MARKER} marker in {host_src_path.name}")
     protocol_body = _extract_shared_section(
         _read_text_lf(protocol_path), "bridge protocol", protocol_path.name
@@ -88,7 +153,7 @@ def assemble_host(
         _read_text_lf(worker_path), "board load worker", worker_path.name
     )
     out_lines: list[str] = []
-    for line in host_src.split("\n"):
+    for line in expanded_lines:
         stripped = line.strip()
         if stripped == BRIDGE_PROTOCOL_MARKER:
             out_lines.append(protocol_body)
@@ -119,7 +184,7 @@ def check_host(
             actual.split("\n"),
             expected.split("\n"),
             fromfile="dist/index.js (generated)",
-            tofile="dist/index.js (assembled from src/index.js + bridge_protocol.js + board_load_worker.js)",
+            tofile="dist/index.js (assembled from src/ partials + bridge_protocol.js + board_load_worker.js)",
             lineterm="",
             n=1,
         )
@@ -140,6 +205,59 @@ def write_host(
     if not host_src_path.is_file():
         return False
     text = assemble_host(host_src_path, protocol_path, worker_path)
+    encoded = text.encode("utf-8")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    if output_path.is_file() and output_path.read_bytes() == encoded:
+        return False
+    output_path.write_bytes(encoded)
+    return True
+
+
+def assemble_task_module(task_src_path: Path = TASK_SRC_PATH) -> str:
+    """Deterministically assemble ``task_module.js`` from ``src/task/`` partials."""
+    if not task_src_path.is_file():
+        raise IframeBuildError(f"Missing task module entry source: {task_src_path}")
+    base_dir = task_src_path.parent.parent
+    return "\n".join(_expand_js_includes(task_src_path, base_dir))
+
+
+def check_task_module(
+    output_path: Path = TASK_OUTPUT_PATH,
+    task_src_path: Path = TASK_SRC_PATH,
+) -> list[str]:
+    """Return human-readable problems if ``task_module.js`` differs from ``src/task/``."""
+    if not task_src_path.is_file():
+        return []
+    if not output_path.is_file():
+        return [f"Missing generated task module bundle: {output_path}"]
+    expected = assemble_task_module(task_src_path)
+    actual = _read_text_lf(output_path)
+    if expected == actual:
+        return []
+    diff = list(
+        difflib.unified_diff(
+            actual.split("\n"),
+            expected.split("\n"),
+            fromfile="task_module.js (generated)",
+            tofile="task_module.js (assembled from src/task/ partials)",
+            lineterm="",
+            n=1,
+        )
+    )
+    preview = "\n".join(diff[:40])
+    return [
+        "task_module.js is stale: run `python jlc-extension/build_iframe.py`.\n" + preview
+    ]
+
+
+def write_task_module(
+    output_path: Path = TASK_OUTPUT_PATH,
+    task_src_path: Path = TASK_SRC_PATH,
+) -> bool:
+    """Write ``task_module.js`` with deterministic LF line endings. Returns True when changed."""
+    if not task_src_path.is_file():
+        return False
+    text = assemble_task_module(task_src_path)
     encoded = text.encode("utf-8")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if output_path.is_file() and output_path.read_bytes() == encoded:
@@ -186,8 +304,61 @@ def load_demo_snapshot_js(repo_root: Path | None = None) -> str:
     return f"  const BUILT_IN_DEMO_SNAPSHOT = {payload}; // eds-allow: hex; eds-allow: term; eds-allow: copy"
 
 
+def load_module_manifest(src_dir: Path = SRC_DIR) -> dict[str, dict[str, object]]:
+    """Load ``module_manifest.json`` and return a mapping of module id -> entry."""
+    manifest_path = src_dir / MANIFEST_NAME
+    if not manifest_path.is_file():
+        raise IframeBuildError(f"Missing module manifest: {manifest_path}")
+    data = json.loads(_read_text_lf(manifest_path))
+    modules = data.get("modules")
+    if not isinstance(modules, list):
+        raise IframeBuildError(f"Invalid module manifest (missing modules list): {manifest_path}")
+    by_id: dict[str, dict[str, object]] = {}
+    for entry in modules:
+        if not isinstance(entry, dict) or not entry.get("id") or not entry.get("factory"):
+            raise IframeBuildError(f"Invalid module entry in {manifest_path}: {entry!r}")
+        mod_id = str(entry["id"])
+        if mod_id in by_id:
+            raise IframeBuildError(f"Duplicate module id '{mod_id}' in {manifest_path}")
+        by_id[mod_id] = entry
+    return by_id
+
+
+def _format_module_close(entry: dict[str, object]) -> str:
+    """Format the generated return object + destructuring assignment for a factory module."""
+    factory = str(entry["factory"])
+    exports = [str(sym) for sym in (entry.get("exports") or [])]
+    if not exports:
+        return f"    return {{}};\n  }}\n  {factory}();"
+    lines: list[str] = []
+    chunk: list[str] = []
+    chunk_len = 0
+    for sym in exports:
+        if chunk and chunk_len + len(sym) + 2 > 96:
+            lines.append(", ".join(chunk))
+            chunk = [sym]
+            chunk_len = len(sym)
+        else:
+            chunk.append(sym)
+            chunk_len += len(sym) + (2 if len(chunk) > 1 else 0)
+    if chunk:
+        lines.append(", ".join(chunk))
+    ret_body = ",\n".join(f"      {ln}" for ln in lines)
+    destr_body = ",\n".join(f"    {ln}" for ln in lines)
+    return (
+        f"    return {{\n{ret_body}\n    }};\n"
+        f"  }}\n"
+        f"  const {{\n{destr_body}\n  }} = {factory}();"
+    )
+
+
 def _expand(
-    path: Path, src_dir: Path, depth: int, seen: tuple[Path, ...], partials: list[str] | None = None
+    path: Path,
+    src_dir: Path,
+    depth: int,
+    seen: tuple[Path, ...],
+    partials: list[str] | None = None,
+    manifest_cache: dict[str, dict[str, object]] | None = None,
 ) -> list[str]:
     if depth > MAX_DEPTH:
         raise IframeBuildError(f"Include depth exceeded at {path}")
@@ -208,28 +379,30 @@ def _expand(
                 raise IframeBuildError(f"Include path must stay inside src/: {rel}")
             if partials is not None:
                 partials.append(rel)
-            child_text = "\n".join(_expand(child, src_dir, depth + 1, (*seen, path), partials))
+            child_text = "\n".join(
+                _expand(child, src_dir, depth + 1, (*seen, path), partials, manifest_cache)
+            )
             # A partial ends with a newline; drop it because the directive line's
             # own newline is re-added by the join below.
             if child_text.endswith("\n"):
                 child_text = child_text[:-1]
             out.append(child_text)
+        elif (mc := MODULE_CLOSE_RE.match(line)):
+            if manifest_cache is None:
+                manifest_cache = load_module_manifest(src_dir)
+            mod_id = mc.group(1)
+            entry = manifest_cache.get(mod_id)
+            if entry is None:
+                raise IframeBuildError(f"Unknown module id '{mod_id}' in {path.name}")
+            out.append(_format_module_close(entry))
         elif line == "@@hot-update":
             out.append(_read_text_lf(EXT_DIR / "hot_update.js").rstrip())
         elif line == "@@task-module":
             out.append(_read_text_lf(EXT_DIR / "task_module.js").rstrip())
-        elif line in ("@@panel-layout", "@@panel-focus"):
-            # The extension entry may run in a worker without a host DOM.
-            section = line[2:].replace("-", " ")
-            entry_path = (
-                HOST_SRC_PATH if HOST_SRC_PATH.is_file() else (EXT_DIR / "dist" / "index.js")
-            )
-            entry = _read_text_lf(entry_path)
-            _, start, body = entry.partition(f"// BEGIN shared {section}")
-            shared, end, _ = body.partition(f"// END shared {section}")
-            if not start or not end:
-                raise IframeBuildError(f"Missing shared {section} in {entry_path.name}")
-            out.append(shared.rstrip())
+        elif line == "@@panel-focus":
+            out.append(_read_shared_partials(PANEL_FOCUS_PARTIALS))
+        elif line == "@@panel-layout":
+            out.append(_read_shared_partials(PANEL_LAYOUT_PARTIALS))
         elif line == "@@stitch-canvas":
             asset = EXT_DIR.parent / "src/eprjphys/report/stitch_canvas.py"
             out.append(runpy.run_path(str(asset))["STITCH_CANVAS_JS"].strip())
@@ -320,17 +493,20 @@ def main(argv: list[str] | None = None) -> int:
                 print(rel)
             return 0
         if args.check:
-            problems = [*check_host(), *check()]
+            problems = [*check_host(), *check_task_module(), *check()]
             if problems:
                 print("ERROR: " + "\n".join(problems), file=sys.stderr)
                 return 1
             count = len(list_partials())
-            print(f"dist/index.js and iframe/index.html are up to date ({count} partials).")
+            print(f"dist/index.js, task_module.js, and iframe/index.html are up to date ({count} partials).")
             return 0
         host_changed = write_host()
+        task_changed = write_task_module()
         changed = write()
         if host_changed:
             print(f"Wrote {HOST_OUTPUT_PATH.relative_to(EXT_DIR).as_posix()}")
+        if task_changed:
+            print(f"Wrote {TASK_OUTPUT_PATH.relative_to(EXT_DIR).as_posix()}")
         print(("Wrote " if changed else "Unchanged ") + str(OUTPUT_PATH.name))
         return 0
     except IframeBuildError as exc:

@@ -14,11 +14,13 @@
   function setParseWarnings(source, raw) {
     const list = normalizeWarningList(raw);
     if (source === 'inspect') {
-      state.inspectParseWarnings = list;
       // A fresh board import invalidates analyze-level warnings of the previous board
-      state.analyzeParseWarnings = [];
+      AppStore.patchAnalysis({
+        inspectParseWarnings: list,
+        analyzeParseWarnings: [],
+      }, { silent: true });
     } else {
-      state.analyzeParseWarnings = list;
+      AppStore.patchAnalysis({ analyzeParseWarnings: list }, { silent: true });
     }
     renderParseWarningsBar();
   }

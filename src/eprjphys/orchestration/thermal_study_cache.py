@@ -11,21 +11,9 @@ from eprjphys.core.intent import PowerIntent
 from eprjphys.core.payload import canonical_digest
 from eprjphys.orchestration.thermal_catalog import thermal_catalog as _default_thermal_catalog
 from eprjphys.orchestration.thermal_spatial import (
-    _MAX_CACHED_TRIAL_FIELD_SAMPLES,
     _MAX_CATALOG_CACHE,
-    _MAX_TRIAL_CACHE,
     _THERMAL_CACHE_LOCK,
     _THERMAL_CATALOG_CACHE,
-    _THERMAL_SPATIAL_CACHE,
-    _THERMAL_SPATIAL_LATEST_BY_GEOM,
-    _THERMAL_TRIAL_CACHE,
-)
-from eprjphys.orchestration.thermal_trial_runner import (
-    _OPERATORS,
-    _stage,
-)
-from eprjphys.orchestration.thermal_trial_runner import (
-    thermal_trial as _default_thermal_trial,
 )
 
 
@@ -164,16 +152,6 @@ def _active_grid_budget() -> int | None:
     return None
 
 
-def clear_thermal_study_cache() -> None:
-    """Clear in-memory LRU caches for `thermal_catalog` and `thermal_trial`."""
-    with _THERMAL_CACHE_LOCK:
-        _THERMAL_CATALOG_CACHE.clear()
-        _THERMAL_TRIAL_CACHE.clear()
-        _THERMAL_SPATIAL_CACHE.clear()
-        _THERMAL_SPATIAL_LATEST_BY_GEOM.clear()
-        _OPERATORS.clear()
-
-
 def _resolve_facade_attr(name: str, default: Any) -> Any:
     facade = sys.modules.get("eprjphys.orchestration.thermal_study")
     if facade is not None:
@@ -231,132 +209,6 @@ def _canonical_dc_key(dc: Any) -> Any:
             key=lambda r: str(r.get("net") or "") if isinstance(r, Mapping) else str(r),
         )
     return dc
-
-
-def compute_thermal_scenario_key(
-    board,
-    data: Mapping[str, Any] | None = None,
-    dc=None,
-    *,
-    geometry_hash: str,
-    pinout: Any = None,
-    intent: PowerIntent | None = None,
-) -> str:
-    """Compute one shared composite scenario digest for thermal trial and spatial caches."""
-    from eprjphys.core.vault_crypto import vault_key_fingerprint
-
-    raw_data = data if data is not None else {}
-    trial_params = {
-        k: v
-        for k, v in raw_data.items()
-        if k not in {
-            "stage", "include_thermal_resistance", "priority", "supersede_key",
-            "board_token", "force_refresh", "target_client_id", "target_document_uuid",
-            "response_detail",
-        }
-    }
-    if "airflow" not in trial_params and "airflow_m_per_s" in trial_params:
-        trial_params["airflow"] = trial_params.pop("airflow_m_per_s")
-    if isinstance(trial_params.get("devices"), list) and all(
-        isinstance(d, Mapping) for d in trial_params["devices"]
-    ):
-        trial_params["devices"] = sorted(
-            trial_params["devices"], key=lambda d: str(d.get("refdes") or "")
-        )
-    if isinstance(trial_params.get("joule_rails"), list) and all(
-        isinstance(r, Mapping) for r in trial_params["joule_rails"]
-    ):
-        trial_params["joule_rails"] = sorted(
-            trial_params["joule_rails"], key=lambda r: str(r.get("net") or "")
-        )
-    return _json_digest(
-        {
-            "v": vault_key_fingerprint(),
-            "g": geometry_hash,
-            "c": _components_digest(board),
-            "p": _pinout_digest(pinout),
-            "i": _intent_digest(intent),
-            "b": _active_grid_budget(),
-            "t": trial_params,
-            "dc": _canonical_dc_key(dc),
-        }
-    )
-
-
-def cached_thermal_trial(
-    board,
-    data: Mapping[str, Any],
-    get_grid,
-    dc=None,
-    *,
-    geometry_hash: str,
-    pinout: Any = None,
-    intent: PowerIntent | None = None,
-    force_refresh: bool = False,
-    stage: str | None = None,
-    include_thermal_resistance: bool | None = None,
-) -> dict[str, Any]:
-    """Cache a complete study or a temperature preview under separate keys.
-
-    The keyword overrides data["stage"]. "resistance" and "full" populate
-    the same complete entry. A preview defers any requested grid refinement.
-    """
-    stage = _stage(data, stage, include_thermal_resistance)
-    scenario_key = compute_thermal_scenario_key(
-        board,
-        data,
-        dc,
-        geometry_hash=geometry_hash,
-        pinout=pinout,
-        intent=intent,
-    )
-    full_key = scenario_key
-    preview_key = full_key + ":temperature"
-    preview = stage == "temperature"
-    key = preview_key if preview else full_key
-    if not force_refresh:
-        with _THERMAL_CACHE_LOCK:
-            for candidate in ((full_key, preview_key) if preview else (full_key,)):
-                hit = _THERMAL_TRIAL_CACHE.get(candidate)
-                if hit is not None:
-                    _THERMAL_TRIAL_CACHE.move_to_end(candidate)
-                    return _clone_trial_response(hit)
-    trial_fn = _resolve_facade_attr("thermal_trial", _default_thermal_trial)
-    computed = trial_fn(
-        board,
-        dict(data),
-        get_grid,
-        dc,
-        pinout=pinout,
-        stage=stage,
-        geometry_hash=geometry_hash,
-        force_refresh=force_refresh,
-        intent=intent,
-        scenario_key=scenario_key,
-    )
-    field_samples = sum(len(f.get("temp_c") or ()) for f in computed.get("fields") or ())
-    if isinstance(computed.get("transient"), Mapping):
-        field_samples += sum(
-            len(sf.get("temp_c") or ())
-            for snap in (computed["transient"].get("snapshots") or ())
-            for sf in (snap.get("fields") or ())
-        )
-    if computed["thermal_resistance_matrix"] is not None:
-        field_samples += 2 * len(computed["devices"]) ** 2
-    if field_samples <= _MAX_CACHED_TRIAL_FIELD_SAMPLES:
-        with _THERMAL_CACHE_LOCK:
-            if force_refresh:
-                _THERMAL_TRIAL_CACHE.pop(full_key, None)
-            if not preview or force_refresh:
-                _THERMAL_TRIAL_CACHE.pop(preview_key, None)
-            elif full_key in _THERMAL_TRIAL_CACHE:
-                # A concurrent completion won the race while this preview was running.
-                return _clone_trial_response(_THERMAL_TRIAL_CACHE[full_key])
-            _THERMAL_TRIAL_CACHE[key] = _clone_trial_response(computed)
-            _THERMAL_TRIAL_CACHE.move_to_end(key)
-            while len(_THERMAL_TRIAL_CACHE) > _MAX_TRIAL_CACHE:
-                _THERMAL_TRIAL_CACHE.popitem(last=False)
-    return computed
 
 
 def _trial_copper_fill(board, grid, layer_names, xx, yy, dx):

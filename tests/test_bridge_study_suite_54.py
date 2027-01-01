@@ -57,6 +57,7 @@ def _post_json(url: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         return err.code, json.loads(err.read().decode("utf-8"))
 
 
+@pytest.mark.integration
 def test_wave54_thermal_placement_endpoint() -> None:
     server = BridgeServer(("127.0.0.1", 0))
     with _serve(server) as base_url:
@@ -77,6 +78,7 @@ def test_wave54_thermal_placement_endpoint() -> None:
         assert res["after_peak_c"] < res["before_peak_c"]
 
 
+@pytest.mark.integration
 def test_wave54_power_sequencing_endpoint() -> None:
     server = BridgeServer(("127.0.0.1", 0))
     with _serve(server) as base_url:
@@ -97,6 +99,7 @@ def test_wave54_power_sequencing_endpoint() -> None:
         assert res["after_max_droop_v"] <= res["before_max_droop_v"]
 
 
+@pytest.mark.integration
 def test_wave54_return_via_spacing_endpoint() -> None:
     server = BridgeServer(("127.0.0.1", 0))
     with _serve(server) as base_url:

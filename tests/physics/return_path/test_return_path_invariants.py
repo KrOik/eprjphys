@@ -1277,6 +1277,7 @@ def test_distinct_void_near_verified_via_and_refilled_opening():
     assert all(c.kind == "split_crossing" for c in remaining)
 
 
+@pytest.mark.integration
 @pytest.mark.analytical
 @pytest.mark.integration
 def test_evidence_survives_worker_and_audit_cache_roundtrip():

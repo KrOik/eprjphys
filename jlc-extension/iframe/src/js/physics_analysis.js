@@ -1,75 +1,25 @@
   const PhysicsAnalysis = (() => {
-    let activeDeps = null;
-
-    function createFallbackStore(st) {
-      const target = st && typeof st === 'object' ? st : {};
-      const applyRoot = (patch) => {
-        if (patch && typeof patch === 'object') Object.assign(target, patch);
-        return target;
-      };
-      const applyVcs = (patch) => {
-        if (patch && typeof patch === 'object') {
-          if (!target.vcs || typeof target.vcs !== 'object') target.vcs = {};
-          Object.assign(target.vcs, patch);
-        }
-        return target.vcs;
-      };
-      return {
-        patchBoard: applyRoot,
-        patchAnalysis: applyRoot,
-        patchCanvas: applyRoot,
-        patchEngine: applyRoot,
-        patchVcs: applyVcs,
-        patchSignoff: applyVcs,
-        refresh() {},
-      };
-    }
-
-    function buildDefaultDeps(overrides) {
-      const o = overrides && typeof overrides === 'object' ? overrides : null;
-      const st = o && o.state !== undefined ? o.state : (typeof state !== 'undefined' ? state : { vcs: {} });
-      const store = (o && o.AppStore)
-        || (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.patchAnalysis === 'function' && (!o || o.state === undefined)
-          ? AppStore
-          : createFallbackStore(st));
-      const base = {
-        state: st,
-        AppStore: store,
-        $: typeof $ === 'function' ? $ : (id) => (typeof document !== 'undefined' ? document.getElementById(id) : null),
-        syncModeTabs: typeof syncModeTabs === 'function' ? syncModeTabs : () => {},
-        renderHeatmap: typeof renderHeatmap === 'function' ? renderHeatmap : () => {},
-        scheduleHeatmapRender: typeof scheduleHeatmapRender === 'function' ? scheduleHeatmapRender : null,
-        renderLayerTabs: typeof renderLayerTabs === 'function' ? renderLayerTabs : () => {},
-        renderKpis: typeof renderKpis === 'function' ? renderKpis : () => {},
-        renderRightPane: typeof renderRightPane === 'function' ? renderRightPane : () => {},
-        updateOverviewTabBadge: typeof updateOverviewTabBadge === 'function' ? updateOverviewTabBadge : () => {},
-        updateImpedanceTabBadge: typeof updateImpedanceTabBadge === 'function' ? updateImpedanceTabBadge : () => {},
-        updateRailsTabBadge: typeof updateRailsTabBadge === 'function' ? updateRailsTabBadge : null,
-        blockedWidening: typeof blockedWidening === 'function' ? blockedWidening : null,
-        getDeviceThermalOverridesSignature: typeof getDeviceThermalOverridesSignature === 'function' ? getDeviceThermalOverridesSignature : null,
-        evaluateRailScanRow: typeof evaluateRailScanRow === 'function' ? evaluateRailScanRow : null,
-        sortAndRankRailScanRows: typeof sortAndRankRailScanRows === 'function' ? sortAndRankRailScanRows : null,
-        savePanelSessionPointer: typeof savePanelSessionPointer === 'function' ? savePanelSessionPointer : null,
-        getNetLayerProfile: typeof getNetLayerProfile === 'function' ? getNetLayerProfile : null,
-        renderRailQuickBar: typeof renderRailQuickBar === 'function' ? renderRailQuickBar : null,
-        updateServerCacheInfo: typeof updateServerCacheInfo === 'function' ? updateServerCacheInfo : null,
-        applyAnalysisResult: typeof applyAnalysisResult === 'function' ? applyAnalysisResult : applyAnalysisResultImpl,
-      };
-      return o ? Object.assign(base, o) : base;
-    }
-
-    function resolveDeps(deps) {
-      if (deps && typeof deps === 'object') {
-        activeDeps = buildDefaultDeps(deps);
-        return activeDeps;
-      }
-      if (activeDeps) return activeDeps;
-      return buildDefaultDeps();
-    }
-
-    function resetDeps() {
-      activeDeps = null;
-    }
+    const { resolveDeps, resetDeps } = AppStore.createDepsResolver(() => ({
+      $: typeof $ === 'function' ? $ : (id) => (typeof document !== 'undefined' ? document.getElementById(id) : null),
+      syncModeTabs: typeof syncModeTabs === 'function' ? syncModeTabs : () => {},
+      renderHeatmap: typeof renderHeatmap === 'function' ? renderHeatmap : () => {},
+      scheduleHeatmapRender: typeof scheduleHeatmapRender === 'function' ? scheduleHeatmapRender : null,
+      renderLayerTabs: typeof renderLayerTabs === 'function' ? renderLayerTabs : () => {},
+      renderKpis: typeof renderKpis === 'function' ? renderKpis : () => {},
+      renderRightPane: typeof renderRightPane === 'function' ? renderRightPane : () => {},
+      updateOverviewTabBadge: typeof updateOverviewTabBadge === 'function' ? updateOverviewTabBadge : () => {},
+      updateImpedanceTabBadge: typeof updateImpedanceTabBadge === 'function' ? updateImpedanceTabBadge : () => {},
+      updateRailsTabBadge: typeof updateRailsTabBadge === 'function' ? updateRailsTabBadge : null,
+      blockedWidening: typeof blockedWidening === 'function' ? blockedWidening : null,
+      getDeviceThermalOverridesSignature: typeof getDeviceThermalOverridesSignature === 'function' ? getDeviceThermalOverridesSignature : null,
+      evaluateRailScanRow: typeof evaluateRailScanRow === 'function' ? evaluateRailScanRow : null,
+      sortAndRankRailScanRows: typeof sortAndRankRailScanRows === 'function' ? sortAndRankRailScanRows : null,
+      savePanelSessionPointer: typeof savePanelSessionPointer === 'function' ? savePanelSessionPointer : null,
+      getNetLayerProfile: typeof getNetLayerProfile === 'function' ? getNetLayerProfile : null,
+      renderRailQuickBar: typeof renderRailQuickBar === 'function' ? renderRailQuickBar : null,
+      updateServerCacheInfo: typeof updateServerCacheInfo === 'function' ? updateServerCacheInfo : null,
+      applyAnalysisResult: typeof applyAnalysisResult === 'function' ? applyAnalysisResult : applyAnalysisResultImpl,
+    }));
 
   function getPhysicsAdvSolverOptions() {
     const numOrNull = (id) => {

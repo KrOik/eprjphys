@@ -321,7 +321,26 @@ describe('ws_signoff EpConfigBus manifest refresh', () => {
       refreshActive: vi.fn(),
       navigate: vi.fn(),
     };
-    const AppStore = { selection: null, select: vi.fn(), getRuleSpec: () => null };
+    const AppStore = {
+      selection: null,
+      select: vi.fn(),
+      getRuleSpec: () => null,
+      createDepsResolver: (buildExtras) => {
+        let active = null;
+        return {
+          resolveDeps(overrides) {
+            if (overrides && typeof overrides === 'object') {
+              active = Object.assign({ state, AppStore }, buildExtras ? buildExtras(overrides, state, AppStore) : {}, overrides);
+              return active;
+            }
+            return active || Object.assign({ state, AppStore }, buildExtras ? buildExtras(null, state, AppStore) : {});
+          },
+          resetDeps() {
+            active = null;
+          },
+        };
+      },
+    };
     const EpConfigBus = {
       registerHandler: vi.fn((_id, _domains, cb) => {
         registeredCb = cb;
@@ -372,15 +391,20 @@ describe('Waiver lifecycle actions, edit mode, banner chips, and Rules filters',
       'window',
       'document',
       'state',
+      'getStateSafe',
+      'deepClone',
       'bridgeRequest',
       'EpConfigBus',
       'EscapeUtils',
       src + '\nreturn ManifestRulesEditor;',
     );
+    const editorState = { connected: true, vcs: { repoRoot: '/repo', owner: 'human:alice' } };
     const editor = fn(
       window,
       document,
-      { connected: true, vcs: { repoRoot: '/repo', owner: 'human:alice' } },
+      editorState,
+      (fallback = null) => editorState ?? fallback,
+      (v) => (v == null ? v : JSON.parse(JSON.stringify(v))),
       vi.fn(async (path, _method, body) => {
         if (String(path).includes('/manifest/save')) {
           savedBodies.push(body);
@@ -442,6 +466,7 @@ describe('Waiver lifecycle actions, edit mode, banner chips, and Rules filters',
       'state',
       'ManifestRulesEditor',
       'EpConfigBus',
+      'EscapeUtils',
       'escapeHtml',
       'showBanner',
       src + '\nreturn WaiverPopover;',
@@ -452,6 +477,7 @@ describe('Waiver lifecycle actions, edit mode, banner chips, and Rules filters',
       { vcs: { owner: 'human:engineer' } },
       { updateWaiverAndSave, addWaiverAndSave, getManifest: () => ({ waivers: [] }) },
       { emitChange },
+      { escapeHtml: (s) => String(s ?? '') },
       (s) => String(s ?? ''),
       showBanner,
     );
@@ -524,11 +550,21 @@ describe('Waiver lifecycle actions, edit mode, banner chips, and Rules filters',
       'state',
       'ManifestRulesEditor',
       'EpConfigBus',
+      'EscapeUtils',
       'escapeHtml',
       'showBanner',
       popSrc + '\nreturn WaiverPopover;',
     );
-    const WaiverPopover = popFn(window, document, { vcs: {} }, ManifestRulesEditor, { emitChange }, (s) => String(s ?? ''), showBanner);
+    const WaiverPopover = popFn(
+      window,
+      document,
+      { vcs: {} },
+      ManifestRulesEditor,
+      { emitChange },
+      { escapeHtml: (s) => String(s ?? '') },
+      (s) => String(s ?? ''),
+      showBanner,
+    );
 
     const state = {
       boardToken: 'tok1',
@@ -564,7 +600,22 @@ describe('Waiver lifecycle actions, edit mode, banner chips, and Rules filters',
         },
       },
     };
-    const AppStore = { selection: null, select: vi.fn((s) => { AppStore.selection = s; }), getRuleSpec: () => null };
+    const AppStore = {
+      selection: null,
+      select: vi.fn((s) => { AppStore.selection = s; }),
+      getRuleSpec: () => null,
+      createDepsResolver: (buildExtras) => {
+        let active = null;
+        const make = (overrides) => Object.assign({ state, AppStore, Router }, buildExtras ? buildExtras() : {}, overrides || {});
+        return {
+          resolveDeps: (deps) => {
+            if (deps && typeof deps === 'object') { active = make(deps); return active; }
+            return active || make();
+          },
+          resetDeps: () => { active = null; },
+        };
+      },
+    };
     const Router = {
       register: vi.fn((id, def) => { if (id === 'signoff') signoffWs = def; }),
       current: () => 'signoff',
@@ -701,8 +752,15 @@ describe('Waiver lifecycle actions, edit mode, banner chips, and Rules filters',
 
   test('ManifestRulesViews.renderWaiversView renders status badges, filters, search, and +30d renew', () => {
     const src = readSrc('js/manifest_rules_views.js');
-    const fn = new Function('window', 'document', 'EscapeUtils', 'state', src + '\nreturn ManifestRulesViews;');
-    const views = fn(window, document, { escapeHtml: (s) => String(s ?? '') }, { vcs: { owner: 'human:engineer' } });
+    const fn = new Function('window', 'document', 'EscapeUtils', 'state', 'getStateSafe', src + '\nreturn ManifestRulesViews;');
+    const viewState = { vcs: { owner: 'human:engineer' } };
+    const views = fn(
+      window,
+      document,
+      { escapeHtml: (s) => String(s ?? '') },
+      viewState,
+      (fallback = null) => viewState ?? fallback,
+    );
 
     const todayMs = Date.parse(new Date().toISOString().slice(0, 10) + 'T00:00:00Z');
     const isoOffset = (d) => new Date(todayMs + d * 86400000).toISOString().slice(0, 10);

@@ -607,8 +607,8 @@
         ? '从当前嘉立创 EDA 导出并读取打开的 PCB'
         : '当前为独立浏览器预览模式，无法直接读取 EDA 画布，点击查看本地导入指引或直接使用「打开本地文件…」';
       const fileTitle = connected
-        ? '从电脑选择 .kicad_pcb / .kicad_pro / .kicad_sch / .zip 或 .epro2 / .epcb2 / .epru / .eprj3 工程文件'
-        : '导入本地 .kicad_pcb / .kicad_pro / .kicad_sch / .zip 或 .epro2 / .epcb2 / .epru / .eprj3 工程文件需连接本地计算引擎（点击可查看连接指引）';
+        ? '从电脑选择原生 EDA（.epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb / .kicad_pro / .kicad_sch）或 IPC-2581（.xml / .cvg）、ODB++（.tgz / .tar.gz / .zip）文件'
+        : '导入本地原生 EDA（.epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb / .kicad_pro / .kicad_sch）或 IPC-2581（.xml / .cvg）、ODB++（.tgz / .tar.gz / .zip）文件需连接本地计算引擎（点击可查看连接指引）';
       const demoTitle = connected
         ? '一键加载内置参考示例板，保留在当前工作空间'
         : '离线瞬时预览内置参考示例板，无需连接引擎';
@@ -616,8 +616,8 @@
         ? ''
         : '引擎未连接 · 导入本地文件需先启动引擎，或先点击「体验示例板」离线预览';
       const inlineDropHintHtml = connected
-        ? '支持拖放 <code>.kicad_pcb</code> + <code>.kicad_pro</code> / <code>.kicad_sch</code>、<code>.zip</code> 或 <code>.epro2</code> / <code>.epcb2</code> / <code>.epru</code> / <code>.eprj3</code> 导入'
-        : '支持拖放 <code>.kicad_pcb</code> + <code>.kicad_pro</code> / <code>.kicad_sch</code>、<code>.zip</code> 或 <code>.epro2</code> / <code>.epcb2</code> / <code>.epru</code> / <code>.eprj3</code> 导入（需先连接本地引擎）';
+        ? '支持拖放 <code>.kicad_pcb</code> + <code>.kicad_pro</code> / <code>.kicad_sch</code>、<code>.epro2</code> / <code>.epcb2</code> / <code>.epru</code> / <code>.eprj3</code>、<code>IPC-2581 (.xml, .cvg)</code> 或 <code>ODB++ (.tgz, .tar.gz, .zip)</code> 导入'
+        : '支持拖放 <code>.kicad_pcb</code> + <code>.kicad_pro</code> / <code>.kicad_sch</code>、<code>.epro2</code> / <code>.epcb2</code> / <code>.epru</code> / <code>.eprj3</code>、<code>IPC-2581 (.xml, .cvg)</code> 或 <code>ODB++ (.tgz, .tar.gz, .zip)</code> 导入（需先连接本地引擎）';
       const disabledAttr = busy ? ' disabled' : '';
       const syncIdAttr = o.syncId ? ' id="' + escapeHtml(o.syncId) + '"' : '';
       const fileIdAttr = o.fileId ? ' id="' + escapeHtml(o.fileId) + '"' : '';
@@ -635,17 +635,24 @@
                 '<path d="m9 15 3-3 3 3"/>' +
               '</svg>' +
             '</span>' +
-            '<span class="eds-board-drop-title">拖放 KiCad 工程包或 PCB 文件到此处导入</span>' +
+            '<span class="eds-board-drop-title">拖放 KiCad 工程包、PCB 或通用制造文件到此处导入</span>' +
             '<span class="eds-board-drop-status"' + (connected ? ' hidden' : '') + '>' + escapeHtml(dropStatusText) + '</span>' +
-            '<span class="eds-board-drop-formats">' +
-              '<span class="eds-board-format-chip">.kicad_pcb</span>' +
-              '<span class="eds-board-format-chip">.kicad_pro</span>' +
-              '<span class="eds-board-format-chip">.kicad_sch</span>' +
-              '<span class="eds-board-format-chip">.zip</span>' +
-              '<span class="eds-board-format-chip">.epro2</span>' +
-              '<span class="eds-board-format-chip">.epcb2</span>' +
-              '<span class="eds-board-format-chip">.epru</span>' +
-              '<span class="eds-board-format-chip">.eprj3</span>' +
+            '<span class="eds-board-format-groups">' +
+              '<span class="eds-board-format-row">' +
+                '<span class="eds-board-format-group-label">原生 EDA：</span>' +
+                '<span class="eds-board-format-chip">.kicad_pcb</span>' +
+                '<span class="eds-board-format-chip">.kicad_pro</span>' +
+                '<span class="eds-board-format-chip">.kicad_sch</span>' +
+                '<span class="eds-board-format-chip">.epro2</span>' +
+                '<span class="eds-board-format-chip">.epcb2</span>' +
+                '<span class="eds-board-format-chip">.epru</span>' +
+                '<span class="eds-board-format-chip">.eprj3</span>' +
+              '</span>' +
+              '<span class="eds-board-format-row">' +
+                '<span class="eds-board-format-group-label">通用制造格式（原生）：</span>' +
+                '<span class="eds-board-format-chip">IPC-2581 (.xml, .cvg)</span>' +
+                '<span class="eds-board-format-chip">ODB++ (.tgz, .tar.gz, .zip)</span>' +
+              '</span>' +
             '</span>' +
           '</button>';
       const settingsHtml = showSettings
@@ -653,6 +660,18 @@
             '<button type="button" class="btn btn-xs btn-ghost eds-board-settings-link" data-board-action="settings">' +
               escapeHtml(settingsLabel) +
             '</button>' +
+          '</div>'
+        : '';
+      const exportTipHtml = !o.compact
+        ? '<div class="eds-board-export-tip">' +
+            '<span class="eds-board-export-tip-icon" aria-hidden="true">' +
+              '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
+                '<circle cx="12" cy="12" r="10"/>' +
+                '<path d="M12 16v-4"/>' +
+                '<path d="M12 8h.01"/>' +
+              '</svg>' +
+            '</span>' +
+            '<span>使用 Altium Designer、Allegro 或 Xpedition？可直接导出 IPC-2581 或 ODB++，原生导入铜层、叠层与网络。</span>' +
           '</div>'
         : '';
       return '<div class="eds-board-load-actions' + (o.compact ? ' is-compact' : '') + '" data-eds-board-actions' + autoAttr + '>' +
@@ -669,6 +688,7 @@
           '</button>' +
         '</div>' +
         settingsHtml +
+        exportTipHtml +
       '</div>';
     }
 
@@ -1222,6 +1242,215 @@
           handleEl.removeEventListener('lostpointercapture', endDrag);
           handleEl.removeEventListener('dblclick', onDblClick);
           handleEl.removeEventListener('keydown', onKeyDown);
+        },
+      };
+    }
+
+    // Canvas semantics helper (WCAG 2.2 SC 1.1.1 / SC 4.1.2)
+    function attachCanvasSemantics(canvas, opts) {
+      if (!canvas || typeof canvas.setAttribute !== 'function') return null;
+      const cfg = opts && typeof opts === 'object' ? opts : {};
+      const role = cfg.role != null ? String(cfg.role).trim() : 'img';
+      if (role && (cfg.forceRole || !canvas.getAttribute('role'))) {
+        canvas.setAttribute('role', role);
+      }
+      const existingLabel = (canvas.getAttribute('aria-label') || '').trim();
+      if (cfg.forceLabel || !existingLabel) {
+        const optLabel = cfg.label != null ? String(cfg.label).trim() : '';
+        const titleLabel = (canvas.getAttribute('title') || '').trim();
+        const fallbackLabel = optLabel || titleLabel || '交互画布';
+        canvas.setAttribute('aria-label', fallbackLabel);
+      }
+      if (cfg.focusable === false) {
+        if (cfg.removeTabindex && canvas.hasAttribute('tabindex')) {
+          canvas.removeAttribute('tabindex');
+        }
+      } else if (cfg.tabindex != null) {
+        canvas.setAttribute('tabindex', String(cfg.tabindex));
+      } else if (!canvas.hasAttribute('tabindex')) {
+        canvas.setAttribute('tabindex', '0');
+      }
+      return canvas;
+    }
+
+    // Toggle button state sync helper (WCAG 2.2 SC 4.1.2)
+    function syncToggleButton(btn, pressed) {
+      if (!btn || typeof btn.setAttribute !== 'function') return false;
+      const isPressed = Boolean(pressed);
+      if (btn.classList && typeof btn.classList.toggle === 'function') {
+        btn.classList.toggle('active', isPressed);
+      }
+      btn.setAttribute('aria-pressed', isPressed ? 'true' : 'false');
+      return isPressed;
+    }
+
+    // Accessible Horizontal Swipe Slider (WCAG 2.2 SC 2.1.1 / SC 2.5.7 / SC 4.1.2)
+    function attachSwipeSlider(handleEl, opts) {
+      if (!handleEl || typeof handleEl.setAttribute !== 'function') return null;
+      const cfg = opts && typeof opts === 'object' ? opts : {};
+      const min = Number.isFinite(Number(cfg.min)) ? Math.round(Number(cfg.min)) : 5;
+      const max = Number.isFinite(Number(cfg.max)) ? Math.max(min, Math.round(Number(cfg.max))) : 95;
+      const defaultValue = Number.isFinite(Number(cfg.defaultValue))
+        ? Math.round(Math.max(min, Math.min(max, Number(cfg.defaultValue))))
+        : Math.round((min + max) / 2);
+      const step = Number.isFinite(Number(cfg.step)) && Number(cfg.step) > 0 ? Number(cfg.step) : 2;
+      const coarseStep = Number.isFinite(Number(cfg.coarseStep)) && Number(cfg.coarseStep) > 0 ? Number(cfg.coarseStep) : 10;
+      const pageStep = Number.isFinite(Number(cfg.pageStep)) && Number(cfg.pageStep) > 0 ? Number(cfg.pageStep) : 10;
+      const buttonStep = Number.isFinite(Number(cfg.buttonStep)) && Number(cfg.buttonStep) > 0 ? Number(cfg.buttonStep) : 10;
+      const trackEl = cfg.trackEl || handleEl.parentElement;
+      const onChange = typeof cfg.onChange === 'function' ? cfg.onChange : null;
+      const formatValueText = typeof cfg.formatValueText === 'function'
+        ? cfg.formatValueText
+        : (pct) => 'A ' + pct + '% / B ' + (100 - pct) + '%';
+
+      const clampPct = (val) => {
+        const num = Number(val);
+        const safe = Number.isFinite(num) ? num : defaultValue;
+        return Math.round(Math.max(min, Math.min(max, safe)));
+      };
+
+      handleEl.setAttribute('role', 'slider');
+      handleEl.setAttribute('aria-orientation', 'horizontal');
+      handleEl.setAttribute('aria-valuemin', String(min));
+      handleEl.setAttribute('aria-valuemax', String(max));
+      if (!handleEl.hasAttribute('tabindex')) handleEl.setAttribute('tabindex', '0');
+
+      const existingLabel = (handleEl.getAttribute('aria-label') || '').trim();
+      if (!existingLabel) {
+        const optLabel = cfg.label != null ? String(cfg.label).trim() : '';
+        const rawTitle = (handleEl.getAttribute('title') || '').trim();
+        handleEl.setAttribute('aria-label', optLabel || rawTitle || '对比分割线位置');
+      }
+
+      let currentPct = clampPct(cfg.value != null ? cfg.value : defaultValue);
+
+      const syncAria = (explicitPct) => {
+        if (explicitPct != null && Number.isFinite(Number(explicitPct))) {
+          currentPct = clampPct(explicitPct);
+        }
+        handleEl.setAttribute('aria-valuemin', String(min));
+        handleEl.setAttribute('aria-valuemax', String(max));
+        handleEl.setAttribute('aria-valuenow', String(currentPct));
+        handleEl.setAttribute('aria-valuetext', String(formatValueText(currentPct)));
+        return currentPct;
+      };
+
+      const applyValue = (nextPct, notify) => {
+        const clamped = clampPct(nextPct);
+        currentPct = clamped;
+        syncAria(clamped);
+        if (notify !== false && onChange) {
+          onChange(clamped, clamped / 100);
+        }
+        return clamped;
+      };
+
+      syncAria(currentPct);
+
+      let dragging = false;
+      let dragPointerId = null;
+
+      const updateFromClientX = (clientX) => {
+        if (!trackEl || !Number.isFinite(clientX)) return;
+        const rect = trackEl.getBoundingClientRect();
+        const width = Math.max(rect.width, 1);
+        const pct = ((clientX - rect.left) / width) * 100;
+        applyValue(pct, true);
+      };
+
+      const onPointerDown = (ev) => {
+        if (ev.button !== 0 || ev.isPrimary === false || dragging) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        dragging = true;
+        dragPointerId = ev.pointerId != null ? ev.pointerId : null;
+        handleEl.classList.add('is-dragging');
+        if (typeof handleEl.setPointerCapture === 'function' && dragPointerId != null) {
+          try { handleEl.setPointerCapture(dragPointerId); } catch (_) {}
+        }
+        window.addEventListener('pointermove', onPointerMove);
+        window.addEventListener('pointerup', endDrag, true);
+        window.addEventListener('pointercancel', endDrag, true);
+        window.addEventListener('blur', endDrag);
+        updateFromClientX(ev.clientX);
+      };
+
+      const onPointerMove = (ev) => {
+        if (!dragging) return;
+        if (dragPointerId != null && ev.pointerId != null && ev.pointerId !== dragPointerId) return;
+        if (typeof ev.buttons === 'number' && ev.buttons === 0) {
+          endDrag(ev);
+          return;
+        }
+        updateFromClientX(ev.clientX);
+      };
+
+      const endDrag = (ev) => {
+        if (!dragging) return;
+        if (dragPointerId != null && ev && ev.pointerId != null && ev.pointerId !== dragPointerId) return;
+        const id = dragPointerId;
+        dragging = false;
+        dragPointerId = null;
+        handleEl.classList.remove('is-dragging');
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', endDrag, true);
+        window.removeEventListener('pointercancel', endDrag, true);
+        window.removeEventListener('blur', endDrag);
+        if (id != null && handleEl.hasPointerCapture?.(id)) {
+          try { handleEl.releasePointerCapture(id); } catch (_) {}
+        }
+      };
+
+      const onKeyDown = (ev) => {
+        if (ev.defaultPrevented || ev.isComposing || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+        let next = null;
+        if (ev.key === 'ArrowLeft') {
+          next = currentPct - (ev.shiftKey ? coarseStep : step);
+        } else if (ev.key === 'ArrowRight') {
+          next = currentPct + (ev.shiftKey ? coarseStep : step);
+        } else if (ev.key === 'PageDown') {
+          next = currentPct - pageStep;
+        } else if (ev.key === 'PageUp') {
+          next = currentPct + pageStep;
+        } else if (ev.key === 'Home') {
+          next = min;
+        } else if (ev.key === 'End') {
+          next = max;
+        } else if (ev.key === 'Enter') {
+          next = defaultValue;
+        }
+        if (next === null) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        applyValue(next, true);
+      };
+
+      const stepLeftBtn = cfg.stepLeftBtn || null;
+      const centerBtn = cfg.centerBtn || null;
+      const stepRightBtn = cfg.stepRightBtn || null;
+      const onStepLeft = () => applyValue(currentPct - buttonStep, true);
+      const onCenter = () => applyValue(defaultValue, true);
+      const onStepRight = () => applyValue(currentPct + buttonStep, true);
+
+      handleEl.addEventListener('pointerdown', onPointerDown);
+      handleEl.addEventListener('lostpointercapture', endDrag);
+      handleEl.addEventListener('keydown', onKeyDown);
+      if (stepLeftBtn) stepLeftBtn.addEventListener('click', onStepLeft);
+      if (centerBtn) centerBtn.addEventListener('click', onCenter);
+      if (stepRightBtn) stepRightBtn.addEventListener('click', onStepRight);
+
+      return {
+        setValue: (pct, notify) => applyValue(pct, notify),
+        getValue: () => currentPct,
+        syncAria,
+        destroy: () => {
+          endDrag();
+          handleEl.removeEventListener('pointerdown', onPointerDown);
+          handleEl.removeEventListener('lostpointercapture', endDrag);
+          handleEl.removeEventListener('keydown', onKeyDown);
+          if (stepLeftBtn) stepLeftBtn.removeEventListener('click', onStepLeft);
+          if (centerBtn) centerBtn.removeEventListener('click', onCenter);
+          if (stepRightBtn) stepRightBtn.removeEventListener('click', onStepRight);
         },
       };
     }
@@ -1890,6 +2119,9 @@
       InspectorSection,
       mountPrimaryAction,
       attachSplitter,
+      attachCanvasSemantics,
+      attachSwipeSlider,
+      syncToggleButton,
       isAsyncActionBusy,
       runAsyncAction,
       attachTablist,

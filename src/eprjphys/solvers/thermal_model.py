@@ -15,16 +15,14 @@ from eprjphys.core.units import CU_ALPHA_20C
 from eprjphys.solvers.collision_3d import BoardSurface3D
 from eprjphys.solvers.dc_ir_25d import ViaSpec, _CachedSpdFactorSolver
 from eprjphys.solvers.parallel_linalg import _BuiltinSchurStencilHierarchy, _ModelStateLock
-from eprjphys.solvers.thermal_3d_mesh_voxel import (
+from eprjphys.solvers.thermal_3d_voxel import (
     DEFAULT_CONTACT_TOL_MM,
+    DEFAULT_MAX_SOLID_VOXELS,
     DEFAULT_MAX_TOTAL_VOXELS,
     DEFAULT_MAX_VOXELS_PER_SOLID,
-    Assembled3DVoxelNetwork,
-    Solid3DThermalSpec,
-)
-from eprjphys.solvers.thermal_3d_voxel import (
-    DEFAULT_MAX_SOLID_VOXELS,
     AirGapSpec,
+    Solid3DThermalSpec,
+    SolidGroupRecord,
     ThermalSolid3DSpec,
     VoxelSolidMesh,
 )
@@ -120,6 +118,7 @@ class CachedThermalModel:
         solid_ext_emissivity: np.ndarray | None = None,
         solid_ext_h_override: np.ndarray | None = None,
         solid_ext_solid_idx: np.ndarray | None = None,
+        solid_ext_group_idx: np.ndarray | None = None,
         solid_fixed_nodes: np.ndarray | None = None,
         solid_fixed_g: np.ndarray | None = None,
         solid_fixed_temp_c: np.ndarray | None = None,
@@ -127,7 +126,11 @@ class CachedThermalModel:
         solid_patch_rhs_w: np.ndarray | None = None,
         solid_heat_cap_j_per_k: np.ndarray | None = None,
         junction_solid_branches: Mapping[int, tuple[np.ndarray, np.ndarray]] | None = None,
-        voxel_network: Assembled3DVoxelNetwork | None = None,
+        solid_group_contacts: Mapping[
+            tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, str]
+        ]
+        | None = None,
+        solid_3d_warnings: tuple[str, ...] = (),
     ) -> None:
         self.layer_names = layer_names
         self.layer_z_mm = layer_z_mm
@@ -234,6 +237,11 @@ class CachedThermalModel:
         self.solid_ext_solid_idx = (
             solid_ext_solid_idx if solid_ext_solid_idx is not None else np.zeros(0, dtype=np.int32)
         )
+        self.solid_ext_group_idx = (
+            solid_ext_group_idx
+            if solid_ext_group_idx is not None
+            else np.full(self.solid_ext_nodes.size, -1, dtype=np.int32)
+        )
         self.solid_fixed_nodes = (
             solid_fixed_nodes if solid_fixed_nodes is not None else np.zeros(0, dtype=np.int32)
         )
@@ -253,8 +261,17 @@ class CachedThermalModel:
         self.junction_solid_branches: dict[int, tuple[np.ndarray, np.ndarray]] = (
             dict(junction_solid_branches) if junction_solid_branches is not None else {}
         )
-        self.voxel_network = voxel_network
-        self.n_voxel_nodes = voxel_network.n_voxels if voxel_network is not None else 0
+        self.solid_group_contacts: dict[
+            tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, str]
+        ] = dict(solid_group_contacts) if solid_group_contacts is not None else {}
+        self.solid_3d_warnings = tuple(solid_3d_warnings)
+        self._solid_group_ports: tuple[tuple[int, int, SolidGroupRecord], ...] = tuple(
+            (s_idx, g_i, rec)
+            for s_idx, m_s in enumerate(solid_meshes)
+            for g_i, rec in enumerate(m_s.group_records)
+            if rec.is_powered or rec.power_w > 0.0
+        )
+        self.n_voxel_nodes = self.n_solid_voxels
         self._last_min_h_eff_w_per_m2k: float | None = None
         self._state_lock = _ModelStateLock()
         self._last_delta_t_flat: np.ndarray | None = None
@@ -276,31 +293,32 @@ class CachedThermalModel:
         self._has_board_device_heat = bool(
             self.junction_specs
             or np.any(self.device_power_map_w > 0.0)
-            or (
-                self.voxel_network is not None
-                and any(d.power_w > 0.0 for d in self.voxel_network.devices)
-            )
+            or any(rec.power_w > 0.0 for _, _, rec in self._solid_group_ports)
         )
         # Columns are the physical unit heat ports. Raster cell IDs differ
         # from contact nodes on split foil, and are used only for display.
-        voxel_devs = self.voxel_network.devices if self.voxel_network is not None else ()
-        specs = self.junction_specs + self.surface_specs + voxel_devs
+        group_recs = tuple(rec for _, _, rec in self._solid_group_ports)
+        specs = self.junction_specs + self.surface_specs + group_recs
+        self.solid_3d_prep_warnings: tuple[str, ...] = ()
         self.port_refs = tuple(d.refdes for d in specs)
         self.port_power_w = np.array([d.power_w for d in specs], dtype=float)
         rows, cols, vals = [], [], []
-        for i, device in enumerate(specs):
+        n_junc_surf = len(self.junction_specs) + len(self.surface_specs)
+        for i, device in enumerate(self.junction_specs + self.surface_specs):
             if isinstance(device, _JunctionNodeSpec):
                 rows.append(device.node_idx)
                 cols.append(i)
                 vals.append(1.)
-            elif isinstance(device, _SurfaceDeviceSpec):
+            else:
                 rows.extend(device.contact_nodes)
                 cols.extend([i] * len(device.contact_nodes))
                 vals.extend(device.cell_weights)
-            else:
-                rows.extend(device.heat_nodes.tolist())
-                cols.extend([i] * len(device.heat_nodes))
-                vals.extend(device.heat_weights.tolist())
+        for p_offset, (s_idx, _g_i, rec) in enumerate(self._solid_group_ports):
+            col_i = n_junc_surf + p_offset
+            s_off = self.solid_node_offsets[s_idx]
+            rows.extend((s_off + rec.local_heat_cell_ids).tolist())
+            cols.extend([col_i] * len(rec.local_heat_cell_ids))
+            vals.extend(rec.heat_weights.tolist())
         self.heat_injection = coo_matrix(
             (vals, (rows, cols)), shape=(self.n_total, len(specs))
         ).tocsc()
@@ -442,9 +460,8 @@ class CachedThermalModel:
         self.surface_specs = tuple(
             replace(d, power_w=watts[d.refdes]) for d in self.surface_specs
         )
-        if self.voxel_network is not None:
-            for d in self.voxel_network.devices:
-                d.power_w = float(watts[d.refdes])
+        for _s_idx, _g_i, rec in self._solid_group_ports:
+            rec.power_w = float(watts[rec.refdes])
         self.device_power_map_w.fill(0.)
         for d in self.surface_specs:
             np.add.at(self.device_power_map_w.ravel(), d.cell_ids, d.power_w * d.cell_weights)

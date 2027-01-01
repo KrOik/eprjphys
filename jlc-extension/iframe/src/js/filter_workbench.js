@@ -1,11 +1,5 @@
   // ===== Standalone Filter Calculator & Port ESD Protection Workbench =====
   const FilterWorkbench = (() => {
-    /** @param {Event} event @param {string} selector */
-    function closestControl(event, selector) {
-      const match = event.target instanceof Element ? event.target.closest(selector) : null;
-      return match instanceof HTMLElement ? match : null;
-    }
-
     const panel = $('filterWorkbenchPanel');
     const esc = escapeHtml;
     const CUSTOM_PRESETS_STORAGE_KEY = 'eprjphys.filter.customPresets.v1';

@@ -1,7 +1,7 @@
 <div class="ws-phy-root">
   <!-- Compact 1-Row Solver Parameter Bar (keeps canonical IDs for handlers & tests) -->
   <div class="ws-phy-params">
-    <input id="fileInput" class="hidden-file" type="file" multiple accept=".epro2,.epcb2,.epru,.eprj3,.kicad_pcb,.kicad_pro,.kicad_sch,.zip" aria-label="选择 PCB 工程文件或 KiCad 工程包" />
+    <input id="fileInput" class="hidden-file" type="file" multiple accept=".epro2,.epcb2,.epru,.eprj3,.kicad_pcb,.kicad_pro,.kicad_sch,.xml,.cvg,.tgz,.tar.gz,.zip" aria-label="选择 PCB 工程、KiCad 工程包或通用制造文件" />
     <span class="field-group">
       <label class="field-label" for="railSelect">网络</label>
       <select id="railSelect" class="rail-select" disabled>
@@ -368,7 +368,7 @@
       </div>
       <div class="field-viewport">
         <div class="canvas-wrap">
-          <canvas id="heatmapCanvas"></canvas>
+          <canvas id="heatmapCanvas" role="img" tabindex="0" aria-label="PCB 物理场热图画布"></canvas>
           <div id="canvasTooltip" class="canvas-tooltip"></div>
         </div>
         <div class="legend-side" id="dropScaleSide"></div>

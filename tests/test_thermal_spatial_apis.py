@@ -610,6 +610,7 @@ def test_spatial_tools_isolate_intents_and_reuse_cached_volume(
         thermal_study.clear_thermal_study_cache()
 
 
+@pytest.mark.integration
 def test_http_bridge_rejects_poisoned_trial_cache_and_tracks_active_scenario() -> None:
     import base64
     import threading

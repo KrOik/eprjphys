@@ -6,10 +6,12 @@
 
   function scheduleHeatmapRender() {
     if (state.rafHeatmapId != null) return;
-    state.rafHeatmapId = requestAnimationFrame(() => {
-      state.rafHeatmapId = null;
-      renderHeatmap();
-    });
+    AppStore.patchCanvas({
+      rafHeatmapId: requestAnimationFrame(() => {
+        AppStore.patchCanvas({ rafHeatmapId: null }, { silent: true });
+        renderHeatmap();
+      }),
+    }, { silent: true });
   }
 
   function parseCssColorToRgb(colorStr, fallback) {

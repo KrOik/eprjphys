@@ -83,7 +83,7 @@
     }) : { allowed: true, performanceMode: false };
     if (!guard.allowed) return;
     const endPerfTask = perfGuard ? perfGuard.beginPerfTask(guard) : () => {};
-    state.impedanceRescanning = true;
+    AppStore.patchAnalysis({ impedanceRescanning: true }, { silent: true });
     const btn = $('btnRescanImpedance');
     if (btn) {
       btn.disabled = true;
@@ -100,8 +100,10 @@
         payload,
         reqOpts
       );
-      if (!state.analysis) state.analysis = {};
-      state.analysis.impedance = data && data.impedance ? data.impedance : data;
+      const nextAnalysis = Object.assign({}, state.analysis || {}, {
+        impedance: data && data.impedance ? data.impedance : data,
+      });
+      AppStore.patchAnalysis({ analysis: nextAnalysis });
       updateImpedanceTabBadge();
       if ($('rightBody') && state.activeRightTab === 'impedance') {
         renderImpedanceTab($('rightBody'));
@@ -117,7 +119,7 @@
       showErrorBanner(err, '重扫阻抗失败', { onRetry: () => handleRescanImpedance() });
     } finally {
       endPerfTask();
-      state.impedanceRescanning = false;
+      AppStore.patchAnalysis({ impedanceRescanning: false }, { silent: true });
       const b2 = $('btnRescanImpedance');
       if (b2) {
         b2.disabled = false;
@@ -230,7 +232,7 @@
       const inp = body.querySelector('#impLowSpeedFilter');
       if (inp) {
         inp.addEventListener('change', () => {
-          state.lowSpeedNetFilter = inp.value.trim();
+          AppStore.patchUi({ lowSpeedNetFilter: inp.value.trim() }, { silent: true });
           updateImpedanceTabBadge();
           renderImpedanceTab(body);
         });
@@ -1588,8 +1590,7 @@
         if (!isCurrent()) return;
         statusEl.textContent = localHit ? '面板缓存命中' : r.cache?.hit ? '服务缓存命中' : '';
         if (action==='readiness') {
-          state.readinessData = r;
-          state.readinessBoardToken = token;
+          AppStore.patchReadiness({ readinessData: r, readinessBoardToken: token });
           PhysicsReadiness.updateToggleUi();
           badge.textContent = r.missing_count ? '待补 '+r.missing_count+' 项' : '输入齐备';
           PhysicsReadiness.renderReadinessTable(main, r, {
@@ -1706,11 +1707,7 @@
             '请先补充电源电压、负载位号与阶跃电流。');
         } else {
           const bytes=Uint8Array.from(atob(r.zip_base64),c=>c.charCodeAt(0));
-          const link=document.createElement('a');
-          link.href=URL.createObjectURL(new Blob([bytes],{type:'application/zip'}));
-          link.download='channels.zip';
-          link.click();
-          setTimeout(()=>URL.revokeObjectURL(link.href),1500);
+          downloadBlob(new Blob([bytes],{type:'application/zip'}), 'channels.zip', { revokeDelayMs: 1500 });
           const warnHtml = renderSiWarningsBlock(r.warnings, esc);
           const reference = Number.isFinite(r.reference_impedance_ohm)
             ? '<p data-si-reference>本次导出端口参考阻抗 '+esc(r.reference_impedance_ohm)+' Ω</p>' : '';

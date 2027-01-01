@@ -17,6 +17,19 @@ test('single source of truth: dist/index.js and iframe partials contain zero dri
   const clientSrc = readLf('iframe/src/js/bridge_client.js');
   const boardSrc = readLf('iframe/src/js/physics_board.js');
 
+  const includeRe = /^\s*(?:\/\/\s*|\/\*\s*)?@@include ([A-Za-z0-9_./-]+)(?:\s*\*\/)?\s*$/;
+  const expandHostPartials = (srcText) =>
+    srcText
+      .split('\n')
+      .map((line) => {
+        const m = includeRe.exec(line);
+        if (!m) return line;
+        const partial = readLf('src/' + m[1]);
+        return partial.endsWith('\n') ? partial.slice(0, -1) : partial;
+      })
+      .join('\n');
+  const expandedHostSrc = expandHostPartials(hostSrc);
+
   expect(hostSrc).toContain('/* @@bridge-protocol */');
   expect(hostSrc).toContain('/* @@board-load-worker */');
   for (const forbidden of [
@@ -28,9 +41,9 @@ test('single source of truth: dist/index.js and iframe partials contain zero dri
     'createHostLeaseCoordinator(',
   ]) {
     if (forbidden === 'createHostLeaseCoordinator(') {
-      expect(hostSrc).toContain('BridgeProtocol.createHostLeaseCoordinator()');
+      expect(expandedHostSrc).toContain('BridgeProtocol.createHostLeaseCoordinator()');
     } else {
-      expect(hostSrc).not.toContain(forbidden);
+      expect(expandedHostSrc).not.toContain(forbidden);
     }
   }
 
@@ -47,7 +60,7 @@ test('single source of truth: dist/index.js and iframe partials contain zero dri
   const [, workerStart, workerRest] = workerSrc.split(/(\/\/ BEGIN shared board load worker)/);
   expect(workerStart).toBe('// BEGIN shared board load worker');
   const [sharedWorkerBody] = workerRest.split('// END shared board load worker');
-  const expectedBuiltHost = hostSrc
+  const expectedBuiltHost = expandedHostSrc
     .split('\n')
     .map((line) => {
       const trimmed = line.trim();

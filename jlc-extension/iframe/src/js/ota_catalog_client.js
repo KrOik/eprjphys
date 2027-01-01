@@ -461,14 +461,6 @@
       return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
     }
 
-    function deepClone(val) {
-      try {
-        return JSON.parse(JSON.stringify(val));
-      } catch (_e) {
-        return val;
-      }
-    }
-
     function isSafeRegex(pattern) {
       if (typeof pattern !== 'string') return false;
       const trimmed = pattern.trim();

@@ -13,9 +13,9 @@ from shapely.geometry.base import BaseGeometry
 
 from eprjphys.solvers.collision_3d import BoardSurface3D
 from eprjphys.solvers.mesh_geometry import terminal_to_mask, to_polygon_geom
-from eprjphys.solvers.thermal_3d_mesh_voxel import Assembled3DVoxelNetwork, Solid3DThermalSpec
 from eprjphys.solvers.thermal_3d_voxel import (
     AirGapSpec,
+    Solid3DThermalSpec,
     VoxelSolidMesh,
     build_air_gap_couplings,
     build_solid_junction_couplings,
@@ -128,12 +128,13 @@ def register_heat_sources_and_devices(
         if src.name in voxel_refdes_map:
             s_i = voxel_refdes_map[src.name]
             cur = effective_3d_specs[s_i]
-            if cur.power_w == 0.0 and src.power_w > 0.0:
-                effective_3d_specs[s_i] = replace(
-                    cur,
-                    power_w=float(src.power_w),
-                    tj_max_c=cur.tj_max_c if cur.tj_max_c is not None else src.tj_max_c,
-                )
+            eff_p = float(src.power_w) if (cur.power_w == 0.0 and src.power_w > 0.0) else cur.power_w
+            effective_3d_specs[s_i] = replace(
+                cur,
+                power_w=eff_p,
+                tj_max_c=cur.tj_max_c if cur.tj_max_c is not None else src.tj_max_c,
+                is_powered=True,
+            )
             continue
         if src.layer not in layer_idx:
             raise ValueError(
@@ -818,14 +819,13 @@ def assemble_solid_and_boundary_couplings(
     sec_frac_by_layer: dict[int, np.ndarray],
     junction_specs: list[_JunctionNodeSpec],
     junction_footprints_mm: dict[str, tuple[float, float, float, float]],
-    voxel_network: Assembled3DVoxelNetwork | None,
     edge_u_parts: list[np.ndarray],
     edge_v_parts: list[np.ndarray],
     edge_g_parts: list[np.ndarray],
 ) -> dict[str, Any]:
     """Assemble 3D voxel solid couplings, external convection areas, board sinks, and chassis contacts."""
-    # Assemble 3D voxel solid internal/AMR conductances, PCB contact patches,
-    # junction attachments, and stagnant-air gaps into the same global CSR graph.
+    # Assemble all 3D voxel solids (parametric/explicit ThermalSolid3DSpec and
+    # ingested STEP/OBJ Solid3DThermalSpec clusters) into the same global CSR graph.
     solid_ext_nodes_parts: list[np.ndarray] = []
     solid_ext_area_parts: list[np.ndarray] = []
     solid_ext_orient_parts: list[np.ndarray] = []
@@ -833,6 +833,7 @@ def assemble_solid_and_boundary_couplings(
     solid_ext_eps_parts: list[np.ndarray] = []
     solid_ext_hov_parts: list[np.ndarray] = []
     solid_ext_sidx_parts: list[np.ndarray] = []
+    solid_ext_gidx_parts: list[np.ndarray] = []
 
     solid_fix_nodes_parts: list[np.ndarray] = []
     solid_fix_g_parts: list[np.ndarray] = []
@@ -842,6 +843,9 @@ def assemble_solid_and_boundary_couplings(
     solid_patch_rhs_w: np.ndarray | None = None
     solid_heat_cap_j_per_k: np.ndarray | None = None
     junction_solid_branches: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    solid_group_contacts: dict[
+        tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, str]
+    ] = {}
     solid_top_covered_m2 = np.zeros((ny, nx), dtype=np.float64)
     solid_bot_covered_m2 = np.zeros((ny, nx), dtype=np.float64)
 
@@ -849,6 +853,7 @@ def assemble_solid_and_boundary_couplings(
         solid_patch_rhs_w = np.zeros(n_total, dtype=np.float64)
         solid_heat_cap_j_per_k = np.zeros(n_total, dtype=np.float64)
         meshes_by_name: dict[str, tuple[VoxelSolidMesh, int]] = {}
+        per_solid_contact_masks: list[tuple[np.ndarray, np.ndarray]] = []
         for s_idx, (mesh_s, s_off) in enumerate(
             zip(solid_meshes_list, solid_node_offsets_list, strict=True)
         ):
@@ -863,6 +868,9 @@ def assemble_solid_and_boundary_couplings(
             )
 
             # Couple 3D solid to 2.5D PCB layer cells and cut-cell foil islands.
+            grp_contact_raw: dict[int, dict[str, Any]] | None = (
+                {} if mesh_s.group_records else None
+            )
             cu_pcb, cv_pcb, cg_pcb, cov_m2, tgt_li, pcb_contact_mask = (
                 build_solid_pcb_couplings(
                     mesh_s,
@@ -878,6 +886,7 @@ def assemble_solid_and_boundary_couplings(
                     foil=foil,
                     fragment_start=fragment_start,
                     board_surface_3d=board_surface_3d,
+                    group_contact_out=grp_contact_raw,
                 )
             )
             if cu_pcb.size:
@@ -888,6 +897,15 @@ def assemble_solid_and_boundary_couplings(
                     solid_top_covered_m2 += cov_m2
                 elif tgt_li == n_layers - 1:
                     solid_bot_covered_m2 += cov_m2
+            if grp_contact_raw:
+                for grp_i, gc in grp_contact_raw.items():
+                    solid_group_contacts[(s_idx, grp_i)] = (
+                        np.asarray(gc["vox"], dtype=np.int32),
+                        np.asarray(gc["pcb"], dtype=np.int32),
+                        np.asarray(gc["g"], dtype=np.float64),
+                        np.asarray(gc["area"], dtype=np.float64),
+                        str(gc["layer"]),
+                    )
 
             # Couple 3D solid to attached 2R junction nodes (e.g. shared or parametric heatsink).
             cu_j, cv_j, cg_j, j_branches, j_contact_mask = build_solid_junction_couplings(
@@ -910,20 +928,7 @@ def assemble_solid_and_boundary_couplings(
                     else:
                         junction_solid_branches[j_nid] = (sn_arr, sg_arr)
 
-            # Keep only non-contact exterior faces for ambient convection/radiation.
-            keep_ext = ~(pcb_contact_mask | j_contact_mask)
-            if np.any(keep_ext):
-                solid_ext_nodes_parts.append(
-                    mesh_s.ext_cell_ids[keep_ext].astype(np.int32) + s_off
-                )
-                solid_ext_area_parts.append(mesh_s.ext_area_m2[keep_ext])
-                solid_ext_orient_parts.append(mesh_s.ext_orient[keep_ext])
-                solid_ext_rhalf_parts.append(mesh_s.ext_r_half_m2k_per_w[keep_ext])
-                solid_ext_eps_parts.append(mesh_s.ext_emissivity[keep_ext])
-                solid_ext_hov_parts.append(mesh_s.ext_h_override[keep_ext])
-                solid_ext_sidx_parts.append(
-                    np.full(int(np.count_nonzero(keep_ext)), s_idx, dtype=np.int32)
-                )
+            per_solid_contact_masks.append((pcb_contact_mask, j_contact_mask))
 
             if mesh_s.fixed_cell_ids.size:
                 solid_fix_nodes_parts.append(
@@ -935,14 +940,73 @@ def assemble_solid_and_boundary_couplings(
                     np.full(mesh_s.fixed_cell_ids.size, s_idx, dtype=np.int32)
                 )
 
+        solid_gap_masks: dict[str, np.ndarray] = {}
         if air_gaps:
-            gu_ag, gv_ag, gg_ag = build_air_gap_couplings(
-                air_gaps, meshes_by_name, ambient_temp_c=float(ambient_temp_c)
+            (
+                gu_ag,
+                gv_ag,
+                gg_ag,
+                solid_gap_masks,
+                board_top_gap_cov,
+                board_bot_gap_cov,
+            ) = build_air_gap_couplings(
+                air_gaps,
+                meshes_by_name,
+                ambient_temp_c=float(ambient_temp_c),
+                layer_names=layer_names,
+                layer_z_mm=layer_z_mm,
+                x_coords_mm=x_arr,
+                y_coords_mm=y_arr,
+                dx_mm=dx_mm,
+                dy_mm=dy_mm,
+                node_id_grid=node_id,
+                board_area_fraction=a_board,
+                board_surface_3d=board_surface_3d,
+                return_masks=True,
             )
             if gu_ag.size:
                 edge_u_parts.append(gu_ag.astype(np.int64))
                 edge_v_parts.append(gv_ag.astype(np.int64))
                 edge_g_parts.append(gg_ag)
+            if board_top_gap_cov is not None:
+                solid_top_covered_m2 += board_top_gap_cov
+            if board_bot_gap_cov is not None:
+                solid_bot_covered_m2 += board_bot_gap_cov
+
+        # Mask all contact and air-gap-facing exterior faces before ambient convection/radiation.
+        for s_idx, (mesh_s, s_off) in enumerate(
+            zip(solid_meshes_list, solid_node_offsets_list, strict=True)
+        ):
+            pcb_contact_mask, j_contact_mask = per_solid_contact_masks[s_idx]
+            gap_mask = solid_gap_masks.get(mesh_s.name)
+            keep_ext = ~(pcb_contact_mask | j_contact_mask)
+            if gap_mask is not None and gap_mask.size == keep_ext.size:
+                keep_ext = keep_ext & (~gap_mask)
+            if np.any(keep_ext):
+                n_keep = int(np.count_nonzero(keep_ext))
+                solid_ext_nodes_parts.append(
+                    mesh_s.ext_cell_ids[keep_ext].astype(np.int32) + s_off
+                )
+                solid_ext_area_parts.append(mesh_s.ext_area_m2[keep_ext])
+                solid_ext_orient_parts.append(mesh_s.ext_orient[keep_ext])
+                solid_ext_rhalf_parts.append(mesh_s.ext_r_half_m2k_per_w[keep_ext])
+                solid_ext_eps_parts.append(mesh_s.ext_emissivity[keep_ext])
+                solid_ext_hov_parts.append(mesh_s.ext_h_override[keep_ext])
+                solid_ext_sidx_parts.append(np.full(n_keep, s_idx, dtype=np.int32))
+                if mesh_s.ext_group_idx is not None:
+                    solid_ext_gidx_parts.append(
+                        mesh_s.ext_group_idx[keep_ext].astype(np.int32)
+                    )
+                else:
+                    solid_ext_gidx_parts.append(np.full(n_keep, -1, dtype=np.int32))
+            if mesh_s.group_records and mesh_s.ext_group_idx is not None:
+                for g_i, rec in enumerate(mesh_s.group_records):
+                    g_ext_mask = keep_ext & (mesh_s.ext_group_idx == g_i)
+                    rec.exterior_area_mm2 = (
+                        float(np.sum(mesh_s.ext_area_m2[g_ext_mask])) * 1.0e6
+                        if np.any(g_ext_mask)
+                        else 0.0
+                    )
 
     board_sink_diag: np.ndarray | None = None
     board_sink_rhs: np.ndarray | None = None
@@ -990,9 +1054,6 @@ def assemble_solid_and_boundary_couplings(
     )
     top_prim_area_m2 = base_surf_m2.copy()
     bot_prim_area_m2 = base_surf_m2.copy()
-    if voxel_network is not None and voxel_network.n_voxels > 0:
-        top_prim_area_m2 = np.maximum(0.0, top_prim_area_m2 - voxel_network.top_covered_area_m2)
-        bot_prim_area_m2 = np.maximum(0.0, bot_prim_area_m2 - voxel_network.bot_covered_area_m2)
     sec_top_nodes: np.ndarray | None = None
     sec_top_cells: np.ndarray | None = None
     sec_top_area_m2: np.ndarray | None = None
@@ -1118,6 +1179,7 @@ def assemble_solid_and_boundary_couplings(
         "solid_ext_eps_parts": solid_ext_eps_parts,
         "solid_ext_hov_parts": solid_ext_hov_parts,
         "solid_ext_sidx_parts": solid_ext_sidx_parts,
+        "solid_ext_gidx_parts": solid_ext_gidx_parts,
         "solid_fix_nodes_parts": solid_fix_nodes_parts,
         "solid_fix_g_parts": solid_fix_g_parts,
         "solid_fix_t_parts": solid_fix_t_parts,
@@ -1125,6 +1187,7 @@ def assemble_solid_and_boundary_couplings(
         "solid_patch_rhs_w": solid_patch_rhs_w,
         "solid_heat_cap_j_per_k": solid_heat_cap_j_per_k,
         "junction_solid_branches": junction_solid_branches,
+        "solid_group_contacts": solid_group_contacts,
         "top_prim_area_m2": top_prim_area_m2,
         "bot_prim_area_m2": bot_prim_area_m2,
         "sec_top_nodes": sec_top_nodes,

@@ -18,23 +18,20 @@ from eprjphys.solvers.dc_ir_25d import ViaSpec
 from eprjphys.solvers.field_operator import branch_terms
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.raster_ops import geometry_map
-from eprjphys.solvers.thermal_3d_mesh_voxel import (
+from eprjphys.solvers.thermal_3d_voxel import (
     DEFAULT_CONTACT_TOL_MM,
+    DEFAULT_MAX_SOLID_VOXELS,
     DEFAULT_MAX_TOTAL_VOXELS,
     DEFAULT_MAX_VOXELS_PER_SOLID,
-    Assembled3DVoxelNetwork,
-    Solid3DThermalSpec,
-    assemble_3d_voxel_network,
-)
-from eprjphys.solvers.thermal_3d_voxel import (
-    DEFAULT_MAX_SOLID_VOXELS,
     K_ALUMINUM_W_PER_MK,
     RHO_CP_ALUMINUM_J_PER_M3K,
     AirGapSpec,
+    Solid3DThermalSpec,
     ThermalInterfaceSpec,
     ThermalSolid3DSpec,
     VoxelSolidMesh,
     build_parametric_heatsink_solid,
+    ingest_solid_3d_groups,
     voxelize_solid_spec,
 )
 from eprjphys.solvers.thermal_contact_overlap import _SurfaceDeviceSpec
@@ -430,6 +427,19 @@ def build_thermal_model_from_specs(
             for s in surface_specs
         ]
 
+    solid_3d_warnings_list: list[str] = []
+    if effective_3d_specs:
+        ingested_meshes, _fallback_refs, solid_3d_warnings_list = ingest_solid_3d_groups(
+            effective_3d_specs,
+            layer_names=layer_names,
+            layer_z_mm=layer_z_mm,
+            board_surface_3d=board_surface_3d,
+            contact_tol_mm=contact_tol_mm,
+            max_voxels_per_solid=max_voxels_per_solid,
+            max_total_voxels=max_total_voxels,
+        )
+        solid_meshes_list.extend(ingested_meshes)
+
     n_solid_voxels = sum(m.n_cells for m in solid_meshes_list)
     solid_node_start = n_total
     solid_node_offsets_list: list[int] = []
@@ -632,30 +642,6 @@ def build_thermal_model_from_specs(
             )
             edge_g_parts.append(junc.g_cells)
 
-    voxel_network: Assembled3DVoxelNetwork | None = None
-    if effective_3d_specs:
-        voxel_network = assemble_3d_voxel_network(
-            effective_3d_specs,
-            start_node_idx=n_total,
-            x_coords_mm=x_arr,
-            y_coords_mm=y_arr,
-            dx_mm=dx_mm,
-            dy_mm=dy_mm,
-            layer_names=layer_names,
-            layer_z_mm=layer_z_mm,
-            node_id=node_id,
-            board_area_fraction=a_board,
-            board_surface_3d=board_surface_3d,
-            contact_tol_mm=contact_tol_mm,
-            max_voxels_per_solid=max_voxels_per_solid,
-            max_total_voxels=max_total_voxels,
-        )
-        if voxel_network.n_voxels > 0:
-            n_total += voxel_network.n_voxels
-            if voxel_network.edge_u.size > 0:
-                edge_u_parts.append(voxel_network.edge_u)
-                edge_v_parts.append(voxel_network.edge_v)
-                edge_g_parts.append(voxel_network.edge_g)
     bc_bundle = assemble_solid_and_boundary_couplings(
         solid_meshes_list=solid_meshes_list,
         solid_node_offsets_list=solid_node_offsets_list,
@@ -683,7 +669,6 @@ def build_thermal_model_from_specs(
         sec_frac_by_layer=sec_frac_by_layer,
         junction_specs=junction_specs,
         junction_footprints_mm=junction_footprints_mm,
-        voxel_network=voxel_network,
         edge_u_parts=edge_u_parts,
         edge_v_parts=edge_v_parts,
         edge_g_parts=edge_g_parts,
@@ -695,6 +680,7 @@ def build_thermal_model_from_specs(
     solid_ext_eps_parts = bc_bundle["solid_ext_eps_parts"]
     solid_ext_hov_parts = bc_bundle["solid_ext_hov_parts"]
     solid_ext_sidx_parts = bc_bundle["solid_ext_sidx_parts"]
+    solid_ext_gidx_parts = bc_bundle["solid_ext_gidx_parts"]
     solid_fix_nodes_parts = bc_bundle["solid_fix_nodes_parts"]
     solid_fix_g_parts = bc_bundle["solid_fix_g_parts"]
     solid_fix_t_parts = bc_bundle["solid_fix_t_parts"]
@@ -702,6 +688,7 @@ def build_thermal_model_from_specs(
     solid_patch_rhs_w = bc_bundle["solid_patch_rhs_w"]
     solid_heat_cap_j_per_k = bc_bundle["solid_heat_cap_j_per_k"]
     junction_solid_branches = bc_bundle["junction_solid_branches"]
+    solid_group_contacts = bc_bundle["solid_group_contacts"]
     top_prim_area_m2 = bc_bundle["top_prim_area_m2"]
     bot_prim_area_m2 = bc_bundle["bot_prim_area_m2"]
     sec_top_nodes = bc_bundle["sec_top_nodes"]
@@ -890,6 +877,11 @@ def build_thermal_model_from_specs(
             if solid_ext_sidx_parts
             else np.zeros(0, dtype=np.int32)
         ),
+        solid_ext_group_idx=(
+            np.concatenate(solid_ext_gidx_parts)
+            if solid_ext_gidx_parts
+            else np.zeros(0, dtype=np.int32)
+        ),
         solid_fixed_nodes=(
             np.concatenate(solid_fix_nodes_parts)
             if solid_fix_nodes_parts
@@ -913,7 +905,8 @@ def build_thermal_model_from_specs(
         solid_patch_rhs_w=solid_patch_rhs_w,
         solid_heat_cap_j_per_k=solid_heat_cap_j_per_k,
         junction_solid_branches=junction_solid_branches,
-        voxel_network=voxel_network,
+        solid_group_contacts=solid_group_contacts,
+        solid_3d_warnings=tuple(solid_3d_warnings_list),
     )
 
     model._foil_parts = {

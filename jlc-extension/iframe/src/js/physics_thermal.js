@@ -366,6 +366,10 @@
         lbl.textContent = 't = ' + fmtTimeS(snap.time_s) + ' · 峰值 ' + temp(snap.peak_temp_c) + ' · 帧 ' + (idx + 1) + '/' + snaps.length;
       }
     }
+    function formatTransientScrubValueText(snap, idx, total) {
+      if (!snap) return '无可用瞬态快照';
+      return 't = ' + fmtTimeS(snap.time_s) + '，峰值 ' + temp(snap.peak_temp_c) + '，帧 ' + (idx + 1) + '/' + total;
+    }
     function updateTransientPlayhead() {
       if (table !== 'transient') return false;
       if (!result || transientChartResult !== result || transientChartSelected !== (selected || null)) {
@@ -374,19 +378,19 @@
       const tableEl = $('thTable');
       const svg = tableEl ? /** @type {SVGElement | null} */ (tableEl.querySelector('.th-transient-svg')) : null;
       if (!svg) return false;
-      const cursor = svg.querySelector('.th-transient-cursor');
-      if (!cursor) return false;
       const snaps = result.mode === 'transient' && Array.isArray(result.transient?.snapshots)
         ? result.transient.snapshots
         : [];
       if (!snaps.length) return false;
       const idx = Math.max(0, Math.min(snaps.length - 1, transientSnapIdx >= 0 ? transientSnapIdx : snaps.length - 1));
       const snap = snaps[idx];
+      const cursor = svg.querySelector('.th-transient-cursor');
+      if (!cursor) return false;
       if (!snap || !Number.isFinite(snap.time_s)) return false;
-      const tMin = Number(svg.dataset.tMin);
-      const tMax = Number(svg.dataset.tMax);
-      const plotL = Number(svg.dataset.plotLeft);
-      const plotW = Number(svg.dataset.plotWidth);
+      const tMin = Number(svg.dataset.tMin ?? svg.getAttribute('data-t-min'));
+      const tMax = Number(svg.dataset.tMax ?? svg.getAttribute('data-t-max'));
+      const plotL = Number(svg.dataset.plotLeft ?? svg.getAttribute('data-plot-left'));
+      const plotW = Number(svg.dataset.plotWidth ?? svg.getAttribute('data-plot-width'));
       if (!Number.isFinite(tMin) || !Number.isFinite(tMax) || !(tMax > tMin)
         || !Number.isFinite(plotL) || !Number.isFinite(plotW) || !(plotW > 0)) {
         return false;
@@ -394,6 +398,10 @@
       const xStr = (plotL + ((snap.time_s - tMin) / (tMax - tMin)) * plotW).toFixed(1);
       cursor.setAttribute('x1', xStr);
       cursor.setAttribute('x2', xStr);
+      svg.setAttribute('aria-valuemin', '0');
+      svg.setAttribute('aria-valuemax', String(Math.max(0, snaps.length - 1)));
+      svg.setAttribute('aria-valuenow', String(idx));
+      svg.setAttribute('aria-valuetext', formatTransientScrubValueText(snap, idx, snaps.length));
       return true;
     }
     function setScrubIndex(nextIdx, opts) {
@@ -485,7 +493,7 @@
       const advEl = /** @type {HTMLInputElement | null} */ ($('phyAdvAmbientTempC'));
       if (advEl && (String(advEl.value ?? '').trim() === '' || Number(advEl.value) !== amb)) {
         advEl.value = String(amb);
-        state.paramsEditedSinceSolve = true;
+        AppStore.patchIntent({ paramsEditedSinceSolve: true });
         if (typeof syncPhysicsParamStaleTag === 'function') syncPhysicsParamStaleTag();
       }
     }
@@ -1292,6 +1300,13 @@
           (Number.isFinite(result.face_convection_heat_w)?line('板面对流',watt(result.face_convection_heat_w)):'')+
           (Number.isFinite(result.face_radiation_heat_w)?line('板面辐射',watt(result.face_radiation_heat_w)):'')+
           line('封装顶部',watt(result.top_package_heat_w))+
+          ((result.solid_results && Object.keys(result.solid_results).length > 0) ||
+            (Number.isFinite(result.solid_convection_heat_w) && Math.abs(result.solid_convection_heat_w) > 0) ||
+            (Number.isFinite(result.solid_radiation_heat_w) && Math.abs(result.solid_radiation_heat_w) > 0)
+            ? line('3D 实体对流/辐射',watt((Number(result.solid_convection_heat_w)||0)+(Number(result.solid_radiation_heat_w)||0)))
+            : '')+
+          ((Number.isFinite(result.solid_fixed_bc_heat_w) && Math.abs(result.solid_fixed_bc_heat_w) > 0)
+            ? line('3D 实体定温边界',watt(result.solid_fixed_bc_heat_w)) : '')+
           line('板边',edge===false?'关闭':watt(result.edge_heat_w))+
           line('端子',terminal===false?'关闭':watt(result.board_sink_heat_w))+
           ((Number.isFinite(result.chassis_heat_w) && (Math.abs(result.chassis_heat_w) > 0 || (req?.chassis_contacts?.length > 0)))
@@ -1315,6 +1330,16 @@
           line('温度场用时',fmt(lastSolveElapsedMs/1000,2)+' s')+
           line('所选 / 最细',pitchText(result.dx_mm)+' / '+pitchText(result.mesh_reference_mm))+
           line('末两档最大温差',deltaTemp(result.mesh_delta_c))+
+          (result.solid_results && Object.keys(result.solid_results).length > 0
+            ? Object.values(result.solid_results).map(sr => {
+                const qSolid = (Number(sr.convection_heat_w)||0) + (Number(sr.radiation_heat_w)||0) + (Number(sr.fixed_bc_heat_w)||0);
+                return line('3D · ' + esc(sr.name || sr.refdes || 'solid'),
+                  temp(sr.peak_temp_c) + ' (均 ' + temp(sr.mean_temp_c) + ' · ' + watt(qSolid) + ')');
+              }).join('')
+            : '')+
+          (Array.isArray(result.solid_3d_warnings) && result.solid_3d_warnings.length > 0
+            ? result.solid_3d_warnings.map(w => '<small class="th-warn">' + esc(w) + '</small>').join('')
+            : '')+
           raHtml;
       }
       const s=state.analysis?.summary;
@@ -1757,7 +1782,10 @@
       const devJ = tr.device_junction_temps_c || {};
       const devB = tr.device_board_temps_c || {};
       const rows = result.devices || [];
-      const palette = ['var(--accent)', 'var(--verdict-warn)', 'var(--verdict-pass)', 'var(--field-focus)'];
+      const ss = typeof SeriesStyles !== 'undefined' && SeriesStyles ? SeriesStyles : null;
+      const fallbackTokens = ['--series-1', '--series-2', '--series-3', '--series-4', '--series-5', '--series-6'];
+      const fallbackDashes = ['', '6 3', '2 2', '8 3 2 3', '10 3', '4 2 2 2'];
+      const fallbackMarkers = ['circle', 'square', 'diamond', 'triangle', 'circle', 'square'];
       const sortedRefs = [...rows]
         .sort((a, b) => (b.refdes === selected ? 1 : 0) - (a.refdes === selected ? 1 : 0)
           || ((b.junction_temp_c ?? b.board_temp_c ?? -Infinity) - (a.junction_temp_c ?? a.board_temp_c ?? -Infinity)))
@@ -1768,11 +1796,21 @@
           ? devJ[ref]
           : (Array.isArray(devB[ref]) && devB[ref].length === times.length ? devB[ref] : null);
         if (!arr) return null;
+        const style = ss
+          ? ss.getStyle(idx)
+          : {
+              cssVar: 'var(' + fallbackTokens[idx % fallbackTokens.length] + ')',
+              dash: fallbackDashes[idx % fallbackDashes.length],
+              marker: fallbackMarkers[idx % fallbackMarkers.length],
+            };
         return {
           ref,
           kind: Array.isArray(devJ[ref]) ? 'Tj' : 'Tb',
           arr,
-          color: palette[idx % palette.length],
+          styleIdx: idx,
+          color: style.cssVar,
+          dash: style.dash,
+          marker: style.marker,
           tjMax: Number.isFinite(row.tj_max_c) ? row.tj_max_c : null,
           tReach: Number.isFinite(row.t_reach_tj_max_s) ? row.t_reach_tj_max_s : null,
           isSelected: ref === selected,
@@ -1802,9 +1840,10 @@
       const pathOf = arr => arr.map((v, i) => (i === 0 ? 'M' : 'L') + xOf(times[i]).toFixed(1) + ',' + yOf(v).toFixed(1)).join(' ');
 
       const snaps = Array.isArray(tr.snapshots) ? tr.snapshots : [];
-      const activeSnap = snaps.length
-        ? snaps[Math.max(0, Math.min(snaps.length - 1, transientSnapIdx >= 0 ? transientSnapIdx : snaps.length - 1))]
-        : null;
+      const activeIdx = snaps.length
+        ? Math.max(0, Math.min(snaps.length - 1, transientSnapIdx >= 0 ? transientSnapIdx : snaps.length - 1))
+        : 0;
+      const activeSnap = snaps.length ? snaps[activeIdx] : null;
       const cursorX = activeSnap && Number.isFinite(activeSnap.time_s) ? xOf(activeSnap.time_s) : null;
       const focusLimit = series.find(s => s.isSelected && s.tjMax != null) || series.find(s => s.tjMax != null) || null;
       const yTicks = [yMin, yMin + ySpan * 0.5, yMax];
@@ -1814,27 +1853,56 @@
         { t: tMax, anchor: 'end' },
       ];
 
+      const peakSwatch = '<svg class="th-lg-swatch" width="20" height="10" viewBox="0 0 20 10" aria-hidden="true">' +
+        '<line x1="1" y1="5" x2="19" y2="5" stroke="var(--text-secondary)" stroke-width="1.5" stroke-dasharray="3 2"/>' +
+        '</svg>';
       const legendItems = [
-        `<span class="th-lg-item"><i class="th-lg-dot" style="background:var(--text-secondary)"></i>板温峰值 Tb,peak (${temp(Math.max(...peakArr))})</span>`,
+        `<span class="th-lg-item">${peakSwatch}板温峰值 Tb,peak (${temp(peakArr.length ? Math.max(...peakArr) : NaN)})</span>`,
         ...series.map(s => {
           const pk = Math.max(...s.arr);
           const reachTxt = s.tReach != null ? ` · 超温 ${fmtTimeS(s.tReach)}` : '';
-          return `<span class="th-lg-item"><i class="th-lg-dot" style="background:${s.color}"></i>${esc(s.ref)} ${s.kind} (${temp(pk)}${reachTxt})</span>`;
+          const swatch = ss
+            ? ss.legendSwatchSvg(s.styleIdx, { inlineStyle: true })
+            : `<svg class="th-lg-swatch" width="20" height="10" viewBox="0 0 20 10" aria-hidden="true"><line x1="1" y1="5" x2="19" y2="5" stroke="${s.color}" stroke-width="2"${s.dash ? ` stroke-dasharray="${s.dash}"` : ''}/></svg>`;
+          return `<span class="th-lg-item">${swatch}${esc(s.ref)} ${s.kind} (${temp(pk)}${reachTxt})</span>`;
         }),
       ].join('');
 
+      const seriesMarkersSvg = series.map(s => {
+        const count = Math.min(6, times.length);
+        const parts = [];
+        for (let m = 0; m < count; m += 1) {
+          const i = count === 1 ? 0 : Math.round((m * (times.length - 1)) / (count - 1));
+          const v = s.arr[i];
+          if (!Number.isFinite(v)) continue;
+          const cx = xOf(times[i]);
+          const cy = yOf(v);
+          if (ss) {
+            parts.push(ss.markerSvg(s.marker, cx, cy, { fill: s.color, stroke: 'var(--bg-recessed)', strokeWidth: 1 }, s.isSelected ? 0.95 : 0.8));
+          } else {
+            parts.push(`<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="2.6" fill="${s.color}" stroke="var(--bg-recessed)" stroke-width="1"/>`);
+          }
+        }
+        return parts.join('');
+      }).join('');
+
+      const svgAriaAttrs = snaps.length
+        ? `tabindex="0" role="slider" aria-label="瞬态温度响应曲线时间轴" aria-valuemin="0" aria-valuemax="${Math.max(0, snaps.length - 1)}" aria-valuenow="${activeIdx}" aria-valuetext="${esc(formatTransientScrubValueText(activeSnap, activeIdx, snaps.length))}"`
+        : 'role="img" aria-label="瞬态温度响应曲线"';
+
       return `<div class="th-transient-chart">
         <div class="th-transient-legend">${legendItems}</div>
-        <svg class="th-transient-svg" viewBox="0 0 ${W} ${H}" data-t-min="${tMin}" data-t-max="${tMax}" data-plot-left="${L}" data-plot-width="${pw}" aria-label="瞬态温度响应曲线">
+        <svg class="th-transient-svg" viewBox="0 0 ${W} ${H}" data-t-min="${tMin}" data-t-max="${tMax}" data-plot-left="${L}" data-plot-width="${pw}" ${svgAriaAttrs}>
           ${yTicks.map(v => `<line x1="${L}" y1="${yOf(v).toFixed(1)}" x2="${L + pw}" y2="${yOf(v).toFixed(1)}" stroke="currentColor" stroke-opacity="0.12"/>
             <text x="${L - 4}" y="${(yOf(v) + 3).toFixed(1)}" fill="currentColor" fill-opacity="0.7" text-anchor="end" font-size="11">${fmt(v, 0)}°C</text>`).join('')}
           ${xTicks.map(x => `<text x="${xOf(x.t).toFixed(1)}" y="${H - 6}" fill="currentColor" fill-opacity="0.7" text-anchor="${x.anchor}" font-size="11">${esc(fmtTimeS(x.t))}</text>`).join('')}
-          ${focusLimit ? `<line x1="${L}" y1="${yOf(focusLimit.tjMax).toFixed(1)}" x2="${L + pw}" y2="${yOf(focusLimit.tjMax).toFixed(1)}" stroke="var(--verdict-fail)" stroke-width="1.2" stroke-dasharray="4,3"/>
-            <text x="${L + pw - 4}" y="${Math.max(T + 11, yOf(focusLimit.tjMax) - 3).toFixed(1)}" fill="var(--verdict-fail)" text-anchor="end" font-size="11">${esc(focusLimit.ref)} Tj,max ${fmt(focusLimit.tjMax, 0)}°C</text>` : ''}
+          ${focusLimit ? `<line x1="${L}" y1="${yOf(focusLimit.tjMax).toFixed(1)}" x2="${L + pw}" y2="${yOf(focusLimit.tjMax).toFixed(1)}" stroke="var(--verdict-fail-fg)" stroke-width="1.2" stroke-dasharray="4,3"/>
+            <text x="${L + pw - 4}" y="${Math.max(T + 11, yOf(focusLimit.tjMax) - 3).toFixed(1)}" fill="var(--verdict-fail-fg)" text-anchor="end" font-size="11">${esc(focusLimit.ref)} Tj,max ${fmt(focusLimit.tjMax, 0)}°C</text>` : ''}
           ${peakArr.length === times.length ? `<path d="${pathOf(peakArr)}" fill="none" stroke="var(--text-secondary)" stroke-width="1.2" stroke-dasharray="3,2"/>` : ''}
-          ${series.map(s => `<path d="${pathOf(s.arr)}" fill="none" stroke="${s.color}" stroke-width="${s.isSelected ? '2.2' : '1.5'}"/>`).join('')}
+          ${series.map(s => `<path d="${pathOf(s.arr)}" fill="none" stroke="${s.color}" stroke-width="${s.isSelected ? '2.2' : '1.5'}"${s.dash ? ` stroke-dasharray="${s.dash}"` : ''}/>`).join('')}
+          ${seriesMarkersSvg}
           ${series.filter(s => s.tReach != null && s.tjMax != null).map(s =>
-            `<circle cx="${xOf(s.tReach).toFixed(1)}" cy="${yOf(s.tjMax).toFixed(1)}" r="3.5" fill="var(--verdict-fail)"/>`
+            `<circle cx="${xOf(s.tReach).toFixed(1)}" cy="${yOf(s.tjMax).toFixed(1)}" r="3.5" fill="var(--verdict-fail-fg)"/>`
           ).join('')}
           ${cursorX != null ? `<line class="th-transient-cursor" x1="${cursorX.toFixed(1)}" y1="${T}" x2="${cursorX.toFixed(1)}" y2="${T + ph}" stroke="var(--field-focus)" stroke-width="1.4" stroke-dasharray="2,2"/>` : ''}
         </svg>
@@ -2108,7 +2176,43 @@
         onStatus,
       });
     }
+    function renderSolid3dTable() {
+      const solids = Array.isArray(result?.solid_3d_results) ? result.solid_3d_results : [];
+      const warns = Array.isArray(result?.solid_3d_warnings) ? result.solid_3d_warnings : [];
+      const warnHtml = warns.length
+        ? `<div class="th-3d-warnings"><strong>3D 实体告警 (${warns.length})</strong><ul>${warns.map(w => `<li>${esc(String(w))}</li>`).join('')}</ul></div>`
+        : '';
+      if (!solids.length) {
+        return warnHtml + '<p>' + (busy ? '正在求解 3D 实体温度场…' : '暂无 3D 实体导热结果。请在上方「3D 导热」栏配置 STEP/OBJ 路径或启用 KiCad 封装 3D 发现后重新求解。') + '</p>';
+      }
+      const rowsHtml = solids.map(s => {
+        const names = Array.isArray(s.solid_names) ? s.solid_names.join(', ') : '';
+        const sWarns = Array.isArray(s.warnings) && s.warnings.length ? s.warnings.join('; ') : '—';
+        return `<tr>` +
+          `<td class="th-mono">${esc(s.refdes || '—')}</td>` +
+          `<td>${esc(names || '—')}</td>` +
+          `<td class="th-mono">${Number.isFinite(s.voxel_count) ? s.voxel_count : '—'}</td>` +
+          `<td class="th-mono">${Number.isFinite(s.peak_temp_c) ? fmt(s.peak_temp_c, 2) + ' °C' : '—'}</td>` +
+          `<td class="th-mono">${Number.isFinite(s.mean_temp_c) ? fmt(s.mean_temp_c, 2) + ' °C' : '—'}</td>` +
+          `<td class="th-mono">${Number.isFinite(s.die_peak_temp_c) ? fmt(s.die_peak_temp_c, 2) + ' °C' : '—'}</td>` +
+          `<td class="th-mono">${Number.isFinite(s.pcb_contact_temp_c) ? fmt(s.pcb_contact_temp_c, 2) + ' °C' : '—'}</td>` +
+          `<td class="th-mono">${Number.isFinite(s.pcb_contact_area_mm2) ? fmt(s.pcb_contact_area_mm2, 2) + ' mm²' : '—'}</td>` +
+          `<td class="th-mono">${Number.isFinite(s.heat_to_board_w) ? fmt(s.heat_to_board_w, 3) + ' W' : '—'}</td>` +
+          `<td class="th-mono">${Number.isFinite(s.heat_to_ambient_w) ? fmt(s.heat_to_ambient_w, 3) + ' W' : '—'}</td>` +
+          `<td>${esc(sWarns)}</td>` +
+          `</tr>`;
+      }).join('');
+      return warnHtml +
+        `<table class="th-table"><thead><tr>` +
+        `<th>位号/实体</th><th>几何体</th><th>体素</th><th>峰值温度</th><th>均温</th><th>芯片结温</th><th>PCB 接触温</th><th>接触面积</th><th>导至 PCB</th><th>散至环境</th><th>诊断</th>` +
+        `</tr></thead><tbody>${rowsHtml}</tbody></table>`;
+    }
     function rank() {
+      if (table==='solid3d') {
+        $('thTable').innerHTML=renderSolid3dTable();
+        syncTableExportButtons(false);
+        return;
+      }
       if (table==='transient') {
         $('thTable').innerHTML=renderTransientChart();
         const mountedSvg=$('thTable')?.querySelector('svg.th-transient-svg');
@@ -2260,13 +2364,14 @@
         chList.innerHTML = chassisContacts.length
           ? chassisContacts.map((c, idx) => {
               const rect = Array.isArray(c.rect_mm) ? c.rect_mm : [0, 0, 10, 10];
+              const chName = c.name || `CH${idx+1}`;
               return `<div class="th-bc-row" data-chassis-idx="${idx}">` +
-                `<input type="text" data-ch-field="name" value="${esc(c.name || `CH${idx+1}`)}" aria-label="名称" placeholder="名称">` +
+                `<input type="text" data-ch-field="name" value="${esc(chName)}" aria-label="名称" placeholder="名称">` +
                 `<input type="text" data-ch-field="layer" value="${esc(c.layer || 'BottomLayer')}" aria-label="层" placeholder="BottomLayer">` +
                 `<input type="text" data-ch-field="rect_mm" value="${esc(rect.join(','))}" aria-label="矩形 cx,cy,w,h (mm)" placeholder="cx,cy,w,h">` +
                 `<input type="number" step="any" min="0.000001" data-ch-field="r_tim_m2k_per_w" value="${c.r_tim_m2k_per_w ?? ''}" aria-label="R_tim (m²K/W)" placeholder="R_tim">` +
                 `<input type="number" step="any" min="-270" max="500" data-ch-field="sink_temp_c" value="${c.sink_temp_c ?? 25}" aria-label="冷板温度 °C" placeholder="°C">` +
-                `<button class="btn btn-xs" type="button" data-del-chassis="${idx}">×</button>` +
+                `<button class="btn btn-xs" type="button" data-del-chassis="${idx}" aria-label="删除机壳接触 ${esc(chName)}" title="删除机壳接触 ${esc(chName)}"><span aria-hidden="true">×</span></button>` +
                 `</div>`;
             }).join('')
           : '<small>未配置机壳/冷板接触。</small>';
@@ -2284,7 +2389,7 @@
                 `<input type="number" step="any" min="0.1" data-cl-field="strip_width_mm" value="${c.strip_width_mm ?? 2}" aria-label="宽度 mm" placeholder="宽 mm">` +
                 `<input type="number" step="any" min="-270" max="500" data-cl-field="temperature_c" value="${c.temperature_c ?? 25}" aria-label="夹持温度 °C" placeholder="°C">` +
                 `<input type="text" data-cl-field="layers" value="${esc(layersStr)}" aria-label="层(留空全部)" placeholder="全部层">` +
-                `<button class="btn btn-xs" type="button" data-del-clamp="${idx}">×</button>` +
+                `<button class="btn btn-xs" type="button" data-del-clamp="${idx}" aria-label="删除板边夹持 #${idx + 1}" title="删除板边夹持 #${idx + 1}"><span aria-hidden="true">×</span></button>` +
                 `</div>`;
             }).join('')
           : '<small>未配置板边等温夹持。</small>';
@@ -2305,8 +2410,21 @@
       if ($('thInitialTempWrap')) $('thInitialTempWrap').hidden=($('thInitialState')?.value || 'ambient')!=='scalar';
       if ($('thTabTransient')) $('thTabTransient').hidden=!isTr && result?.mode!=='transient';
       if (!isTr && result?.mode!=='transient' && table==='transient') table='rank';
+      const hasSolid3d = Boolean(
+        (Array.isArray(result?.solid_3d_results) && result.solid_3d_results.length) ||
+        (Array.isArray(result?.solid_3d_warnings) && result.solid_3d_warnings.length)
+      );
+      if ($('thTabSolid3d')) $('thTabSolid3d').hidden=!hasSolid3d;
+      if (!hasSolid3d && table==='solid3d') table='rank';
+      if ($('th3dSummary')) {
+        const sCount = Array.isArray(result?.solid_3d_results) ? result.solid_3d_results.length : 0;
+        const wCount = Array.isArray(result?.solid_3d_warnings) ? result.solid_3d_warnings.length : 0;
+        $('th3dSummary').textContent = (hasSolid3d && !resultStale && !state.boardDirty)
+          ? `已耦合 ${sCount} 个 3D 实体${wCount ? ` · ${wCount} 条告警` : ''}`
+          : '';
+      }
       // Catalog loading restores board-specific defaults. Do not accept edits it would overwrite.
-      for (const field of root().querySelectorAll('.th-controls input, .th-controls select, #thForcedBar input, #thForcedBar select, #thTransientBar input, #thTransientBar select, #thPhysics input')) {
+      for (const field of root().querySelectorAll('.th-controls input, .th-controls select, #thForcedBar input, #thForcedBar select, #thTransientBar input, #thTransientBar select, #th3dBar input, #thPhysics input')) {
         /** @type {HTMLInputElement | HTMLSelectElement} */ (field).disabled = !scene;
       }
       if ($('thMeshCheck') && isTr) /** @type {HTMLInputElement} */ ($('thMeshCheck')).disabled = true;
@@ -2434,6 +2552,17 @@
           'psi_jt_c_per_w','psi_jb_c_per_w','heatsink_rth_c_per_w','tj_max_c']) {
           if (s[k] != null && Number.isFinite(Number(s[k])) && Number(s[k]) > 0) out[k] = Number(s[k]);
         }
+        if (!s.heatsink_rth_manual && Number(s.heatsink_fin_height_mm) > 0) {
+          for (const k of [
+            'heatsink_fin_height_mm',
+            'heatsink_fin_density_per_cm',
+            'heatsink_conductivity_w_per_mk',
+            'heatsink_base_thickness_mm',
+            'heatsink_fin_thickness_mm',
+          ]) {
+            if (s[k] != null && Number.isFinite(Number(s[k])) && Number(s[k]) > 0) out[k] = Number(s[k]);
+          }
+        }
         if (s.interconnect_mode === 'auto' || s.interconnect_mode === 'legacy_2r') {
           out.interconnect_mode = s.interconnect_mode;
         }
@@ -2505,6 +2634,31 @@
       }
       if (edgeClamps.length) {
         req.edge_clamps=structuredClone(edgeClamps);
+      }
+      const stepPath = String(/** @type {HTMLInputElement | null} */ ($('thStepPath'))?.value || '').trim();
+      const objPath = String(/** @type {HTMLInputElement | null} */ ($('thObjPath'))?.value || '').trim();
+      const discoverKicad = Boolean(/** @type {HTMLInputElement | null} */ ($('thDiscoverKicad'))?.checked);
+      const kicadDirsRaw = String(/** @type {HTMLInputElement | null} */ ($('thKicad3dDirs'))?.value || '').trim();
+      if (stepPath) req.step_path = stepPath;
+      if (objPath) req.obj_path = objPath;
+      if (discoverKicad) req.discover_kicad_models = true;
+      if (kicadDirsRaw) {
+        const dirs = kicadDirsRaw.split(',').map(s => s.trim()).filter(Boolean);
+        if (dirs.length) req.kicad_3dmodel_dirs = dirs;
+      }
+      const timThick = optNum('thTimThickMm');
+      const timK = optNum('thTimK');
+      if (timThick != null || timK != null) {
+        if (timThick != null && (!Number.isFinite(timThick) || timThick < 0 || timThick > 50)) {
+          throw new Error('TIM 厚度需在 0 ~ 50 mm 之间。');
+        }
+        if (timK != null && (!Number.isFinite(timK) || timK <= 0 || timK > 500)) {
+          throw new Error('TIM 导热系数需在 0 ~ 500 W/(m·K) 之间。');
+        }
+        req.solid_3d_tim = {
+          thickness_mm: timThick ?? 0,
+          k_w_per_mk: timK ?? 3.0,
+        };
       }
       if (conv==='forced' || conv==='constant') {
         if (conv==='forced') {
@@ -2916,7 +3070,11 @@
         render();
         return;
       }
-      if (['thDurationS','thNSteps','thInitialState','thInitialTempC','thSnapshots'].includes(input.id)) {
+      if (['thStepPath','thObjPath','thDiscoverKicad','thKicad3dDirs','thTimThickMm','thTimK'].includes(input.id)) {
+        afterParamEdit();
+        return;
+      }
+      if (input.id==='thDurationS' || ['thNSteps','thInitialState','thInitialTempC','thSnapshots'].includes(input.id)) {
         if ($('thTransientPreset')) $('thTransientPreset').value='custom';
         afterParamEdit();
         if (input.id==='thInitialState') render();
@@ -3352,7 +3510,7 @@
       if (!eligible.length) return;
       const activeRefs=new Set(eligible.map(d=>d.ref));
       const other=(state.devicePowers||[]).filter(d=>!activeRefs.has(d.refdes));
-      state.devicePowers=other.concat(eligible.map(d=>{
+      const nextDevicePowers=other.concat(eligible.map(d=>{
         const s=d.spec;
         const previous=(state.devicePowers || []).find(row=>row.refdes===s.refdes);
         const out={refdes:s.refdes,dissipation_w:String(s.dissipation_w),
@@ -3385,13 +3543,21 @@
         }
         return out;
       }));
+      const intentPatch = {
+        devicePowers: nextDevicePowers,
+        intentDirty: true,
+        paramsEditedSinceSolve: true,
+      };
       const amb = $('thAmbient')?.valueAsNumber;
       if (Number.isFinite(amb)) {
-        if (state.intentData && typeof state.intentData === 'object') state.intentData.ambient_temp_c = amb;
+        if (state.intentData && typeof state.intentData === 'object') {
+          intentPatch.intentData = Object.assign({}, state.intentData, { ambient_temp_c: amb });
+        }
+        AppStore.patchIntent(intentPatch);
         syncAmbientToPhysics();
+      } else {
+        AppStore.patchIntent(intentPatch);
       }
-      state.intentDirty=true;
-      state.paramsEditedSinceSolve=true;
       if (typeof syncPhysicsParamStaleTag === 'function') syncPhysicsParamStaleTag();
       updateIntentToggleLabel(); renderDevicePowerEditor();
       close();
@@ -3453,6 +3619,18 @@
         if (updated) afterParamEdit();
       };
       $('thReset').onclick=reset;
+      if ($('th3dToggle')) {
+        $('th3dToggle').onclick = () => {
+          const bar = $('th3dBar');
+          const btn = $('th3dToggle');
+          if (!bar || !btn) return;
+          const open = bar.hidden;
+          bar.hidden = !open;
+          btn.setAttribute('aria-expanded', String(open));
+          btn.textContent = open ? '3D 导热 ▴' : '3D 导热 ▾';
+          redrawThermalLayout();
+        };
+      }
       if ($('thExportPng')) $('thExportPng').onclick=()=>exportThermalHeatmapPng();
       if ($('thExportReport') && $('thReportExportMenu') && typeof PhysicsExport !== 'undefined' && PhysicsExport?.bindReportExportMenu) {
         PhysicsExport.bindReportExportMenu({
@@ -3558,6 +3736,28 @@
         });
         stopScrubPlay({ settle: false });
         setScrubIndex(bestIdx, { scrubbing: false });
+      });
+      $('thTable')?.addEventListener('keydown', ev => {
+        const target = ev.target instanceof Element ? ev.target : null;
+        const svg = target ? /** @type {SVGElement | null} */ (target.closest('.th-transient-svg')) : null;
+        if (!svg) return;
+        const snaps = result?.mode === 'transient' && Array.isArray(result.transient?.snapshots)
+          ? result.transient.snapshots
+          : [];
+        if (!snaps.length) return;
+        const cur = transientSnapIdx >= 0 && transientSnapIdx < snaps.length ? transientSnapIdx : snaps.length - 1;
+        const pageStep = Math.max(1, Math.round(snaps.length / 4));
+        let next = null;
+        if (ev.key === 'ArrowLeft') next = cur - 1;
+        else if (ev.key === 'ArrowRight') next = cur + 1;
+        else if (ev.key === 'Home') next = 0;
+        else if (ev.key === 'End') next = snaps.length - 1;
+        else if (ev.key === 'PageUp') next = cur + pageStep;
+        else if (ev.key === 'PageDown') next = cur - pageStep;
+        if (next === null) return;
+        ev.preventDefault();
+        stopScrubPlay();
+        setScrubIndex(next);
       });
       $('thFold').onclick=()=>{
         const folded=root().querySelector('.th-grid').classList.toggle('folded');

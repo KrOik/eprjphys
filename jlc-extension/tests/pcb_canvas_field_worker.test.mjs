@@ -4,7 +4,12 @@ import { transformSync } from 'esbuild';
 import { expect, test, vi } from 'vitest';
 
 const read = name => readFileSync(new URL('../iframe/src/' + name, import.meta.url), 'utf8');
-const canvasFiles = ['core_utils.js', 'pcb_canvas_palette.js', 'pcb_canvas_field.js', 'pcb_canvas_field_worker.js', 'pcb_canvas_render.js', 'pcb_canvas_engine.js'];
+const canvasFiles = [
+  'core_utils.js', 'pcb_canvas_palette.js', 'pcb_canvas_field.js', 'pcb_canvas_field_worker.js',
+  'pcb_canvas_spatial.js', 'pcb_canvas_render_field.js', 'pcb_canvas_render_board.js',
+  'pcb_canvas_render_copper.js', 'pcb_canvas_render_components.js', 'pcb_canvas_render_overlays.js',
+  'pcb_canvas_render.js', 'pcb_canvas_engine.js',
+];
 const scripts = canvasFiles.map(f => read('js/' + f)).join('\n');
 const { code } = transformSync(scripts, { minifyWhitespace: true, charset: 'utf8', legalComments: 'none' });
 

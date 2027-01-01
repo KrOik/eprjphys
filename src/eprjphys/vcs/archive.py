@@ -49,6 +49,8 @@ SNAPSHOT_SCHEMA_VERSION: str = "eprjphys/vcs-snapshot/v1"
 _HASH_CHUNK_BYTES: int = 64 * 1024
 _JLC_SUFFIXES: frozenset[str] = frozenset({".epro2", ".zip", ".epcb2", ".epru"})
 _KICAD_SUFFIXES: frozenset[str] = frozenset({".kicad_pcb", ".kicad_pro"})
+_IPC2581_SUFFIXES: frozenset[str] = frozenset({".xml", ".cvg"})
+_ODBPP_SUFFIXES: frozenset[str] = frozenset({".tgz", ".tar.gz"})
 
 _CANONICAL_VOLATILE_KEYS: frozenset[str] = frozenset(
     {
@@ -463,7 +465,12 @@ def _scan_jlc_metadata(
 
 
 def _detect_source_format(target: Path, board: BoardGeometry) -> str:
-    suffix = target.suffix.lower()
+    low_name = target.name.lower()
+    suffix = ".tar.gz" if low_name.endswith(".tar.gz") else target.suffix.lower()
+    if board.source_eda == "ipc2581" or suffix in _IPC2581_SUFFIXES:
+        return "ipc2581"
+    if board.source_eda == "odbpp" or suffix in _ODBPP_SUFFIXES:
+        return "odbpp"
     if board.source_eda == "kicad" or suffix in _KICAD_SUFFIXES:
         return "kicad-pcb"
     if target.is_dir():
@@ -480,11 +487,18 @@ def _detect_source_format(target: Path, board: BoardGeometry) -> str:
 
 
 def _is_jlc_source(target: Path, board: BoardGeometry) -> bool:
-    if board.source_eda == "kicad" or target.suffix.lower() in _KICAD_SUFFIXES:
+    low_name = target.name.lower()
+    suffix = ".tar.gz" if low_name.endswith(".tar.gz") else target.suffix.lower()
+    if (
+        board.source_eda in {"kicad", "ipc2581", "odbpp"}
+        or suffix in _KICAD_SUFFIXES
+        or suffix in _IPC2581_SUFFIXES
+        or suffix in _ODBPP_SUFFIXES
+    ):
         return False
     if target.is_dir():
         return any(target.rglob("*.epcb2")) or any(target.rglob("*.epru"))
-    return target.suffix.lower() in _JLC_SUFFIXES or board.source_eda.startswith("jlc")
+    return suffix in _JLC_SUFFIXES or board.source_eda.startswith("jlc")
 
 
 def _via_layer_span(

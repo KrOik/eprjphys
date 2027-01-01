@@ -258,10 +258,6 @@
       return null;
     }
 
-    function getStateSafe() {
-      return typeof state !== 'undefined' && state ? state : null;
-    }
-
     function getFallbackLayoutLimitsWithOta() {
       const base = FALLBACK_LAYOUT_LIMITS.map((item) => Object.assign({}, item));
       if (typeof EpOtaCatalogs === 'undefined' || !EpOtaCatalogs || typeof EpOtaCatalogs.getDomain !== 'function') {
@@ -347,14 +343,6 @@
           }
         },
       });
-    }
-
-    function deepClone(obj) {
-      try {
-        return JSON.parse(JSON.stringify(obj));
-      } catch (_e) {
-        return obj;
-      }
     }
 
     const gateNodes = GATE_GROUPS.map((group) => ({

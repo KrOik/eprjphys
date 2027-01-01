@@ -26,7 +26,7 @@
 #thEmissivity { width:52px; }
 #thermalStudy input[type=checkbox] { margin:0; accent-color:var(--accent); }
 #thermalStudy label { display:inline-flex; align-items:center; gap:5px; white-space:nowrap; }
-#thermalStudy button:not(.btn) { background:transparent; border:0; cursor:pointer; padding:4px 6px; border-radius:var(--radius); }
+#thermalStudy button:not(.btn) { background:transparent; border:0; cursor:pointer; padding:4px 6px; border-radius:var(--radius); min-width:var(--target-min); min-height:var(--target-min); }
 #thermalStudy button:not(.btn):hover { background:var(--bg-control-hover); }
 #thermalStudy button:disabled { opacity:.5; cursor:default; }
 #thermalStudy small { font-size:var(--fs-meta); color:var(--text-secondary); line-height:1.5; }
@@ -60,6 +60,22 @@
 .th-transient-bar strong { color:var(--text-primary); }
 .th-transient-bar input[type=number] { width:64px; }
 .th-transient-bar .th-forced-h { color:var(--accent-fg); font-family:var(--font-mono); }
+.th-3d-bar {
+  display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp-2);
+  padding:4px var(--sp-2); flex:none;
+  border-bottom:1px solid var(--border-seam); background:var(--bg-header);
+  font-size:var(--fs-meta); color:var(--text-secondary);
+}
+.th-3d-bar strong { color:var(--text-primary); }
+.th-3d-bar input[type=text] { width:136px; }
+.th-3d-bar input[type=number] { width:56px; }
+.th-3d-bar .th-forced-h { color:var(--accent-fg); font-family:var(--font-mono); }
+.th-3d-warnings {
+  margin:0 0 6px; padding:6px 8px; border-radius:var(--radius);
+  background:rgba(245, 158, 11, 0.12); border:1px solid rgba(245, 158, 11, 0.35);
+  color:var(--text-primary); font-size:var(--fs-meta);
+}
+.th-3d-warnings ul { margin:4px 0 0 16px; padding:0; }
 .th-scrubber-bar {
   display:flex; align-items:center; gap:var(--sp-2);
   padding:4px var(--sp-2); flex:none;
@@ -89,8 +105,14 @@
 .th-transient-legend .th-lg-dot {
   width:8px; height:8px; border-radius:50%; display:inline-block;
 }
+.th-lg-swatch {
+  display:inline-block; vertical-align:middle; flex:none;
+}
 .th-transient-svg {
   width:100%; flex:1; min-height:96px; max-height:140px; display:block; cursor:crosshair;
+}
+.th-transient-svg:focus-visible {
+  outline:none; box-shadow:var(--int-focus-ring); border-radius:var(--radius);
 }
 .th-hs-box {
   display:flex; flex-direction:column; gap:6px;
@@ -375,6 +397,21 @@
 }
 #thermalStudy .th-pin-del {
   padding:0 3px; line-height:1.2; color:var(--text-secondary);
+  min-width:var(--target-min); min-height:var(--target-min);
+  display:inline-flex; align-items:center; justify-content:center;
+}
+.th-section-legend {
+  display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp-2);
+  padding:4px var(--sp-2);
+  border-bottom:1px solid var(--border-subtle);
+  background:var(--bg-header);
+  font-size:var(--fs-meta); color:var(--text-secondary);
+}
+.th-section-legend .th-lg-item {
+  display:inline-flex; align-items:center; gap:4px; white-space:nowrap;
+}
+.th-section-legend .th-lg-item.is-active {
+  color:var(--text-primary); font-weight:var(--fw-strong);
 }
 .th-section-body {
   position:relative; height:148px; width:100%; background:var(--bg-recessed);

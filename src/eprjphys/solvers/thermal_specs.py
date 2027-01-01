@@ -21,7 +21,6 @@ from eprjphys.core.units import (
 )
 from eprjphys.core.units import mm_to_m
 from eprjphys.solvers.dc_ir_25d import DcIr25DResult
-from eprjphys.solvers.thermal_3d_mesh_voxel import Solid3DThermalResult as MeshSolid3DThermalResult
 from eprjphys.solvers.thermal_3d_voxel import Solid3DThermalResult
 from eprjphys.solvers.via_check import ViaCheckReport
 
@@ -871,8 +870,12 @@ class Thermal25DResult:
     solid_convection_heat_w: float = 0.0
     solid_radiation_heat_w: float = 0.0
     solid_fixed_bc_heat_w: float = 0.0
-    solid_3d_results: list[MeshSolid3DThermalResult] = field(default_factory=list)
     solid_3d_warnings: tuple[str, ...] = ()
+
+    @property
+    def solid_3d_results(self) -> list[Solid3DThermalResult]:
+        """Backward-compatible list view of device-scoped 3D voxel results."""
+        return [res for res in self.solid_results.values() if res.refdes]
 
     def layer_temperature(self, layer: str) -> np.ndarray:
         return self.temperature_c[self.layer_names.index(layer)]

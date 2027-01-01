@@ -54,7 +54,18 @@ MAX_BODY_BYTES: int = 256 * 1024 * 1024  # 256 MiB
 
 
 ALLOWED_EXTENSIONS: frozenset[str] = frozenset(
-    {".epro2", ".eprj3", ".epcb2", ".epru", ".kicad_pcb", ".zip"}
+    {
+        ".epro2",
+        ".eprj3",
+        ".epcb2",
+        ".epru",
+        ".kicad_pcb",
+        ".xml",
+        ".cvg",
+        ".tgz",
+        ".tar.gz",
+        ".zip",
+    }
 )
 
 KICAD_SIDECAR_EXTENSIONS: frozenset[str] = frozenset({".kicad_pro", ".kicad_sch"})
@@ -713,8 +724,17 @@ def _parse_bounded_int(raw: Any, name: str, *, min_val: int, max_val: int) -> in
     return val
 
 
+def extract_upload_suffix(basename: str) -> tuple[str, str]:
+    """Return `(stem, lower_suffix)` preserving compound `.tar.gz` extensions."""
+    low = basename.lower()
+    if low.endswith(".tar.gz"):
+        return basename[:-7], ".tar.gz"
+    p = Path(basename)
+    return p.stem, p.suffix.lower()
+
+
 def _sanitize_upload_filename(raw_name: Any) -> str:
-    """Strip path components and enforce allowed JLC EDA file extensions."""
+    """Strip path components and enforce allowed PCB / manufacturing file extensions."""
     if raw_name is not None and not isinstance(raw_name, str):
         raise BridgeValidationError(
             "Uploaded filename must be a string.",
@@ -724,7 +744,7 @@ def _sanitize_upload_filename(raw_name: Any) -> str:
     basename = Path(candidate).name if candidate else "board.epro2"
     if basename in {"", ".", ".."}:
         raise BridgeValidationError("Uploaded filename is invalid.", error_code="INVALID_FILE")
-    suffix = Path(basename).suffix.lower()
+    raw_stem, suffix = extract_upload_suffix(basename)
     if suffix not in ALLOWED_EXTENSIONS:
         allowed = ", ".join(sorted(ALLOWED_EXTENSIONS))
         raise BridgeValidationError(
@@ -732,7 +752,7 @@ def _sanitize_upload_filename(raw_name: Any) -> str:
             error_code="INVALID_FILE",
         )
     # Allow only safe ASCII/word/dot/dash/space characters inside temp directory.
-    safe_stem = "".join(ch if (ch.isalnum() or ch in "._- ") else "_" for ch in Path(basename).stem)
+    safe_stem = "".join(ch if (ch.isalnum() or ch in "._- ") else "_" for ch in raw_stem)
     safe_stem = safe_stem.strip(" .") or "board"
     return f"{safe_stem}{suffix}"
 

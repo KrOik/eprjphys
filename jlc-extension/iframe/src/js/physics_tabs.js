@@ -22,7 +22,8 @@
 
   function issueFilterState(tab, netName) {
     const scope = JSON.stringify([state.boardToken, state.geometryHash, tab === 'overview' ? netName : '']);
-    const filters = state.issueFilters || (state.issueFilters = {});
+    if (!state.issueFilters) AppStore.patchUi({ issueFilters: {} }, { silent: true });
+    const filters = state.issueFilters;
     if (filters[tab]?.scope !== scope) filters[tab] = { scope, kind: '', net: '', q: '', severity: '' };
     return filters[tab];
   }
@@ -301,7 +302,7 @@
     const btnSafe = body.querySelector('#btnSceConfirmSafe');
     if (btnSafe) {
       btnSafe.addEventListener('click', () => {
-        state.envelopeQuestionDismissed = true;
+        AppStore.patchUi({ envelopeQuestionDismissed: true }, { silent: true });
         renderRightPane();
         showBanner('已收起提示，未更改负载或判定。', 'info');
       });
@@ -332,7 +333,7 @@
     body.scrollTop = 0;
     if (first) first.click();
     else {
-      state.activeTarget = null;
+      AppStore.patchUi({ activeTarget: null }, { silent: true });
       AppStore.clearSelection('physics');
       scheduleHeatmapRender();
     }
@@ -610,13 +611,13 @@
         if (previewAll) previewAll.addEventListener('click', () =>
           openSelectedRepairs((state.analysis.patches || []).filter(isPatchPreviewable), true));
         bindIssueFilters(body, filter, reset => {
-          if (reset) state.overviewFindingFilter = 'all';
+          if (reset) AppStore.patchUi({ overviewFindingFilter: 'all' }, { silent: true });
           renderRightPane();
           focusFirstOverviewRow();
         });
         body.querySelectorAll('.overview-filter-pill').forEach((btn) => {
           btn.addEventListener('click', () => {
-            state.overviewFindingFilter = btn.getAttribute('data-overview-filter') || 'all';
+            AppStore.patchUi({ overviewFindingFilter: btn.getAttribute('data-overview-filter') || 'all' }, { silent: true });
             filter.kind = filter.net = '';
             renderRightPane();
             focusFirstOverviewRow();
@@ -2166,19 +2167,21 @@
     const btnJointToggle = $('btnJointToggle');
     if (btnJointToggle) {
       btnJointToggle.addEventListener('click', () => {
-        state.jointDrawerOpen = !state.jointDrawerOpen;
+        AppStore.patchUi({ jointDrawerOpen: !state.jointDrawerOpen }, { silent: true });
         renderRightPane();
       });
     }
     const btnJointCollapse = $('btnJointCollapse');
     if (btnJointCollapse) {
       btnJointCollapse.addEventListener('click', () => {
-        state.jointDrawerOpen = false;
+        AppStore.patchUi({ jointDrawerOpen: false }, { silent: true });
         renderRightPane();
       });
     }
     const syncJointForm = () => {
-      if (!state.jointSynthForm) state.jointSynthForm = { K: 2, W: 2, M: 1, dropMv: '', includeReturnDc: false, includePdn: true };
+      if (!state.jointSynthForm) {
+        AppStore.patchUi({ jointSynthForm: { K: 2, W: 2, M: 1, dropMv: '', includeReturnDc: false, includePdn: true } }, { silent: true });
+      }
       const f = state.jointSynthForm;
       if ($('jointBudgetK')) f.K = $('jointBudgetK').value;
       if ($('jointBudgetW')) f.W = $('jointBudgetW').value;
@@ -2232,7 +2235,7 @@
     }
     body.querySelectorAll('.btn-clear-joint').forEach((b) => {
       b.addEventListener('click', () => {
-        state.jointSynthesisResult = null;
+        AppStore.patchAnalysis({ jointSynthesisResult: null });
         renderRightPane();
         scheduleHeatmapRender();
       });
@@ -2279,7 +2282,7 @@
             matched += 1;
           }
         }
-        state.patchApplyConfirmPending = false;
+        AppStore.patchUi({ patchApplyConfirmPending: false }, { silent: true });
         renderRightPane();
         scheduleHeatmapRender();
         if (matched > 0) {
@@ -2361,21 +2364,21 @@
     if (btnTx) {
       // Step 1 of 2: reveal the inline confirmation; the board is only touched on 确认修改.
       btnTx.addEventListener('click', () => {
-        state.patchApplyConfirmPending = true;
+        AppStore.patchUi({ patchApplyConfirmPending: true }, { silent: true });
         renderRightPane();
       });
     }
     const btnTxConfirm = $('btnConfirmApplyTransaction');
     if (btnTxConfirm) {
       btnTxConfirm.addEventListener('click', () => {
-        state.patchApplyConfirmPending = false;
+        AppStore.patchUi({ patchApplyConfirmPending: false }, { silent: true });
         handleApplySelectedPatches();
       });
     }
     const btnTxCancel = $('btnCancelApplyTransaction');
     if (btnTxCancel) {
       btnTxCancel.addEventListener('click', () => {
-        state.patchApplyConfirmPending = false;
+        AppStore.patchUi({ patchApplyConfirmPending: false }, { silent: true });
         renderRightPane();
       });
     }
@@ -2388,14 +2391,13 @@
     });
     body.querySelectorAll('.btn-clear-dcstudy').forEach((b) => {
       b.addEventListener('click', () => {
-        state.dcViaStudyResult = null;
+        AppStore.patchAnalysis({ dcViaStudyResult: null });
         renderRightPane();
       });
     });
     body.querySelectorAll('.btn-clear-whatif').forEach((b) => {
       b.addEventListener('click', () => {
-        state.whatIfResult = null;
-        state.whatIfStale = false;
+        AppStore.patchAnalysis({ whatIfResult: null, whatIfStale: false });
         renderRightPane();
       });
     });
@@ -2405,16 +2407,18 @@
         const pid = chk.getAttribute('data-pid');
         if (chk.checked) state.selectedPatchIds.add(pid);
         else state.selectedPatchIds.delete(pid);
-        state.dcViaStudyResult = null;
+        const selPatch = { dcViaStudyResult: null };
         if ($('dcViaStudyCard')) $('dcViaStudyCard').remove();
-        if (state.whatIfResult) state.whatIfStale = true;
+        if (state.whatIfResult) selPatch.whatIfStale = true;
         if (state.patchApplyConfirmPending) {
           // Selection changed under an open confirmation: close it so the summary is never stale.
-          state.patchApplyConfirmPending = false;
+          selPatch.patchApplyConfirmPending = false;
+          AppStore.patchAnalysis(selPatch, { silent: true });
           renderRightPane();
           scheduleHeatmapRender();
           return;
         }
+        AppStore.patchAnalysis(selPatch, { silent: true });
         // Update count, buttons & canvas overlay in-place without rebuilding DOM (preserves scroll position)
         updatePatchSelectionToolbarInPlace();
         scheduleHeatmapRender();

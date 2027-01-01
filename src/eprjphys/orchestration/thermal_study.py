@@ -109,9 +109,6 @@ from eprjphys.orchestration.thermal_study_cache import (
     _pinout_digest,
     _trial_copper_fill,
     cached_thermal_catalog,
-    cached_thermal_trial,
-    clear_thermal_study_cache,
-    compute_thermal_scenario_key,
 )
 from eprjphys.orchestration.thermal_trial_runner import (
     _MIB,
@@ -124,6 +121,9 @@ from eprjphys.orchestration.thermal_trial_runner import (
     _thermal_workspace,
     _ThermalMemoryLimit,
     _trial_heat_sources,
+    cached_thermal_trial,
+    clear_thermal_study_cache,
+    compute_thermal_scenario_key,
     prepare_thermal_3d_solids,
     thermal_trial,
 )

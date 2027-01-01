@@ -23,7 +23,7 @@
 
     const LARGE_CANONICAL_LIMIT_BYTES = 2 * 1024 * 1024;
     const BASE64_CHUNK_BYTES = 12288;
-    const EXPORT_EXT_RE = /\.(?:epro2|epcb2|epru|eprj3|kicad_pcb|kicad_pro|kicad_sch|zip)$/i;
+    const EXPORT_EXT_RE = /\.(?:epro2|epcb2|epru|eprj3|kicad_pcb|kicad_pro|kicad_sch|xml|cvg|tgz|tar\.gz|zip)$/i;
     const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:49620';
     const OFFICIAL_RELEASE_KEY_ID = '0de81f3d7120800d';
     const LOOPBACK_ORIGIN_RE = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?\/?$/i;
@@ -328,25 +328,25 @@
       return null;
     }
 
-    function sameEditorSourceStreamingStep(a, b, state, maxChars) {
-      let ca = state.ca;
-      let cb = state.cb;
-      let compared = state.compared;
+    function sameEditorSourceStreamingStep(a, b, cursorState, maxChars) {
+      let ca = cursorState.ca;
+      let cb = cursorState.cb;
+      let compared = cursorState.compared;
       const startCa = ca;
       const startCb = cb;
       while (true) {
         const ra = nextNonVolatileLine(a, ca);
         const rb = nextNonVolatileLine(b, cb);
         if (!ra && !rb) {
-          state.ca = ca;
-          state.cb = cb;
-          state.compared = compared;
+          cursorState.ca = ca;
+          cursorState.cb = cb;
+          cursorState.compared = compared;
           return { done: true, result: compared > 0 };
         }
         if (!ra || !rb) {
-          state.ca = ca;
-          state.cb = cb;
-          state.compared = compared;
+          cursorState.ca = ca;
+          cursorState.cb = cb;
+          cursorState.compared = compared;
           return { done: true, result: false };
         }
         ca = ra.next;
@@ -364,9 +364,9 @@
           }
         }
         if (maxChars > 0 && ((ca - startCa) >= maxChars || (cb - startCb) >= maxChars)) {
-          state.ca = ca;
-          state.cb = cb;
-          state.compared = compared;
+          cursorState.ca = ca;
+          cursorState.cb = cb;
+          cursorState.compared = compared;
           return { done: false, result: null };
         }
       }

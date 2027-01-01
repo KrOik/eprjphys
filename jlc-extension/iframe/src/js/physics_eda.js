@@ -39,7 +39,7 @@
 
   async function handleClearHighlightClick() {
     await clearEdaHighlights();
-    state.activeTarget = null;
+    AppStore.patchUi({ activeTarget: null }, { silent: true });
     syncActiveRowHighlight();
     scheduleHeatmapRender();
     showBanner('已清除画布网络高亮与当前定位标记。', 'info');
@@ -62,7 +62,7 @@
     const layers = physicsLayerNames(currentPcbScene(), state.analysis.heatmaps || []);
     const found = layers.find(layer => endpoints.some(ep => layerNamesMatch(ep, layer)));
     if (found) {
-      state.activeLayer = found;
+      AppStore.patchCanvas({ activeLayer: found }, { silent: true });
       renderLayerTabs();
     }
   }
@@ -161,19 +161,21 @@
         switchLayerIfAvailable(m.layer);
       }
 
-      state.activeTarget = {
-        id: m.targetId || null,
-        kind: m.kind || null,
-        net: net || '',
-        layer: m.layer || null,
-        xMm: Number.isFinite(xMmNum) ? xMmNum : null,
-        yMm: Number.isFinite(yMmNum) ? yMmNum : null,
-        xMil: Number.isFinite(xMilNum) ? xMilNum : null,
-        yMil: Number.isFinite(yMilNum) ? yMilNum : null,
-        bboxMm: Array.isArray(m.bboxMm) ? m.bboxMm.slice() : null,
-        refdes: m.refdes || (Array.isArray(m.refdesList) ? m.refdesList[0] : null) || null,
-        label: m.label || net || '目标位置',
-      };
+      AppStore.patchUi({
+        activeTarget: {
+          id: m.targetId || null,
+          kind: m.kind || null,
+          net: net || '',
+          layer: m.layer || null,
+          xMm: Number.isFinite(xMmNum) ? xMmNum : null,
+          yMm: Number.isFinite(yMmNum) ? yMmNum : null,
+          xMil: Number.isFinite(xMilNum) ? xMilNum : null,
+          yMil: Number.isFinite(yMilNum) ? yMilNum : null,
+          bboxMm: Array.isArray(m.bboxMm) ? m.bboxMm.slice() : null,
+          refdes: m.refdes || (Array.isArray(m.refdesList) ? m.refdesList[0] : null) || null,
+          label: m.label || net || '目标位置',
+        },
+      }, { silent: true });
       syncActiveRowHighlight();
       // Auto-zoom & center the panel's 2D PCB canvas synchronously BEFORE any host fold/hide.
       if (typeof focusPcbCanvasAt === 'function' && Number.isFinite(xMmNum) && Number.isFinite(yMmNum)) {
@@ -386,16 +388,18 @@
     if (o.mode === 'internal') {
       const layer = o.layer || item.layer || item.start_layer || null;
       if (layer) switchLayerIfAvailable(layer);
-      state.activeTarget = {
-        id: o.targetId || item.id || item.patch_id || item.via_id || null,
-        net: net || '',
-        layer,
-        xMm,
-        yMm,
-        xMil,
-        yMil,
-        label: o.label || item.headline || item.title || item.kind_label || item.rule || net || '目标位置',
-      };
+      AppStore.patchUi({
+        activeTarget: {
+          id: o.targetId || item.id || item.patch_id || item.via_id || null,
+          net: net || '',
+          layer,
+          xMm,
+          yMm,
+          xMil,
+          yMil,
+          label: o.label || item.headline || item.title || item.kind_label || item.rule || net || '目标位置',
+        },
+      }, { silent: true });
       syncActiveRowHighlight();
       if (typeof focusPcbCanvasAt === 'function' && xMm != null && yMm != null) {
         focusPcbCanvasAt(xMm, yMm, o.focusSpanMm || 12.0);

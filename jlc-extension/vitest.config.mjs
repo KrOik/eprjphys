@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -111,7 +111,7 @@ const groups = {
   },
   'panel:thermal': {
     files: ['core_state', 'shell_chrome', 'intent_presets', 'physics_intent', 'physics_heatmap_overlays', 'physics_thermal'],
-    exports: ['state', 'ThermalStudy', 'PhysicsHeatmapOverlays', 'devicePowerOrigin', 'applyIntentResponseToState',
+    exports: ['state', 'ThermalStudy', 'SeriesStyles', 'PhysicsHeatmapOverlays', 'devicePowerOrigin', 'applyIntentResponseToState',
       'buildIntentPayloadForSave', 'getActiveBoundaryOverrides', 'renderConditionsChip',
       'renderRoleEditor', 'saveIntentToBridge'],
     mocks: ['renderIntentDrawer', 'renderDevicePowerEditor'],
@@ -208,7 +208,7 @@ const groups = {
   'panel:thermal-canvas': {
     files: ['core_state', 'store', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
       'pcb_canvas_engine', 'pcb_viewport', 'thermal_section', 'thermal_viewer_3d', 'thermal_canvas'],
-    exports: ['Bus', 'state', 'PcbCanvasEngine', 'getPcbCanvasEngine', 'setViewportScene',
+    exports: ['Bus', 'state', 'SeriesStyles', 'PcbCanvasEngine', 'getPcbCanvasEngine', 'setViewportScene',
       'renderProbeFooter', 'createThermalSectionDrawer', 'createThermalViewer3D', 'createThermalCanvas'],
   },
   'panel:teardown-topology': {
@@ -296,7 +296,7 @@ const groups = {
     exports: ['PcbCanvasEngine', 'GndField'],
   },
   'panel:silkscreen-audit': {
-    files: ['core_state', 'canvas_write', 'physics_board', 'silkscreen_catalog', 'silkscreen_renderer', 'silkscreen_workbench'],
+    files: ['core_state', 'components', 'canvas_write', 'physics_board', 'silkscreen_catalog', 'silkscreen_renderer', 'silkscreen_workbench'],
     host: ['task_module.js', 'hot_update.js'],
     exports: ['state', 'eprjphysTaskModule', 'SilkscreenRenderer', 'SilkscreenWorkbench', 'beginCanvasWrite', 'markCanvasDirty', 'sameCanvas'],
   },
@@ -435,6 +435,7 @@ const groups = {
     host: ['task_module.js'],
     exports: [
       'LayerUtils', 'UnitUtils', 'EscapeUtils', 'BlinkUtils',
+      'downloadBlob', 'deepClone', 'getStateSafe', 'closestControl', 'loadSibling',
       'MIL_PER_MM', 'escapeHtml', 'formatLayerDisplay',
       'PcbCanvasPalette', 'PhysicsHeatmapOverlays',
       'AboutGeometryUtils', 'AboutPanelDrawingCutouts', 'AboutScalePreviewScene',
@@ -555,45 +556,57 @@ export default defineConfig({
         this.addWatchFile(filePath);
         return read(path).replaceAll('__EPRJPHYS_VERSION__', version);
       };
+      const watchDir = relDir => {
+        const dirUrl = new URL(relDir, import.meta.url);
+        for (const name of readdirSync(dirUrl)) {
+          if (name.endsWith('.js')) {
+            const fp = resolve(fileURLToPath(new URL(name, dirUrl)));
+            watchedFiles.add(fp);
+            this.addWatchFile(fp);
+          }
+        }
+      };
       let output;
       if (id === '\0panel:host') {
+        watchDir('src/host/');
+        watchDir('src/shared/');
         output = source('dist/index.js') + '\nexport default edaEsbuildExportName;';
       } else if (id === '\0panel:host-encoding') {
+        watchDir('src/host/');
+        watchDir('src/shared/');
         output = instrument(source('dist/index.js'), { private: ['sanitizeHostExportBaseName'] }) +
           '\nexport default edaEsbuildExportName;';
       } else {
         const group = groups[id.substring(1)];
-        const needsProtocol = ['core_state', 'bridge_client', 'vcs_client', 'physics_board', 'workbench_bridge']
-          .some(name => group.files.includes(name));
-        const needsSha256 = ['vault_security', 'engine_version']
-          .some(name => group.files.includes(name));
-        const needsCoreUtils = [
-          'core_state', 'ws_review', 'pcb_canvas_palette', 'physics_heatmap_overlays',
-          'about_scale_preview_scene', 'about_panel_drawing_cutouts', 'inspectable_items',
-          'ws_signoff', 'pcb_canvas_engine', 'pcb_canvas_render', 'about_panel_drawing_export',
-          'silkscreen_renderer', 'silkscreen_workbench', 'about_geometry_utils', 'about_export_3d',
-          'intent_presets', 'manifest_rules_intent', 'manifest_rules_views', 'silkscreen_catalog',
-          'ws_analytics', 'gnd_workbench_curves',
-        ].some(name => group.files.includes(name));
-        const needsShortcuts = [
-          'components', 'shell_chrome', 'rules_config', 'pcb_canvas_engine', 'ws_review',
-        ].some(name => group.files.includes(name));
-        const wanted = [...group.files];
-        if (needsShortcuts && !wanted.includes('shortcuts')) wanted.unshift('shortcuts');
-        if (needsCoreUtils && !wanted.includes('core_utils')) wanted.unshift('core_utils');
-        if (needsProtocol && !wanted.includes('bridge_protocol')) wanted.unshift('bridge_protocol');
-        if (needsSha256 && !wanted.includes('sha256_fallback')) wanted.unshift('sha256_fallback');
-        const files = source('iframe/src/index.tpl.html').split(/\r?\n/)
-          .map(line => /^@@include js\/(\w+)\.js$/.exec(line)?.[1])
-          .filter(name => wanted.includes(name));
-        if (files.length !== wanted.length) throw Error('Missing panel scripts for ' + id);
+        const manifest = JSON.parse(source('iframe/src/module_manifest.json'));
+        const depMap = manifest.deps || {};
+        const wanted = new Set();
+        const visitDep = name => {
+          if (wanted.has(name)) return;
+          wanted.add(name);
+          for (const dep of depMap[name] || []) visitDep(dep);
+        };
+        for (const name of group.files) visitDep(name);
+        const order = manifest.scriptOrder || [];
+        const files = order.filter(name => wanted.has(name));
+        if (files.length !== wanted.size) {
+          const missing = [...wanted].filter(name => !files.includes(name));
+          throw Error('Missing panel scripts for ' + id + ': ' + missing.join(', '));
+        }
+        const autoStore = files.includes('store') && !group.files.includes('store');
+        if ((group.host || []).includes('task_module.js')) watchDir('src/task/');
         const privateByFile = group.privateByFile || null;
         const scripts = [
           ...(group.host || []).map(path => ({ key: path, path })),
           ...files.map(name => ({ key: name, path: 'iframe/src/js/' + name + '.js' })),
         ];
         const code = scripts.map(({ key, path }) => {
-          const raw = source(path);
+          let raw = source(path);
+          if (autoStore && key === 'store') {
+            raw = 'const { AppStore, createFallbackStore, createModuleDepsResolver } = (() => {\n' +
+              raw +
+              '\nreturn { AppStore, createFallbackStore, createModuleDepsResolver };\n})();';
+          }
           const filePrivate = privateByFile && privateByFile[key];
           return filePrivate ? instrument(raw, { private: filePrivate, emitHeader: false }) : raw;
         }).join('\n');

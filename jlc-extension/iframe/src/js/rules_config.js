@@ -389,7 +389,7 @@
     draftDesignRules = copyDesignRules(Object.assign({}, draftDesignRules, { ambientTempC: num }));
     saveStoredDesignRules(activeDesignRules);
     if (typeof state !== 'undefined' && state && state.intentData && typeof state.intentData === 'object') {
-      state.intentData.ambient_temp_c = num;
+      AppStore.patchIntent({ intentData: Object.assign({}, state.intentData, { ambient_temp_c: num }) }, { silent: true });
     }
     syncAmbientTempOverrideUi();
     if (changed && !o.silent && typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.emitChange === 'function') {
@@ -1208,7 +1208,7 @@
     if (canvasControlsChanged) Bus.emit('canvas-controls-changed', activeDesignRules.canvasControls);
     if (topoStyleChanged) TopologyStyles.preview(activeDesignRules.topologyStyle);
     if (ambientChanged && typeof state !== 'undefined' && state && state.intentData && typeof state.intentData === 'object') {
-      state.intentData.ambient_temp_c = Number(activeDesignRules.ambientTempC);
+      AppStore.patchIntent({ intentData: Object.assign({}, state.intentData, { ambient_temp_c: Number(activeDesignRules.ambientTempC) }) }, { silent: true });
     }
     syncAmbientTempOverrideUi();
 
@@ -1247,7 +1247,7 @@
       return;
     }
 
-    state.rulesDirty = true;
+    AppStore.patchUi({ rulesDirty: true });
     invalidateBoardClientCache(state.geometryHash || state.boardToken);
     if (typeof renderKpis === 'function') renderKpis();
     if (typeof renderRightPane === 'function') renderRightPane();
@@ -1652,14 +1652,7 @@
 
     function triggerRulesTextDownload(filename, text, mimeType) {
       const blob = new Blob([text], { type: mimeType || 'application/json;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      downloadBlob(blob, filename, { revokeDelayMs: 1000 });
     }
 
     function getActiveResetDomain() {

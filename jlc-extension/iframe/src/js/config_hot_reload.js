@@ -47,9 +47,7 @@
 
     function setAutoReload(enabled) {
       const next = Boolean(enabled);
-      if (typeof state !== 'undefined' && state) {
-        state.autoHotReloadOnConfigChange = next;
-      }
+      AppStore.patchUi({ autoHotReloadOnConfigChange: next });
       try {
         if (typeof AUTO_HOT_RELOAD_STORAGE_KEY === 'string' && window.localStorage) {
           window.localStorage.setItem(AUTO_HOT_RELOAD_STORAGE_KEY, next ? '1' : '0');

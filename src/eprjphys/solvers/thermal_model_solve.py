@@ -291,21 +291,13 @@ def solve_with_joule_model(
         if self.solid_patch_rhs_w is not None
         else 0.0
     )
-    total_power_w = float(np.sum(power_map_w)) + sum(
-        float(rhs[junc.node_idx]) for junc in self.junction_specs
-    )
-    voxel_port_offset = n_junc + len(self.surface_specs)
-    solid_3d_power_w = (
-        float(
-            np.sum(
-                port_p[voxel_port_offset : voxel_port_offset + len(self.voxel_network.devices)]
-            )
-        )
-        if self.voxel_network is not None
-        else 0.0
-    )
+    n_surf = len(self.surface_specs)
+    solid_group_power_w = float(np.sum(port_p[n_junc + n_surf :]))
     total_power_w = (
-        total_power_w + solid_patch_power_w + solid_3d_power_w
+        float(np.sum(power_map_w))
+        + sum(float(rhs[junc.node_idx]) for junc in self.junction_specs)
+        + solid_patch_power_w
+        + solid_group_power_w
     )
 
     if self.solid_fixed_nodes.size:
@@ -739,6 +731,8 @@ def solve_with_joule_model(
         n_solids = len(self.solid_meshes)
         per_solid_conv = np.zeros(n_solids, dtype=np.float64)
         per_solid_rad = np.zeros(n_solids, dtype=np.float64)
+        per_group_conv: dict[tuple[int, int], float] = {}
+        per_group_rad: dict[tuple[int, int], float] = {}
         if self.solid_ext_nodes.size:
             u_s = rises[self.solid_ext_nodes]
             area_s = self.solid_ext_area_m2
@@ -814,94 +808,21 @@ def solve_with_joule_model(
             solid_rad_w = float(np.sum(q_rad_f))
             np.add.at(per_solid_conv, self.solid_ext_solid_idx, q_conv_f)
             np.add.at(per_solid_rad, self.solid_ext_solid_idx, q_rad_f)
-        solid_ext_w = 0.0
-        solid_ext_rad_w = 0.0
-        solid_ext_by_spec: dict[int, float] = {}
-        vnet = self.voxel_network
-        if vnet is not None and vnet.ext_nodes.size > 0:
-            orient_names = ("horizontal_up", "horizontal_down", "vertical")
-            for o_code, o_name in enumerate(orient_names):
-                omask = vnet.ext_orient == o_code
-                if not np.any(omask):
-                    continue
-                enodes = vnet.ext_nodes[omask]
-                eareas = vnet.ext_area_m2[omask]
-                ehres = vnet.ext_half_res_m2k_per_w[omask]
-                eemis = vnet.ext_emissivity[omask]
-                especs = vnet.ext_spec_idx[omask]
-                u_v = rises[enodes]
-                is_bot_face = o_code == 1
-                eps_sig_v = (
-                    eemis * STEFAN_BOLTZMANN
-                    if mats.include_radiation
-                    else np.zeros_like(eareas)
-                )
-
-                def _voxel_hc(
-                    t_surf: np.ndarray,
-                    *,
-                    _o_code: int = o_code,
-                    _o_name: str = o_name,
-                    _is_bot: bool = is_bot_face,
-                ) -> np.ndarray:
-                    if _o_code == 2 and temp_dep_conv:
-                        h_eval = conv_fn(t_surf - amb, conv_len_m, _o_name, ambient_temp_c=amb)
-                    else:
-                        h_eval = _eval_face_h_conv(t_surf, not _is_bot)
-                    return (
-                        np.full_like(t_surf, float(h_eval))
-                        if np.isscalar(h_eval)
-                        else np.asarray(h_eval, dtype=np.float64)
-                    )
-
-                # Vectorized half-voxel surface film balance matching film().
-                surf_v = u_v.copy()
-                lo_v = np.minimum(np.minimum(0.0, d_rad), surf_v)
-                hi_v = np.maximum(np.maximum(0.0, d_rad), surf_v)
-                has_r_v = np.any(ehres > 0.0)
-                for _ in range(60):
-                    hc_v = _voxel_hc(surf_v + amb)
-                    ts_v = ta + surf_v
-                    hr_v = eps_sig_v * (ts_v + t_rad_k) * (ts_v * ts_v + t_rad_k * t_rad_k)
-                    slope_v = hc_v + 4.0 * eps_sig_v * (ts_v ** 3)
-                    if not has_r_v:
-                        break
-                    err_v = surf_v + ehres * (hc_v * surf_v + hr_v * (surf_v - d_rad)) - u_v
-                    ok_v = np.abs(err_v) <= 2.0e-12 * (1.0 + np.abs(u_v) + abs(d_rad))
-                    if np.all(ok_v):
-                        break
-                    lo_v = np.where(err_v < 0.0, surf_v, lo_v)
-                    hi_v = np.where(err_v > 0.0, surf_v, hi_v)
-                    step_v = surf_v - err_v / (1.0 + ehres * slope_v)
-                    surf_v = np.where(
-                        ok_v,
-                        surf_v,
-                        np.where((step_v >= lo_v) & (step_v <= hi_v), step_v, 0.5 * (lo_v + hi_v)),
-                    )
-                else:
-                    raise RuntimeError("3D voxel surface film balance did not converge")
-
-                ks_v = (hc_v + hr_v) / (1.0 + ehres * (hc_v + hr_v))
-                kt_v = slope_v / (1.0 + ehres * slope_v)
-                q_conv_v = hc_v * surf_v * eareas
-                q_rad_v = hr_v * (surf_v - d_rad) * eareas
-                q_tot_v = q_conv_v + q_rad_v
-
-                np.add.at(sec, enodes, ks_v * eareas)
-                np.add.at(jac, enodes, kt_v * eareas)
-                np.add.at(q_b, enodes, q_tot_v)
-                solid_ext_w += float(np.sum(q_tot_v))
-                solid_ext_rad_w += float(np.sum(q_rad_v))
-                for sid in np.unique(especs):
-                    sid_i = int(sid)
-                    solid_ext_by_spec[sid_i] = solid_ext_by_spec.get(sid_i, 0.0) + float(
-                        np.sum(q_tot_v[especs == sid])
-                    )
+            has_grp = self.solid_ext_group_idx >= 0
+            if np.any(has_grp):
+                g_sids = self.solid_ext_solid_idx[has_grp]
+                g_gids = self.solid_ext_group_idx[has_grp]
+                g_qc = q_conv_f[has_grp]
+                g_qr = q_rad_f[has_grp]
+                for s_i, g_i in sorted(set(zip(g_sids.tolist(), g_gids.tolist(), strict=True))):
+                    m_sg = (g_sids == s_i) & (g_gids == g_i)
+                    per_group_conv[(s_i, g_i)] = float(np.sum(g_qc[m_sg]))
+                    per_group_rad[(s_i, g_i)] = float(np.sum(g_qr[m_sg]))
 
         return (
             sec, jac, q_b, face_conv_w, rad_w, edge_w, packages, pkg_heat, h_face, foot,
             solid_conv_w, solid_rad_w, per_solid_conv, per_solid_rad,
-            solid_ext_w, solid_ext_rad_w, solid_ext_by_spec,
+            per_group_conv, per_group_rad,
         )
 
     static_diag = self.base_diag.copy()
@@ -1051,9 +972,8 @@ def solve_with_joule_model(
         solid_rad_heat_w,
         per_solid_conv_w,
         per_solid_rad_w,
-        solid_ext_heat_w,
-        solid_ext_rad_w,
-        solid_ext_by_spec,
+        per_group_conv_w,
+        per_group_rad_w,
     ) = data
     return assemble_thermal_result(
         self,
@@ -1083,9 +1003,8 @@ def solve_with_joule_model(
         solid_rad_heat_w=solid_rad_heat_w,
         per_solid_conv_w=per_solid_conv_w,
         per_solid_rad_w=per_solid_rad_w,
-        solid_ext_heat_w=solid_ext_heat_w,
-        solid_ext_rad_w=solid_ext_rad_w,
-        solid_ext_by_spec=solid_ext_by_spec,
+        per_group_conv_w=per_group_conv_w,
+        per_group_rad_w=per_group_rad_w,
         rad_iters=rad_iters,
         residual_norm=residual_norm,
         solver_used=solver_used,

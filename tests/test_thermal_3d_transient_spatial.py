@@ -231,11 +231,16 @@ def test_solid3d_result_extraction_and_float32_cache_eviction(monkeypatch: pytes
     thermal_study.clear_thermal_study_cache()
     try:
         solid_res = Solid3DThermalResult(
+            name="U2",
+            node_ids=np.array([0, 1], dtype=np.int32),
             refdes="U2",
             solid_names=("ENCL1",),
             voxel_count=2,
             peak_temp_c=64.0,
             mean_temp_c=60.0,
+            min_temp_c=56.0,
+            total_volume_m3=2.0e-9,
+            heat_capacity_j_per_k=1.0e-3,
             die_peak_temp_c=64.0,
             pcb_contact_temp_c=52.0,
             pcb_contact_area_mm2=2.0,
@@ -364,6 +369,7 @@ def test_trial_volume_key_isolation_and_unknown_key_errors() -> None:
         thermal_study.clear_thermal_study_cache()
 
 
+@pytest.mark.integration
 def test_mcp_and_bridge_forward_3d_and_transient_params() -> None:
     """Verify Bridge handlers and MCP tools forward volume_key, z_mm, time_s, snapshot_index."""
     from eprjphys.orchestration.board_cache import compute_geometry_hash, load_board_cached
