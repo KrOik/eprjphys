@@ -470,6 +470,9 @@
         }
       }
 
+      const selectedRowKey = o.selectedRowKey != null ? String(o.selectedRowKey) : '';
+      let activeCrosshairX = null;
+
       const dotsAndXSvg = points.map((p, i) => {
         const xNum = xAt(i);
         const cx = xNum.toFixed(1);
@@ -477,6 +480,10 @@
         const cy = cyNum.toFixed(1);
         const isHead = Boolean(p.isHead) || (headSha && p.sha && String(p.sha).startsWith(headSha.slice(0, 7)));
         const lbl = p.label || p.tag || (p.sha ? String(p.sha).slice(0, 7) : ('#' + (i + 1)));
+        const rowKey = p.rowKey != null ? String(p.rowKey) : '';
+        const commitId = p.sha != null ? String(p.sha) : '';
+        const isSelected = Boolean(selectedRowKey && rowKey && rowKey === selectedRowKey);
+        if (isSelected) activeCrosshairX = cx;
         const headLblY = (cyNum < padT + 14 ? (cyNum + 14) : Math.max(11, cyNum - 8)).toFixed(1);
         const headLbl = isHead
           ? '<text class="eds-trend-head-lbl" x="' + cx + '" y="' + headLblY + '" text-anchor="middle">HEAD</text>'
@@ -493,13 +500,32 @@
             tickX = '4.0';
             tickAnchor = 'start';
           }
-          xTickSvg = '<text class="eds-trend-tick" x="' + tickX + '" y="' + (h - 7) + '" text-anchor="' + tickAnchor + '">' + escapeHtml(lbl) + '</text>';
+          xTickSvg = '<text class="eds-trend-tick' + (isSelected ? ' is-active' : '') + '" data-point-index="' + i + '" x="' + tickX + '" y="' + (h - 7) + '" text-anchor="' + tickAnchor + '">' + escapeHtml(lbl) + '</text>';
         }
-        return '<circle class="eds-trend-dot dir-' + dir + (isHead ? ' is-head' : '') + '" cx="' + cx + '" cy="' + cy + '" r="' + (isHead ? '4.5' : '3.5') + '">' +
-          '<title>' + escapeHtml(lbl + ': ' + reading(Number(p.value), digits) + (unit ? (' ' + unit) : '')) + '</title></circle>' +
+        const valText = reading(Number(p.value), digits) + (unit ? (' ' + unit) : '');
+        const ariaLabel = title + ' ' + lbl + ': ' + valText;
+        const haloSvg = isSelected
+          ? '<circle class="eds-trend-dot-halo" cx="' + cx + '" cy="' + cy + '" r="8" aria-hidden="true"/>'
+          : '';
+        const dotAttrs =
+          ' class="eds-trend-dot dir-' + dir + (isHead ? ' is-head' : '') + (isSelected ? ' is-active' : '') + '"' +
+          ' cx="' + cx + '" cy="' + cy + '" r="' + (isSelected ? '5' : (isHead ? '4.5' : '3.5')) + '"' +
+          ' data-point-index="' + i + '"' +
+          ' data-commit="' + escapeHtml(commitId) + '"' +
+          ' data-row-key="' + escapeHtml(rowKey) + '"' +
+          ' tabindex="0" role="button" aria-label="' + escapeHtml(ariaLabel) + '"';
+        return haloSvg +
+          '<circle' + dotAttrs + '>' +
+          '<title>' + escapeHtml(lbl + ': ' + valText) + '</title></circle>' +
           headLbl +
           xTickSvg;
       }).join('');
+
+      const crosshairSvg = '<line class="eds-trend-crosshair' + (activeCrosshairX != null ? ' is-active' : '') + '"' +
+        ' x1="' + (activeCrosshairX != null ? activeCrosshairX : '0') + '"' +
+        ' x2="' + (activeCrosshairX != null ? activeCrosshairX : '0') + '"' +
+        ' y1="' + padT + '" y2="' + (padT + plotH) + '"' +
+        (activeCrosshairX == null ? ' visibility="hidden"' : '') + ' aria-hidden="true"/>';
 
       const unitSvg = unit
         ? '<text class="eds-trend-tick eds-trend-unit" x="' + (padL - 6) + '" y="' + (padT - 11) + '" text-anchor="end">' + escapeHtml(unit) + '</text>'
@@ -529,6 +555,7 @@
           unitSvg +
           thresholdSvg +
           breakSvg +
+          crosshairSvg +
           linesSvg +
           dotsAndXSvg +
         '</svg>' +
@@ -758,9 +785,68 @@
       }
     }
 
+    function isOfflineDemoMode() {
+      return Boolean(typeof state !== 'undefined' && state && state.offlineDemo && !state.connected);
+    }
+
+    function OfflineDemoGuard(opts) {
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const workspace = String(o.workspace || '').trim();
+      const title = String(
+        o.title || (workspace ? ('当前处于离线演示预览 · ' + workspace + '需连接本地引擎') : '当前处于离线演示预览模式（只读）')
+      );
+      const description = String(
+        o.description || '离线演示快照仅支持在物理分析工作空间中浏览。连接本地引擎后即可启用完整的工程同步、版本管理、设计审查与投板预检功能。'
+      );
+      const extraClass = o.className ? ' ' + escapeHtml(String(o.className).trim()) : '';
+      return '<div class="eds-empty eds-offline-demo-guard' + extraClass + '" data-eds-offline-demo-guard="1" role="status">' +
+        '<div class="eds-offline-demo-pill"><span class="eds-offline-dot" aria-hidden="true"></span><span>离线演示预览 · 只读</span></div>' +
+        '<div class="eds-empty-title">' + escapeHtml(title) + '</div>' +
+        '<div class="eds-empty-desc">' + escapeHtml(description) + '</div>' +
+        '<div class="eds-empty-actions">' +
+          '<button type="button" class="btn btn-primary" data-offline-guard-action="physics">返回物理分析示例</button>' +
+          '<button type="button" class="btn" data-offline-guard-action="connect">连接本地引擎</button>' +
+        '</div>' +
+      '</div>';
+    }
+
+    function bindOfflineDemoGuard(root) {
+      if (!root) return;
+      const blocks = root.matches && root.matches('[data-eds-offline-demo-guard]')
+        ? [root]
+        : (typeof root.querySelectorAll === 'function' ? Array.from(root.querySelectorAll('[data-eds-offline-demo-guard]')) : []);
+      for (const block of blocks) {
+        if (block.dataset && block.dataset.edsOfflineGuardBound === '1') continue;
+        if (block.dataset) block.dataset.edsOfflineGuardBound = '1';
+        block.addEventListener('click', (ev) => {
+          const target = ev.target instanceof Element ? ev.target.closest('[data-offline-guard-action]') : null;
+          if (!target) return;
+          const action = target.getAttribute('data-offline-guard-action');
+          if (action === 'physics') {
+            if (typeof Router !== 'undefined' && Router && typeof Router.navigate === 'function') {
+              Router.navigate('physics');
+            }
+          } else if (action === 'connect') {
+            if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+              EngineController.open({ expandSetup: true });
+            }
+          }
+        });
+      }
+    }
+
+    function refreshOfflineDemoGuardIfCleared() {
+      if (isOfflineDemoMode()) return;
+      if (typeof document === 'undefined' || !document.querySelector('[data-eds-offline-demo-guard]')) return;
+      if (typeof Router !== 'undefined' && Router && typeof Router.refreshActive === 'function') {
+        Router.refreshActive();
+      }
+    }
+
     if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
       const syncAllBoardLoadActions = () => {
         if (typeof document !== 'undefined') syncBoardLoadActions(document);
+        refreshOfflineDemoGuardIfCleared();
       };
       Bus.on('context', syncAllBoardLoadActions);
       Bus.on('conn:status', syncAllBoardLoadActions);
@@ -1792,6 +1878,9 @@
       RoleBadge,
       QualityDelta,
       EmptyState,
+      isOfflineDemoMode,
+      OfflineDemoGuard,
+      bindOfflineDemoGuard,
       BoardLoadActions,
       bindBoardLoadActions,
       syncBoardLoadActions,

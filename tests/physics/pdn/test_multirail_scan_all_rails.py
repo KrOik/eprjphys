@@ -584,7 +584,7 @@ def test_http_scan_rails_endpoint_surfaces_shared_ground_and_reuses_grid():
         intent_source="intent_file",
     )
     server.board_cache._entries[token] = entry
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         req = urllib.request.Request(

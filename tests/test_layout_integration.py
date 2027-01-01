@@ -235,7 +235,7 @@ def test_http_cached_slices_worker_and_assembly_cache_key(tmp_path):
     assert _layout_input_hash(unresolved, intent) != _layout_input_hash(board, intent)
     server = create_bridge_server("127.0.0.1", 0, cache_dir=tmp_path / "cache", quiet=True)
     server.board_cache.put(CachedBoardEntry("demo", DEMO.name, board, intent))
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
 
     def post(path, **params):

@@ -251,7 +251,7 @@ def _ensure_record_shape(record: Mapping[str, Any], base_sha: str, head_sha: str
             if ne:
                 ecn_map[clean_eid] = ne
         out["ecn_statuses"] = ecn_map
-    if isinstance(record.get("checklist"), list) and record["checklist"]:
+    if isinstance(record.get("checklist"), list):
         cl_items: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
         for raw_item in record["checklist"]:
@@ -261,8 +261,7 @@ def _ensure_record_shape(record: Mapping[str, Any], base_sha: str, head_sha: str
             if ni and ni["item_id"] not in seen_ids:
                 seen_ids.add(ni["item_id"])
                 cl_items.append(ni)
-        if cl_items:
-            out["checklist"] = cl_items
+        out["checklist"] = cl_items
     if isinstance(record.get("signoffs"), list):
         sigs: list[dict[str, Any]] = []
         seen_sigs: set[str] = set()
@@ -512,6 +511,40 @@ class _HardwareRepoReviewsMixin:
             self._write_reviews_store_raw(store)
             return copy.deepcopy(target_pin), copy.deepcopy(rec)
 
+    def delete_review_pin(
+        self,
+        base_canonical_sha256: str,
+        head_canonical_sha256: str,
+        pin_id: str,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Delete a spatial review pin by pin_id. Returns `(deleted_pin, review_record)`."""
+        self._require_initialized()
+        base_sha, head_sha, pair_key = _review_pair_key(
+            base_canonical_sha256, head_canonical_sha256
+        )
+        clean_pin_id = _clean_opt_str(pin_id)
+        if not clean_pin_id:
+            raise VcsError("pin_id is required.", error_code="VCS_INVALID_PIN")
+        now_iso = _utc_iso()
+
+        with sidecar_write_lock(self.reviews_file):
+            store = self._read_reviews_store_raw()
+            rec = _ensure_record_shape(store["pairs"].get(pair_key) or {}, base_sha, head_sha)
+            target_idx = next(
+                (i for i, p in enumerate(rec["pins"]) if p["pin_id"] == clean_pin_id),
+                None,
+            )
+            if target_idx is None:
+                raise VcsError(
+                    f"Review pin not found: {clean_pin_id!r}",
+                    error_code="VCS_REVIEW_PIN_NOT_FOUND",
+                )
+            deleted_pin = rec["pins"].pop(target_idx)
+            rec["updated_at_utc"] = now_iso
+            store["pairs"][pair_key] = rec
+            self._write_reviews_store_raw(store)
+            return copy.deepcopy(deleted_pin), copy.deepcopy(rec)
+
     def set_ecn_review_status(
         self,
         base_canonical_sha256: str,
@@ -606,6 +639,40 @@ class _HardwareRepoReviewsMixin:
             store["pairs"][pair_key] = rec
             self._write_reviews_store_raw(store)
             return copy.deepcopy(rec)
+
+    def delete_review_checklist_item(
+        self,
+        base_canonical_sha256: str,
+        head_canonical_sha256: str,
+        item_id: str,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Delete a checklist item by item_id. Returns `(deleted_item, review_record)`."""
+        self._require_initialized()
+        base_sha, head_sha, pair_key = _review_pair_key(
+            base_canonical_sha256, head_canonical_sha256
+        )
+        clean_item_id = _clean_opt_str(item_id)
+        if not clean_item_id:
+            raise VcsError("item_id is required.", error_code="VCS_INVALID_CHECKLIST")
+        now_iso = _utc_iso()
+
+        with sidecar_write_lock(self.reviews_file):
+            store = self._read_reviews_store_raw()
+            rec = _ensure_record_shape(store["pairs"].get(pair_key) or {}, base_sha, head_sha)
+            target_idx = next(
+                (i for i, item in enumerate(rec["checklist"]) if item["item_id"] == clean_item_id),
+                None,
+            )
+            if target_idx is None:
+                raise VcsError(
+                    f"Review checklist item not found: {clean_item_id!r}",
+                    error_code="VCS_REVIEW_CHECKLIST_NOT_FOUND",
+                )
+            deleted_item = rec["checklist"].pop(target_idx)
+            rec["updated_at_utc"] = now_iso
+            store["pairs"][pair_key] = rec
+            self._write_reviews_store_raw(store)
+            return copy.deepcopy(deleted_item), copy.deepcopy(rec)
 
     def record_review_signoff(
         self,

@@ -256,10 +256,17 @@ def test_joint_search_prices_geometry_and_verifies_against_independent_rebuild(
     assert max(report["verification"]["max_absolute_errors"].values()) < 1e-7
 
 
-def test_stm32_power_rails_fixed_width_screen(enable_trace_widening):
-    from _demo_board_helpers import demo_board_path, find_power_rails
+@pytest.fixture(scope="module")
+def demo_board():
+    from _demo_board_helpers import demo_board_path
 
-    b = load_jlc_board(demo_board_path())
+    return load_jlc_board(demo_board_path())
+
+
+def test_stm32_power_rails_fixed_width_screen(enable_trace_widening, demo_board):
+    from _demo_board_helpers import find_power_rails
+
+    b = demo_board
     power_rails = set(find_power_rails(b))
     scene = Scene(b, PatchConstraints())
     total = centered = accepted = 0
@@ -380,7 +387,7 @@ def test_existing_lateral_slot_is_rechecked_even_when_banks_are_still_connected(
 
 
 def test_official_demo_remedy_propose_round_trip_and_epwm(
-    enable_trace_widening, enable_auto_watermark, tmp_path, capsys
+    enable_trace_widening, enable_auto_watermark, tmp_path, capsys, demo_board
 ):
     import hashlib
 
@@ -415,7 +422,7 @@ def test_official_demo_remedy_propose_round_trip_and_epwm(
     payload = json.loads(file.read_text(encoding="utf-8"))
     assert payload["dry_run"] and not payload["applied"]
     assert extract_watermark(file).mac_valid and verify_structured_dict(payload).surface == "cli"
-    board = load_jlc_board(demo)
+    board = demo_board
     previews = json.loads(capsys.readouterr().out)["patches"]
     assert previews == payload["patches"]
     rows = [

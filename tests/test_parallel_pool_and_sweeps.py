@@ -337,7 +337,7 @@ def test_live_bridge_reuses_operators_across_distinct_requests(tmp_path, budget)
     )
     host, port = server.server_address[:2]
     base = f"http://{host}:{port}/api/v1/"
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         status, data = _post_bytes(base + "inspect", demo_board_bytes(), "demo.epro2")

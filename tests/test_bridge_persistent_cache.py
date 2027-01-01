@@ -465,7 +465,7 @@ def test_clear_operators_evicts_stitch_caches_and_saved_intents_is_bounded():
 
 
 def test_solver_disk_cache_zero_ttl_ignores_future_mtime_file(tmp_path):
-    from eprjphys.server.solver_disk_cache import SolverDiskCache
+    from eprjphys.orchestration.solver_disk_cache import SolverDiskCache
 
     writer = SolverDiskCache("zero_ttl", cache_dir=tmp_path, ttl_seconds=3600)
     writer.put("k", {"v": 1})

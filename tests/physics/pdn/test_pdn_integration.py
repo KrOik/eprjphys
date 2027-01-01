@@ -214,11 +214,18 @@ def test_multirail_draft_and_full_pipeline(tmp_path):
             assert source["victims"][0]["low"]["full"]["peak_mv"] > 0
 
 
-def test_demo_unconfigured_estimates_and_no_fictitious_switcher():
+@pytest.fixture(scope="module")
+def demo_board():
+    from _demo_board_helpers import demo_board_path
+
+    return load_board(demo_board_path())
+
+
+def test_demo_unconfigured_estimates_and_no_fictitious_switcher(demo_board):
     from _demo_board_helpers import demo_board_path
 
     demo = demo_board_path()
-    board = load_board(demo)
+    board = demo_board
     intent = draft_project_intent(board, demo)
     total_caps = sum(1 for c in board.components if c.refdes.upper().startswith("C"))
     assert intent.analysis["inference"]["coverage"]["capacitors_modeled"] == total_caps
