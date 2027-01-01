@@ -42,6 +42,7 @@ from pydantic import BaseModel
 from pydantic import ValidationError as PydanticValidationError
 
 from eprjphys.core.observability import redact_pii
+from eprjphys.core.primitives import normalize_optional_str as _normalize_optional_str
 from eprjphys.mcp.artifacts import ArtifactNotFoundError, ArtifactSliceError, ArtifactStoreError
 from eprjphys.mcp.context import (
     DEFAULT_MAX_INLINE_CHARS,
@@ -154,13 +155,6 @@ CURRENT_TOOL_CALL_CTX: contextvars.ContextVar[ToolCallContext | None] = contextv
 def get_current_tool_context() -> ToolCallContext | None:
     """Return the active `ToolCallContext` inside an async or worker-thread tool handler."""
     return CURRENT_TOOL_CALL_CTX.get()
-
-
-def _normalize_optional_str(value: Any) -> str | None:
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text if text else None
 
 
 def _extract_correlation_id(request_ctx: Any) -> str:
