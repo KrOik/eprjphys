@@ -2897,6 +2897,12 @@ def _coerce_contact_region(region: Any) -> Any:
     return region
 
 
+def _contact_region_cache_key(region: Any) -> Any:
+    """Return a hashable canonical cache key for a contact region."""
+    geom = _coerce_contact_region(region)
+    return geom.wkb if isinstance(geom, BaseGeometry) else geom
+
+
 def _region_overlap_areas_mm2(
     region: Any,
     x_coords_mm: np.ndarray,
@@ -5055,12 +5061,13 @@ class CachedThermalModel:
                     target_layers = tuple(range(n_layers))
 
                 geom = _coerce_contact_region(contact.region)
+                area_mm2 = _region_overlap_areas_mm2(
+                    geom, x_arr, y_arr, dx_mm, dy_mm, a_board
+                )
+                covered_m2 = area_mm2 * 1.0e-6
                 if contact.r_tim_m2k_per_w is not None:
                     h_contact = 1.0 / float(contact.r_tim_m2k_per_w)
-                    area_mm2 = _region_overlap_areas_mm2(
-                        geom, x_arr, y_arr, dx_mm, dy_mm, a_board
-                    )
-                    g_cell_grid = h_contact * (area_mm2 * 1.0e-6)
+                    g_cell_grid = h_contact * covered_m2
                 else:
                     g_lumped = float(contact.conductance_w_per_k)  # type: ignore[arg-type]
                     w_c = _region_overlap_weights(geom, x_arr, y_arr, dx_mm, dy_mm, a_board)
@@ -5069,6 +5076,10 @@ class CachedThermalModel:
                 cr, cc = np.nonzero(g_cell_grid > 0.0)
                 if len(cr) == 0:
                     continue
+                if 0 in target_layers:
+                    top_prim_area_m2 = np.maximum(0.0, top_prim_area_m2 - covered_m2)
+                if bot_li in target_layers:
+                    bot_prim_area_m2 = np.maximum(0.0, bot_prim_area_m2 - covered_m2)
                 g_cells_total = g_cell_grid[cr, cc] / float(len(target_layers))
                 d_chassis = float(contact.sink_temp_c) - float(ambient_temp_c)
                 if d_chassis != 0.0:
@@ -8546,9 +8557,22 @@ def solve_coupled_electro_thermal_from_board(
                     tuple(c.end_mm),
                     float(c.strip_width_mm),
                     float(c.temperature_c),
+                    tuple(c.layers) if c.layers is not None else None,
                 )
                 for c in eff_mats.edge_clamps
             ),
+        )
+        chassis_contacts_key = tuple(
+            (
+                str(c.name),
+                _contact_region_cache_key(c.region),
+                float(c.sink_temp_c),
+                c.layer,
+                tuple(c.layers) if c.layers is not None else None,
+                float(c.r_tim_m2k_per_w) if c.r_tim_m2k_per_w is not None else None,
+                float(c.conductance_w_per_k) if c.conductance_w_per_k is not None else None,
+            )
+            for c in chassis_contacts
         )
         # The cache belongs to the immutable board snapshot. Only share a
         # factorization on exactly matching axes, sources and Robin contacts.
@@ -8567,6 +8591,7 @@ def solve_coupled_electro_thermal_from_board(
             bool(eff_edge_cooling),
             bool(include_tht_vias),
             tuple(board_sinks),
+            chassis_contacts_key,
             mats_key,
             tuple(all_heat_sources),
             tuple(_coerce_thermal_via(v) for v in extra_thermal_vias),
@@ -8781,6 +8806,11 @@ def solve_coupled_electro_thermal_from_board(
                 and not len(th_model.sec_all_nodes)
                 and th_model.n_grid >= 50_000
                 and not eff_mats.edge_clamps
+                and not any(float(c.sink_temp_c) != float(ambient_temp_c) for c in chassis_contacts)
+                and (
+                    eff_mats.radiation_sink_temp_c is None
+                    or float(eff_mats.radiation_sink_temp_c) == float(ambient_temp_c)
+                )
                 # The raster power bound assumes source and Joule watts share a node.
                 and all(np.array_equal(s.cell_ids, s.contact_nodes) for s in th_model.surface_specs)
                 and last_th.peak_temp_rise_c >= 0.0
