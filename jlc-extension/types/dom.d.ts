@@ -1300,14 +1300,18 @@ interface PanelTags {
   "wsRevCanvas": "canvas";
   "wsRevCanvasA": "canvas";
   "wsRevCanvasB": "canvas";
+  "wsRevChecklistAddBtn": "button";
+  "wsRevChecklistAddInput": "input";
   "wsRevDiffOnly": "button";
   "wsRevDrawerStepNext": "button";
   "wsRevDrawerStepPrev": "button";
   "wsRevEmptyRunBtn": "button";
   "wsRevExportBomCsv": "button";
   "wsRevExportBomCsvAll": "button";
+  "wsRevExportBundleBtn": "button";
   "wsRevFit": "button";
   "wsRevHideFilters": "button";
+  "wsRevHideResolvedPins": "input";
   "wsRevImportBundleInput": "input";
   "wsRevInsCommentInput": "input";
   "wsRevInsCommentSave": "button";
