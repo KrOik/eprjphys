@@ -3,8 +3,9 @@
   // color-blind accessible dash + marker styles, log-frequency with DC anchor,
   // brush drag-to-zoom, double-click reset, hover crosshair/tooltip, and click-to-pin callout.
   const GndCharts = (function createCharts() {
-    const SERIES_DASH = ['', '6 3', '2 2', '8 3 2 3', '10 3', '4 2 2 2'];
-    const SERIES_MARKERS = ['circle', 'square', 'diamond', 'triangle', 'circle', 'square'];
+    const _ss = typeof SeriesStyles !== 'undefined' && SeriesStyles ? SeriesStyles : null;
+    const SERIES_DASH = _ss ? _ss.SERIES_DASH : ['', '6 3', '2 2', '8 3 2 3', '10 3', '4 2 2 2'];
+    const SERIES_MARKERS = _ss ? _ss.SERIES_MARKERS : ['circle', 'square', 'diamond', 'triangle', 'circle', 'square'];
 
     const zoomByChart = new Map(); // chartId -> { xMin, xMax, includeDc }
     const pinByChart = new Map();  // chartId -> dataIndex
@@ -50,6 +51,7 @@
     }
 
     function markerSvg(kind, cx, cy, cls, rScale) {
+      if (_ss) return _ss.markerSvg(kind, cx, cy, cls, rScale);
       const x = Number(cx);
       const y = Number(cy);
       const s = Number(rScale) || 1;
@@ -82,6 +84,7 @@
     }
 
     function legendSwatchSvg(idx) {
+      if (_ss) return _ss.legendSwatchSvg(idx);
       const cls = 's-' + (idx % 6);
       const dash = SERIES_DASH[idx % SERIES_DASH.length];
       const dashAttr = dash ? ' stroke-dasharray="' + dash + '"' : '';
