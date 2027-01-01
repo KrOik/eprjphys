@@ -38,9 +38,10 @@ from eprjphys.core.units import MIL_TO_MM
 from eprjphys.core.vault_crypto import EphemeralSecretBox
 from eprjphys.naming import PCB_MCP_PATH
 from eprjphys.patching.models import PatchKind
-from eprjphys.services.output_paths import PROTECTED_METADATA_DIRS
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.worker_runner import current_cancel, current_deadline
+
+PROTECTED_METADATA_DIRS: frozenset[str] = frozenset({".git", ".eprjphys"})
 
 DEFAULT_HOST: str = "127.0.0.1"
 
