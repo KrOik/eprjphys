@@ -656,11 +656,21 @@ def _check_demo(result):
     return result["peak_temp_c"]
 
 
-def test_builtin_import_and_explicit_watts_share_boundary_and_load(tmp_path):
+@pytest.fixture(scope="module")
+def demo_board():
+    return load_board(demo_board_path())
+
+
+@pytest.fixture(scope="module")
+def demo_board_b64():
+    return base64.b64encode(demo_board_bytes()).decode()
+
+
+def test_builtin_import_and_explicit_watts_share_boundary_and_load(tmp_path, demo_board_b64):
     peaks = []
     upload = dict(
         filename="renamed.epro2",
-        content_base64=base64.b64encode(demo_board_bytes()).decode(),
+        content_base64=demo_board_b64,
     )
     for index, payload in enumerate(({"sample": "builtin"}, upload)):
         # Use separate inspection sessions to exclude board-token and result cache hits.
@@ -756,7 +766,7 @@ def test_board_cooling_inheritance_and_explicit_replacement():
     assert thermal_options(dict(devices=[]), intent, never)["devices"] == []
 
 
-def test_joule_only_scales_the_selected_rail_and_preserves_device_budget():
+def test_joule_only_scales_the_selected_rail_and_preserves_device_budget(demo_board):
     data = dict(
         ambient_temp_c=35,
         dx_mm=0.5,
@@ -767,7 +777,7 @@ def test_joule_only_scales_the_selected_rail_and_preserves_device_budget():
         current_a=0.004,
     )
     terminals = ("3V3", ["LDO1"], ["U1"], 3.3, 0.004)
-    board = load_board(demo_board_path())
+    board = demo_board
     old = SimpleNamespace(sink_currents={"U1": 0.5}, sink_weights={})
     scaled = joule_inputs(board, data, terminals, old)
     assert scaled["sink_currents"] == {"U1": 0.004}
@@ -794,14 +804,16 @@ def test_joule_only_scales_the_selected_rail_and_preserves_device_budget():
 # ===========================================================================
 
 
-@pytest.fixture
-def thermal_bridge(tmp_path, monkeypatch):
-    monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
-    monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspace"))
-    monkeypatch.setenv("EPRJPHYS_TELEMETRY", "0")
-    server = create_bridge_server(port=0, quiet=True, cache_dir=tmp_path / "cache")
-    with _serve(server) as (_, url):
-        yield server, url
+@pytest.fixture(scope="module")
+def thermal_bridge(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp("thermal_bridge")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("EPRJPHYS_HOME", str(tmp_path))
+        mp.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspace"))
+        mp.setenv("EPRJPHYS_TELEMETRY", "0")
+        server = create_bridge_server(port=0, quiet=True, cache_dir=tmp_path / "cache")
+        with _serve(server) as (_, url):
+            yield server, url
 
 
 @pytest.mark.parametrize(
@@ -907,7 +919,7 @@ def test_subcell_ground_gap_rejects_a_load_with_no_return(thermal_bridge, loads)
 
 
 @pytest.fixture
-def post(tmp_path, monkeypatch):
+def post(tmp_path, monkeypatch, demo_board, demo_board_b64):
     monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
     monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspace"))
     monkeypatch.setenv("EPRJPHYS_TELEMETRY", "0")
@@ -918,17 +930,13 @@ def post(tmp_path, monkeypatch):
     with _serve(server) as (_, url):
         status, meta = _post_json(
             url + "/api/v1/inspect",
-            dict(
-                filename="board.epro2", content_base64=base64.b64encode(demo_board_bytes()).decode()
-            ),
+            dict(filename="board.epro2", content_base64=demo_board_b64),
         )
         assert status == 200, meta
         token = meta["board_token"]
         with vault_key_scope(server.ephemeral_vault_key):
             board = server.board_cache.get(token).board
-            assert compute_geometry_hash(load_board(demo_board_path())) == compute_geometry_hash(
-                board
-            )
+            assert compute_geometry_hash(demo_board) == compute_geometry_hash(board)
 
         def request(watts=0.15, **kw):
             return _post_json(
@@ -1175,7 +1183,7 @@ def _write_reference_json(path: Path, *, actual_ir_mv: float, actual_z0_ohm: flo
 
 
 def test_pipeline_run_bench_includes_jlc_and_2r_calibration() -> None:
-    res = run_bench()
+    res = run_bench(force_refresh=True)
     # Backward-compatible keys
     assert res["benchmark"] == "1oz_straight_trace_50mm_x_2mm_3A"
     assert res["relative_error_pct"] <= 1.0
@@ -1193,8 +1201,16 @@ def test_pipeline_run_bench_includes_jlc_and_2r_calibration() -> None:
     assert res["straight_trace_refinement_calibration"]["passed"] is True
     assert res["lcorner_conduction_calibration"]["passed"] is True
     assert res["electro_thermal_fixed_point_calibration"]["passed"] is True
-    if res.get("skfem_lshape_busbar_calibration") is not None:
-        assert res["skfem_lshape_busbar_calibration"]["passed"] is True
+    for optional_key in (
+        "skfem_lshape_busbar_calibration",
+        "dowell_multilayer_ac_loss_calibration",
+        "proximity_2d_pair_ac_loss_calibration",
+        "skfem_3d_thick_copper_calibration",
+        "skfem_3d_filled_via_calibration",
+    ):
+        assert optional_key in res
+        if res[optional_key] is not None:
+            assert res[optional_key]["passed"] is True
     assert "reference_calibration" not in res
 
 

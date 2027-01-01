@@ -59,7 +59,7 @@ def _anchor_rpc(name: str, arguments: dict[str, Any], client_cwd: Path) -> dict[
 
 @pytest.mark.unit
 def test_schema_metadata_coverage_and_cython_annotation_rules(tmp_path: Path) -> None:
-    """Every path-annotated field across all 96 MCP tools and LIVE_COMMANDS is covered."""
+    """Every path-annotated field across all 102 MCP tools and LIVE_COMMANDS is covered."""
     schemas_dir = REPO_ROOT / "src" / "eprjphys" / "mcp" / "schemas"
     for py_file in sorted(schemas_dir.glob("*.py")):
         tree = ast.parse(py_file.read_text(encoding="utf-8"))
@@ -72,7 +72,7 @@ def test_schema_metadata_coverage_and_cython_annotation_rules(tmp_path: Path) ->
 
     catalog = build_live_tool_catalog()
     tools = list(catalog.all_tools)
-    assert len(tools) == 96
+    assert len(tools) == 102
 
     index = get_tool_path_index()
     assert len(index) == len(tools)
@@ -331,6 +331,76 @@ def test_stdio_tunnel_anchors_patterns_audit_and_plan_steps(tmp_path: Path) -> N
 
 
 @pytest.mark.unit
+def test_anchor_tool_arguments_covers_gate_collision_and_spatial_thermal_paths(
+    tmp_path: Path,
+) -> None:
+    """Gate collision, spatial thermal, step contact, and IBIS path fields are anchored."""
+    abs_manifest = str((tmp_path / "abs" / "manifest.yaml").resolve())
+
+    # 1. eprjphys_ci_collision: manifest_path and repo_root
+    collision = anchor_tool_arguments(
+        "eprjphys_ci_collision",
+        {
+            "obj_path": "mech/board.obj",
+            "manifest_path": "ci/manifest.yaml",
+            "repo_root": "hw-repo",
+        },
+        tmp_path,
+    )
+    assert collision == {
+        "obj_path": str(tmp_path / "mech/board.obj"),
+        "manifest_path": str(tmp_path / "ci/manifest.yaml"),
+        "repo_root": str(tmp_path / "hw-repo"),
+    }
+
+    # Existing absolute paths, None values, and macro refs remain untouched.
+    collision_preserved = anchor_tool_arguments(
+        "eprjphys_ci_collision",
+        {
+            "manifest_path": abs_manifest,
+            "repo_root": None,
+            "obj_path": "${steps.export.obj_path}",
+        },
+        tmp_path,
+        preserve_macro_refs=True,
+    )
+    assert collision_preserved == {
+        "manifest_path": abs_manifest,
+        "repo_root": None,
+        "obj_path": "${steps.export.obj_path}",
+    }
+
+    # 2. Spatial thermal query tools: intent_path
+    for tool_name in (
+        "eprjphys_power_probe_point",
+        "eprjphys_power_line_profile",
+        "eprjphys_power_cross_section",
+    ):
+        anchored = anchor_tool_arguments(
+            tool_name,
+            {"board_path": "boards/cur.epro2", "intent_path": "intent/power.yaml"},
+            tmp_path,
+        )
+        assert anchored["board_path"] == str(tmp_path / "boards/cur.epro2"), tool_name
+        assert anchored["intent_path"] == str(tmp_path / "intent/power.yaml"), tool_name
+
+    # 3. Additional filesystem path tools: step_path and ibis_path
+    step_anchored = anchor_tool_arguments(
+        "eprjphys_power_step_contact",
+        {"board_path": "boards/cur.epro2", "step_path": "cad/u1.step"},
+        tmp_path,
+    )
+    assert step_anchored["step_path"] == str(tmp_path / "cad/u1.step")
+
+    ibis_anchored = anchor_tool_arguments(
+        "eprjphys_signal_ibis_boundary",
+        {"ibis_path": "models/driver.ibs"},
+        tmp_path,
+    )
+    assert ibis_anchored["ibis_path"] == str(tmp_path / "models/driver.ibs")
+
+
+@pytest.mark.unit
 def test_live_cli_anchors_intent_path_and_keeps_validation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -454,7 +524,7 @@ def test_cross_directory_daemon_calls_anchor_all_repro_cases(
     # Start daemon while real process cwd stays at daemon_dir (empty of client files).
     monkeypatch.chdir(daemon_dir)
     server = create_bridge_server(port=0, quiet=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
 
     class _ClientPath(type(Path())):

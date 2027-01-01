@@ -122,9 +122,11 @@
     }
 
     // Capture once, before a rail/tab handler can replace its own DOM.
+    // Advance only when the active step explicitly opts in via advanceOnClick.
     // Neither cancel the host action nor let one click advance nested steps twice.
     function onClick(ev) {
-      if (active && !active.card.contains(ev.target) && active.target.contains(ev.target)) advance();
+      const step = active?.steps[active.index];
+      if (step?.advanceOnClick && !active.card.contains(ev.target) && active.target?.contains(ev.target)) advance();
     }
 
     function onKey(ev) {
