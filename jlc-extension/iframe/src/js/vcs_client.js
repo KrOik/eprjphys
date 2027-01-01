@@ -1740,6 +1740,14 @@
     return resp;
   }
 
+  async function vcsDeleteReviewPin(pinId) {
+    const resp = await vcsCallReviews('delete_pin', { pin_id: pinId });
+    if (resp && resp.ok) {
+      showBanner('已删除空间图钉批注。', 'ok');
+    }
+    return resp;
+  }
+
   async function vcsSetEcnReviewStatus(ecnId, status, note, author) {
     const resp = await vcsCallReviews('set_ecn_status', {
       ecn_id: ecnId,
@@ -1755,6 +1763,14 @@
       items,
       author: String(author || state.vcs.owner || 'human:engineer').trim() || 'human:engineer',
     });
+  }
+
+  async function vcsDeleteReviewChecklistItem(itemId) {
+    const resp = await vcsCallReviews('delete_checklist_item', { item_id: itemId });
+    if (resp && resp.ok) {
+      showBanner('已删除审查清单项。', 'ok');
+    }
+    return resp;
   }
 
   async function vcsRecordReviewSignoff(decision, note, author) {
@@ -1787,6 +1803,25 @@
           : '离线审查包已检查，无新增或更新条目（已自动去重）。',
         'ok'
       );
+    }
+    return resp;
+  }
+
+  async function vcsExportReviewBundle(opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const baseLabel = o.baseLabel !== undefined ? String(o.baseLabel || '') : String(state.vcs.diffBaseRef || '');
+    const headLabel = o.headLabel !== undefined ? String(o.headLabel || '') : String(state.vcs.diffHeadRef || '');
+    const resp = await vcsCallReviews('export_bundle', {
+      base_label: baseLabel,
+      head_label: headLabel,
+    });
+    if (resp && resp.ok && resp.bundle) {
+      downloadTextBlob(
+        JSON.stringify(resp.bundle, null, 2) + '\n',
+        'eprjphys-review-bundle.json',
+        'application/json;charset=utf-8'
+      );
+      showBanner('已导出审查包 eprjphys-review-bundle.json。', 'ok');
     }
     return resp;
   }
@@ -2371,9 +2406,12 @@
     vcsUpsertReviewPin,
     vcsReplyReviewPin,
     vcsSetReviewPinStatus,
+    vcsDeleteReviewPin,
     vcsSetEcnReviewStatus,
     vcsUpdateReviewChecklist,
+    vcsDeleteReviewChecklistItem,
     vcsRecordReviewSignoff,
+    vcsExportReviewBundle,
     vcsImportReviewBundle,
     vcsExportVisualDiffHtml,
     collectHostDrcForSignoff,
@@ -2425,9 +2463,12 @@
     vcsUpsertReviewPin,
     vcsReplyReviewPin,
     vcsSetReviewPinStatus,
+    vcsDeleteReviewPin,
     vcsSetEcnReviewStatus,
     vcsUpdateReviewChecklist,
+    vcsDeleteReviewChecklistItem,
     vcsRecordReviewSignoff,
+    vcsExportReviewBundle,
     vcsImportReviewBundle,
     vcsExportVisualDiffHtml,
     collectHostDrcForSignoff,
