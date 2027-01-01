@@ -349,7 +349,7 @@ def test_coupled_electro_thermal_fixed_point_and_stability_boundary() -> None:
     assert res_unstable.thermal_runaway_risk is True
     assert math.isclose(res_unstable.feedback_gain, g_unstable, rel_tol=1e-6)
 
-    # 4. Exact unity-gain boundary (g = 1.0) and non-finite temperature both trigger step-1 runaway
+    # 4. Exact unity-gain boundary (g = 1.0) triggers step-1 runaway
     r_th_unity = 1.0 / ((i_unstable**2) * r_0_ohm * CU_ALPHA_20C)
     res_unity = solve_coupled_electro_thermal(
         copper,
@@ -368,20 +368,53 @@ def test_coupled_electro_thermal_fixed_point_and_stability_boundary() -> None:
     assert res_unity.thermal_runaway_risk is True
     assert math.isclose(res_unity.feedback_gain, 1.0, rel_tol=1e-6)
 
-    res_nonfinite = solve_coupled_electro_thermal(
-        copper,
-        dx_m,
-        dy_m,
-        thickness_m,
-        src,
-        snk,
-        current_a=1.0,
-        r_theta_c_per_w=10.0,
-        ambient_temp_c=float("nan"),
-    )
-    assert res_nonfinite.iterations == 1
-    assert res_nonfinite.converged is False
-    assert res_nonfinite.thermal_runaway_risk is True
+    # 5. Non-finite ambient temperatures are rejected before matrix assembly
+    for bad_temp in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError, match="ambient_temp_c"):
+            solve_coupled_electro_thermal(
+                copper,
+                dx_m,
+                dy_m,
+                thickness_m,
+                src,
+                snk,
+                current_a=1.0,
+                r_theta_c_per_w=10.0,
+                ambient_temp_c=bad_temp,
+            )
+
+
+def test_solve_dc_ir_grid_rejects_nonfinite_and_nonpositive_resistivity_temperatures() -> None:
+    copper = np.ones((3, 5), dtype=bool)
+    src = np.zeros_like(copper)
+    snk = np.zeros_like(copper)
+    src[:, 0] = True
+    snk[:, -1] = True
+
+    for bad_temp in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError, match="temp_c"):
+            solve_dc_ir_grid(
+                copper,
+                dx_m=1.0e-3,
+                dy_m=1.0e-3,
+                thickness_m=oz_to_m(1.0),
+                source_mask=src,
+                sink_mask=snk,
+                current_a=1.0,
+                temp_c=bad_temp,
+            )
+
+    with pytest.raises(ValueError, match="copper_resistivity"):
+        solve_dc_ir_grid(
+            copper,
+            dx_m=1.0e-3,
+            dy_m=1.0e-3,
+            thickness_m=oz_to_m(1.0),
+            source_mask=src,
+            sink_mask=snk,
+            current_a=1.0,
+            temp_c=-300.0,
+        )
 
 
 def test_analytical_helpers_sanity() -> None:
