@@ -385,3 +385,171 @@ def test_validates_configuration_before_touching_files(tmp_path):
         with pytest.raises(ValueError):
             SolverDiskCache("study", cache_dir=tmp_path, **kwargs)
     assert not list(tmp_path.iterdir())
+
+
+def test_warm_memory_hit_skips_json_loads_and_preserves_copy_isolation(tmp_path, monkeypatch):
+    cache = SolverDiskCache("fast_hit", cache_dir=tmp_path)
+    small = {"vals": [1, 2, 3], "nested": {"k": "v"}}
+    deep = {"items": [{"idx": i, "pts": [float(i), float(i + 1)]} for i in range(300)]}
+
+    cache.put("small", small)
+    cache.put("deep", deep)
+    small["vals"].append(999)
+    small["nested"]["k"] = "mutated"
+    deep["items"][0]["pts"].append(999.0)
+
+    def fail_json_loads(*args, **kwargs):
+        raise AssertionError("SolverDiskCache.get must not call json.loads on warm memory hits")
+
+    monkeypatch.setattr(disk.json, "loads", fail_json_loads)
+
+    got_small, src_small = cache.get("small")
+    assert src_small == "memory"
+    assert type(got_small) is dict and type(got_small["vals"]) is list
+    assert got_small == {"vals": [1, 2, 3], "nested": {"k": "v"}}
+    got_small["vals"].clear()
+    got_small["nested"]["k"] = "tampered"
+    assert cache.get("small") == ({"vals": [1, 2, 3], "nested": {"k": "v"}}, "memory")
+
+    got_deep, src_deep = cache.get("deep")
+    assert src_deep == "memory"
+    assert type(got_deep) is dict and type(got_deep["items"][0]["pts"]) is list
+    assert got_deep["items"][0]["pts"] == [0.0, 1.0]
+    got_deep["items"][0]["pts"].append(-1.0)
+    got_deep2, src_deep2 = cache.get("deep")
+    assert src_deep2 == "memory" and got_deep2["items"][0]["pts"] == [0.0, 1.0]
+    assert cache.flush()
+
+
+def test_has_probe_checks_memory_and_disk_without_decoding_or_renewing_ttl(tmp_path, monkeypatch):
+    now = time.time()
+    clock = SimpleNamespace(time=lambda: now)
+    monkeypatch.setattr(disk, "time", clock)
+
+    cache = SolverDiskCache("probe", cache_dir=tmp_path, ttl_seconds=60)
+    assert cache.has("missing") is False
+    cache.put("k1", {"a": [1, 2]})
+    assert cache.has("k1") is True
+    assert cache.flush()
+
+    reopened = SolverDiskCache("probe", cache_dir=tmp_path, ttl_seconds=60)
+
+    def fail_decode(*args, **kwargs):
+        raise AssertionError("has() must not decode payloads or call _read")
+
+    monkeypatch.setattr(disk.json, "loads", fail_decode)
+    monkeypatch.setattr(reopened, "_read", fail_decode)
+
+    assert reopened.has("k1") is True
+    assert reopened.has("missing") is False
+    assert reopened.stats()["hits"] == 0 and reopened.stats()["misses"] == 0
+
+    # Advancing past TTL expires the entry without has() renewing created_at.
+    now += 61
+    assert cache.has("k1") is False
+    assert reopened.has("k1") is False
+
+    disabled = SolverDiskCache("probe_off", cache_dir=tmp_path, ttl_seconds=0)
+    assert disabled.has("k1") is False
+
+
+def test_clear_releases_group_condition_and_uses_disk_index(tmp_path, monkeypatch):
+    cache = SolverDiskCache("lock_free_clear", cache_dir=tmp_path)
+    with vault.vault_key_scope(A):
+        for i in range(4):
+            cache.put(f"k-{i}", {"i": i}, geometry_hash=f"g-{i % 2}")
+        assert cache.flush()
+    with vault.vault_key_scope(B):
+        cache.put("hot-b", {"ok": True}, geometry_hash="gb")
+        assert cache.flush()
+
+    # 1. Indexed selective clear must not call _read at all.
+    orig_read = cache._read
+    read_calls = 0
+
+    def counting_read(path, key, *, copy_entry=True):
+        nonlocal read_calls
+        read_calls += 1
+        return orig_read(path, key, copy_entry=copy_entry)
+
+    monkeypatch.setattr(cache, "_read", counting_read)
+    with vault.vault_key_scope(A):
+        assert cache.clear(geometry_hash="g-0") == 2
+    assert read_calls == 0
+
+    # 2. Cold clear (empty disk_index) calls _read WITHOUT holding group.condition.
+    with cache._group.condition:
+        cache._group.disk_index.clear()
+
+    entered, release = threading.Event(), threading.Event()
+
+    def blocking_read(path, key, *, copy_entry=True):
+        entered.set()
+        assert release.wait(timeout=5.0)
+        return orig_read(path, key, copy_entry=copy_entry)
+
+    monkeypatch.setattr(cache, "_read", blocking_read)
+    clear_result: list[int] = []
+
+    def do_clear():
+        with vault.vault_key_scope(A):
+            clear_result.append(cache.clear(geometry_hash="g-1"))
+
+    t = threading.Thread(target=do_clear, daemon=True)
+    t.start()
+    try:
+        assert entered.wait(timeout=5.0)
+        # Concurrent memory hit on vault B must complete immediately while clear is in _read.
+        with vault.vault_key_scope(B):
+            assert cache.get("hot-b") == ({"ok": True}, "memory")
+    finally:
+        release.set()
+        t.join(timeout=5.0)
+    assert not t.is_alive()
+    assert clear_result == [2]
+
+
+def test_concurrent_multi_vault_put_get_clear_never_resurrects_or_corrupts(tmp_path):
+    c1 = SolverDiskCache("stress", cache_dir=tmp_path, max_entries=8, max_disk_entries=32)
+    c2 = SolverDiskCache("stress", cache_dir=tmp_path, max_entries=8, max_disk_entries=32)
+    errors: list[BaseException] = []
+
+    def worker(tid: int) -> None:
+        key = A if tid % 2 == 0 else B
+        vault_name = "A" if tid % 2 == 0 else "B"
+        cache = c1 if tid < 3 else c2
+        try:
+            with vault.vault_key_scope(key):
+                for step in range(25):
+                    k = f"k-{step % 6}"
+                    cache.put(
+                        k,
+                        {"vault": vault_name, "step": step, "vals": [step, step + 1]},
+                        geometry_hash=f"g-{step % 3}",
+                    )
+                    got, _ = cache.get(k)
+                    if got is not None:
+                        assert got["vault"] == vault_name
+                        assert got["vals"][1] == got["vals"][0] + 1
+                    if step % 7 == 0:
+                        cache.clear(geometry_hash=f"g-{step % 3}")
+        except BaseException as exc:
+            errors.append(exc)
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(worker, range(6)))
+    assert not errors
+    assert c1.flush() and c2.flush()
+
+    # Final unconditional clear on vault A must not touch vault B and must leave no A entries.
+    with vault.vault_key_scope(B):
+        c1.put("keep-b", {"vault": "B"})
+        assert c1.flush()
+    with vault.vault_key_scope(A):
+        c1.clear()
+        assert c1.flush()
+        for i in range(6):
+            assert c1.get(f"k-{i}") == MISS
+            assert c2.get(f"k-{i}") == MISS
+    with vault.vault_key_scope(B):
+        assert c2.get("keep-b") == ({"vault": "B"}, "disk")

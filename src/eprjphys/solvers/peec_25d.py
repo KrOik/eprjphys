@@ -7,9 +7,8 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.linalg import splu
 
 from eprjphys.core.units import CU_SIGMA_20C
-
-MU = 4 * np.pi * 1e-7
-EPS = 8.8541878128e-12
+from eprjphys.core.units import EPS0 as EPS
+from eprjphys.core.units import MU0 as MU
 
 
 def parallel_mutual_h(length_m, distance_m, other_length_m=None, offset_m=0.0):

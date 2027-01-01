@@ -9,7 +9,9 @@ Provides:
 """
 
 import contextlib
+import re
 import time
+import unicodedata
 from collections.abc import Mapping
 from copy import deepcopy
 from functools import lru_cache
@@ -60,8 +62,22 @@ def run_kit_calibrate(*, reference_json: Path | str | None = None) -> dict[str, 
     return {"ok": True, **run_bench(reference_json=reference_json)}
 
 
-def list_tools(runtime: McpRuntimeContext, *, query: str | None = None) -> dict[str, Any]:
+def _exact_query_tokens(value: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+|[\u3400-\u9fff]+", unicodedata.normalize("NFKC", value).lower())
+
+
+def list_tools(
+    runtime: McpRuntimeContext,
+    *,
+    query: str | None = None,
+    limit: int = 8,
+    offset: int = 0,
+) -> dict[str, Any]:
     """Search only permitted targets, without changing the catalog."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 25:
+        raise ValueError(f"Parameter 'limit' must be an integer between 1 and 25, got {limit!r}.")
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        raise ValueError(f"Parameter 'offset' must be a non-negative integer, got {offset!r}.")
     catalog = runtime.catalog
     if catalog is None:
         raise RuntimeError("The MCP server has no registered catalog.")
@@ -77,10 +93,37 @@ def list_tools(runtime: McpRuntimeContext, *, query: str | None = None) -> dict[
         "visible_tool_count": len(visible),
     }
     if query and query.strip():
+        query_text = query.strip()
+        query_norm = " ".join(_exact_query_tokens(query_text))
+        for adapter_name, adapter_tool in catalog.dispatch_tools.items():
+            adapter_tokens = _exact_query_tokens(adapter_name)
+            if query_norm in (" ".join(adapter_tokens), " ".join(adapter_tokens[1:])):
+                annotations = adapter_tool.annotations
+                adapter_match: dict[str, Any] = {
+                    "name": adapter_tool.name,
+                    "toolset": "core",
+                    "visible": adapter_tool.name in visible,
+                    "description": adapter_tool.description or "",
+                    "input_schema_uri": f"eprjphys://schemas/{adapter_tool.name}/input",
+                    "read_only": bool(annotations and annotations.read_only_hint),
+                    "destructive": bool(annotations and annotations.destructive_hint),
+                }
+                result["matches"] = [adapter_match] if offset == 0 else []
+                result["total_matches"] = 1
+                result["truncated"] = False
+                result["next_offset"] = None
+                return result
+
         allowed = {tool.name: tool for tools in grouped.values() for tool in tools}
-        matches = match_commands(query.strip(), allowed.keys())
+        all_matches = match_commands(query_text, allowed.keys(), limit=None)
+        total_matches = len(all_matches)
+        page = all_matches[offset : offset + limit]
+        truncated = (offset + len(page)) < total_matches
         result["matches"] = []
-        for name in matches:
+        result["total_matches"] = total_matches
+        result["truncated"] = truncated
+        result["next_offset"] = (offset + len(page)) if truncated else None
+        for name in page:
             tool = allowed[name]
             match: dict[str, Any] = {
                 "name": tool.name,
@@ -93,7 +136,7 @@ def list_tools(runtime: McpRuntimeContext, *, query: str | None = None) -> dict[
             }
             if via := catalog.call_via(tool):
                 match["call_via"] = via
-                if len(matches) == 1:
+                if len(page) == 1 and total_matches == 1:
                     match["input_schema"] = tool.public_input_schema(runtime.profile)
             result["matches"].append(match)
         return result

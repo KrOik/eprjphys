@@ -1195,6 +1195,55 @@ def test_store_jsonl_reverse_multibyte_bom_crlf_corrupt_tail_and_same_mtime_conf
     assert repo._read_config()["default_branch"] == "dev1"
 
 
+def test_checkout_blocks_dirty_tracked_working_tree_unless_forced(tmp_path: Path) -> None:
+    repo_root = tmp_path / "dirty_checkout_repo"
+    repo_root.mkdir()
+    board = _write_epro2(
+        repo_root / "board.epro2",
+        _sample_jlc_epru_lines(trace_width_mil=20),
+        zip_dt=(2025, 1, 2, 3, 4, 6),
+    )
+    v1_bytes = board.read_bytes()
+
+    repo = HardwareRepo(repo_root)
+    repo.init()
+    c1 = repo.commit(board, "v1", author="ee")
+
+    # Modify tracked board on disk without committing.
+    _write_epro2(
+        board,
+        _sample_jlc_epru_lines(trace_width_mil=45),
+        zip_dt=(2025, 1, 2, 3, 4, 8),
+    )
+    dirty_bytes = board.read_bytes()
+    assert dirty_bytes != v1_bytes
+
+    with pytest.raises(VcsError) as exc_info:
+        repo.checkout(c1["commit_id"], board)
+    assert exc_info.value.error_code == "VCS_DIRTY_WORKING_TREE"
+    assert board.read_bytes() == dirty_bytes
+
+    # Exporting to a separate new file inside the repo still succeeds with force=False.
+    exported = repo_root / "board_copy.epro2"
+    export_res = repo.checkout(c1["commit_id"], exported)
+    assert export_res["verified"] is True
+    assert exported.read_bytes() == v1_bytes
+    assert board.read_bytes() == dirty_bytes
+
+    # Non-parseable raw byte corruption on the tracked board also fails closed.
+    raw_dirty_bytes = b"uncommitted-raw-bytes"
+    board.write_bytes(raw_dirty_bytes)
+    with pytest.raises(VcsError) as corrupt_exc:
+        repo.checkout(c1["commit_id"], board)
+    assert corrupt_exc.value.error_code == "VCS_DIRTY_WORKING_TREE"
+    assert board.read_bytes() == raw_dirty_bytes
+
+    # Explicit force=True overrides the dirty guard and restores v1.
+    forced_res = repo.checkout(c1["commit_id"], board, force=True)
+    assert forced_res["verified"] is True
+    assert board.read_bytes() == v1_bytes
+
+
 
 
 

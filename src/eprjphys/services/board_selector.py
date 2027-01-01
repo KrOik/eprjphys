@@ -262,6 +262,83 @@ def resolve_live_panel_board_path(
     return _extract_managed_board_path(entry, board_token=getattr(entry, "board_token", None))
 
 
+def _paths_match_token(token_path: Path, target_path: Path) -> bool:
+    """Return True if `token_path` and `target_path` refer to the same board or `.eprj3` project."""
+    return paths_match_board_handle(token_path, target_path) or paths_match_board_handle(
+        target_path, token_path
+    )
+
+
+def _reconcile_board_token(
+    runtime: McpRuntimeContext | None,
+    clean_tok: str,
+    target_path: Path,
+    *,
+    field_prefix: str = "",
+    handle_ref: str | None = None,
+    record: HandleRecord | None = None,
+) -> None:
+    """Verify that `clean_tok` resolves to `target_path` (and matches `workspace_token` metadata)."""
+    path_field = f"`{field_prefix}board_path`"
+    ref_field = f"`{field_prefix}board_ref`"
+    token_field = f"`{field_prefix}board_token`"
+
+    if record is not None and handle_ref is not None:
+        metadata = record.metadata if isinstance(record.metadata, Mapping) else {}
+        raw_ws_tok = metadata.get("workspace_token")
+        rec_ws_tok = (
+            raw_ws_tok.strip() if isinstance(raw_ws_tok, str) and raw_ws_tok.strip() else None
+        )
+        if rec_ws_tok is not None and clean_tok != rec_ws_tok:
+            raise McpToolError(
+                f"Explicit {token_field} {clean_tok!r} disagrees with {ref_field} {handle_ref!r}.",
+                error_code="HANDLE_CONFLICT",
+                recovery_hints=[
+                    f"Pass {ref_field} alone or supply the matching {token_field}.",
+                ],
+                retry_safe=False,
+                details={
+                    "handle": handle_ref,
+                    "reason": "board_token_conflict",
+                    "handle_workspace_token": rec_ws_tok,
+                    "provided_board_token": clean_tok,
+                },
+            )
+
+    tok_path = resolve_board_token_path(runtime, clean_tok, field_prefix=field_prefix)
+    if not _paths_match_token(tok_path, target_path):
+        if handle_ref is not None:
+            raise McpToolError(
+                f"Explicit {token_field} {clean_tok!r} disagrees with {ref_field} {handle_ref!r}.",
+                error_code="HANDLE_CONFLICT",
+                recovery_hints=[
+                    f"Pass {ref_field} alone or supply the matching {token_field}.",
+                ],
+                retry_safe=False,
+                details={
+                    "handle": handle_ref,
+                    "reason": "board_token_conflict",
+                    "handle_board_path": str(target_path.resolve()),
+                    "token_board_path": str(tok_path),
+                    "provided_board_token": clean_tok,
+                },
+            )
+        raise McpToolError(
+            f"Explicit {token_field} {clean_tok!r} disagrees with {path_field}.",
+            error_code="HANDLE_CONFLICT",
+            recovery_hints=[
+                f"Pass {path_field} alone or supply the matching {token_field}.",
+            ],
+            retry_safe=False,
+            details={
+                "reason": "board_token_conflict",
+                "provided_board_path": str(target_path.resolve()),
+                "token_board_path": str(tok_path),
+                "provided_board_token": clean_tok,
+            },
+        )
+
+
 def resolve_board_source(
     runtime: McpRuntimeContext | None,
     *,
@@ -326,6 +403,15 @@ def resolve_board_source(
                         "provided_board_path": str(given_resolved),
                     },
                 )
+        if clean_tok is not None:
+            _reconcile_board_token(
+                runtime,
+                clean_tok,
+                rec_path,
+                field_prefix=field_prefix,
+                handle_ref=clean_ref,
+                record=record,
+            )
 
         rec_pcb_index = record.payload.get("pcb_index")
         if (
@@ -381,6 +467,13 @@ def resolve_board_source(
 
     if clean_path is not None:
         raw_p = Path(clean_path).resolve() if resolve_explicit_path else Path(clean_path)
+        if clean_tok is not None:
+            _reconcile_board_token(
+                runtime,
+                clean_tok,
+                raw_p,
+                field_prefix=field_prefix,
+            )
         if invalidate_fresh_path and raw_p.exists():
             pipeline.invalidate_board_cache(raw_p)
         loaded_proj = read_project(raw_p, pcb_index) if indexed else None

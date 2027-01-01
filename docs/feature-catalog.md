@@ -2,7 +2,7 @@
 
 > 本文档按命令域与界面工作区索引 CLI、MCP、HTTP Bridge、扩展界面。完整参数契约由脚本自动校验，见[工具与服务接口约定](../skills/eprjphys/tool-contract.md)。
 >
-> 当前 `src/eprjphys/naming.py` 口径：业务命令定义 **103 条**（**14** 个业务域），其中 CLI 业务命令 **93 条**（**13** 个业务域，`unsafe` 为纯 MCP 域）、传输命令域 **2 个**（`daemon` 5 项、`mcp` 3 项），合计 **101** 个 CLI 子命令；MCP 工具 **97 个**（**14** 个业务域），默认动态发现返回 **8** 个入口。
+> 当前 `src/eprjphys/naming.py` 口径：业务命令定义 **110 条**（**14** 个业务域），其中 CLI 业务命令 **97 条**（**13** 个业务域，`unsafe` 为纯 MCP 域）、传输命令域 **2 个**（`daemon` 5 项、`mcp` 3 项），合计 **105** 个 CLI 子命令；MCP 工具 **102 个**（**14** 个业务域），默认动态发现返回 **8** 个入口。
 
 ---
 
@@ -33,7 +33,7 @@
 - **`—` / `eprjphys_intent_read`**：只读查看当前电源轨配置、源/载、器件功耗参数。HTTP：`GET /api/v1/intent`。
 - **`—` / `eprjphys_intent_update`**：修改并确认电源轨电压、电流、权重、器件功耗。HTTP：`POST /api/v1/intent`。
 
-### 3. 电源完整性、电热耦合与整板热检（`power`，CLI 14 / MCP 14）
+### 3. 电源完整性、电热耦合与整板热检（`power`，CLI 16 / MCP 19）
 
 - **`power solve` / `eprjphys_power_solve`**：2.5D 直流压降、过孔载流、IPC-2152 双向电热耦合、跨分割、ROI 局部加密求解。HTTP：`POST /api/v1/analyze`。UI：物理工作区（`Alt+1`）。文档：[`docs/design/field-studies.md`](design/field-studies.md)。
 - **`power scan` / `eprjphys_power_scan`**：全板多电源轨批量初筛，按最差压降、温升、过孔利用率排序。HTTP：`POST /api/v1/scan-rails`。
@@ -45,6 +45,11 @@
 - **`power resistance` / `eprjphys_power_resistance`**：同网固定焊盘对或多负载直流电阻与压降测量。文档：[测量指南](../skills/eprjphys/workflows/pad-measurements.md)。
 - **`power thermal-catalog` / `eprjphys_power_thermal_catalog`**：列出器件热源输入、来源标签、缺失功耗项。
 - **`power thermal-solve` / `eprjphys_power_thermal_solve`**：按器件耗散功率或负载电流运行整板多热源求解，支持阶跃/PWM 瞬态、Backward Euler 与 Crank-Nicolson（含起始平滑与电热焦耳热耦合）、时间步收敛复核与封装等效热容估算（区分 `numerical` 与 `empirical`）。HTTP：`POST /api/v1/board/thermal`。
+- **`power ac-loss` / `eprjphys_power_ac_loss`**：求解二维截面交流铜阻、内电感与趋肤/邻近效应交流系数 $F_R(f)$。
+- **`power multiphysics` / `eprjphys_power_multiphysics`**：运行统一三维体素稳态/瞬态热传导、直流压降与电热耦合 PCB 多物理场工作流。
+- **`—` / `eprjphys_power_probe_point`**：按板卡坐标探测局部温度与功率密度。
+- **`—` / `eprjphys_power_line_profile`**：沿板卡线段采样热分布剖线。
+- **`—` / `eprjphys_power_cross_section`**：沿板卡线段采样多层热纵剖面分布。
 - **`power pdn-target` / `eprjphys_power_pdn_target`**：按 IC 负载端检查去耦阻抗与目标阻抗掩模。HTTP：`POST /api/v1/power/pdntarget`。
 - **`power pdn-impedance` / `eprjphys_power_pdn_impedance`**：PDN 频域阻抗扫频与瞬态负载阶跃响应。HTTP：`POST /api/v1/integrity`。
 - **`power margins` / `eprjphys_power_margins`**：静态、纹波、阶跃叠加下的双边电压容差预算。HTTP：`POST /api/v1/integrity`。
@@ -138,17 +143,19 @@
 
 - **`engine metrics` / `eprjphys_engine_metrics`**：查询零 PII 执行环形缓冲、RED 性能指标、缓存与产物存储统计。HTTP：`GET /api/v1/metrics/catalog`、`GET /api/v1/diagnostics`。
 
-### 12. 隐式盲水印（`watermark`，CLI 2 / MCP 2）
+### 12. 隐式盲水印（`watermark`，CLI 3 / MCP 2）
 
 - **`watermark embed` / `eprjphys_watermark_embed`**：向图像、离线 HTML、文本、JSON/SARIF/JUnit/CSV 或归档嵌入 `EPWM v1` 隐式盲水印。文档：[`docs/telemetry-and-watermark-policy.md`](telemetry-and-watermark-policy.md)。
 - **`watermark extract` / `eprjphys_watermark_extract`**：盲提取并验签 `EPWM v1` 水印完整性（`mac_valid`）。
+- **`watermark config` / `—`**：查询或更新自动导出隐式盲水印开关配置。
 
-### 13. 零 PII 遥测（`telemetry`，CLI 4 / MCP 2）
+### 13. 零 PII 遥测（`telemetry`，CLI 5 / MCP 2）
 
 - **`telemetry summary` / `eprjphys_telemetry_summary`**：查看本地零 PII 使用统计汇总与上报队列状态。HTTP：`GET /api/v1/telemetry/summary`。
 - **`telemetry privacy` / `eprjphys_telemetry_privacy`**：查询或更新匿名遥测开关与远端配置。HTTP：`GET/POST /api/v1/telemetry/config`。
 - **`telemetry flush` / `—`**：将本地排队事件推送至已配置的远端收集端。
 - **`telemetry export` / `—`**：导出零 PII 离线遥测汇总档案。
+- **`telemetry purge` / `—`**：删除本地遥测队列与统计数据，并可选发起远端擦除请求。
 
 ### 14. 受控底层诊断（`unsafe`，CLI 0 / MCP 2，默认隐藏）
 
@@ -209,9 +216,9 @@
 
 旧版名录仅统计了 `71` 个命令，现已全面对齐至 `src/eprjphys/naming.py`：
 
-- 业务命令定义：**103** 条（`14` 个业务域）。
-- CLI 业务命令：**93** 条（`13` 个业务域）；传输命令：`daemon`（5 项）、`mcp`（3 项）；CLI 子命令合计 **101** 条。
-- MCP 工具：**97** 个（`14` 个业务域）。
+- 业务命令定义：**110** 条（`14` 个业务域）。
+- CLI 业务命令：**97** 条（`13` 个业务域）；传输命令：`daemon`（5 项）、`mcp`（3 项）；CLI 子命令合计 **105** 条。
+- MCP 工具：**102** 个（`14` 个业务域）。
 - UI 顶层工作区：`9` 个（`Alt+1`–`Alt+9`），另含「规则」「关于」「设置」「检查器」。
 
 后续新增命令时，请同步运行 `.venv\Scripts\python.exe scripts\check_tool_contract.py` 核对接口契约表与文档一致性。
