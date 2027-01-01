@@ -12,13 +12,28 @@ from .ota_registry import get_active_ota_snapshot, get_ota_compiled
 
 _UNASSIGNED = re.compile(r"no[ _]*net|unconnected-.*", re.I)
 _GROUND = re.compile(r"^(?:[ADPS]?GND\w*|VSS\w*|COM)$", re.I)
-_GROUND_ALIAS_RE = re.compile(
+GROUND_ALIAS_RE = re.compile(
     r"(?:(?:^|[_.\-])(?:[ADPSCEFHI]?GND|GND[A-Z]?|VSS[A-Z]?|RTN|RETURN|0V|EARTH|CHASSIS)"
     r"(?:\d+|_[A-Z0-9]+)*$)|^(?:COM\d*|PE)$",
     re.I,
 )
+_GROUND_ALIAS_RE = GROUND_ALIAS_RE
 # Battery / pack negative terminals act as the return domain of BMS and charger boards.
-_PACK_NEGATIVE_RE = re.compile(r"^(?:P|B|PB|BAT|BATT|PACK|CELL)\d*-$", re.I)
+PACK_NEGATIVE_RE = re.compile(r"^(?:P|B|PB|BAT|BATT|PACK|CELL)\d*-$", re.I)
+_PACK_NEGATIVE_RE = PACK_NEGATIVE_RE
+POWER_NET_RE = re.compile(
+    r"^(?:[+-]?\d+(?:[._V]\d*)?V\d*(?:_|\b|$)"
+    r"|(?:A|D|P|IO|SYS|CORE|BAT|USB)?V(?:CC|DD|BUS|BAT|IN|OUT|SYS|CORE|REF|PP|TT|MEM|IO|REG)\w*"
+    r"|P\d+V\d*\w*"
+    r"|SYS_\d+V\w*)",
+    re.I,
+)
+POWER_CONTROL_SIGNAL_RE = re.compile(
+    r"(?:^|[_/-])(?:EN|ENABLE|ENB|PWREN|DET|SENSE|SEN|PG|PGOOD|POK|FAULT|NFAULT|"
+    r"OC|OCB|OVCUR|FLAG|RST|RESET|STAT|CHRG|STDBY|BOOT|BST|SW|LX|PH|FB|ADJ|COMP|"
+    r"SS|ILIM|UVLO|OVLO|ISET|TRIM)\d*#?$",
+    re.I,
+)
 _SUPPLY = re.compile(
     r"(?:^|[_/.-])(?:[+-]?\d+(?:[._V]\d*)?V\d*(?:_|\b|$)"
     r"|(?:A|D|P|IO|SYS|CORE)?V(?:CC|DD|BUS|BAT|IN|OUT|SYS|CORE|REF|PP|TT|MEM|IO|REG)"

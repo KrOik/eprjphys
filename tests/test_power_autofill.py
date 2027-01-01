@@ -563,6 +563,32 @@ def test_mechanical_power_switch_and_barrel_vs_terminal_disambiguation():
     )
 
 
+@pytest.mark.unit
+def test_synthetic_boards_power_autofill_smoke(synthetic_autofill_boards: list[Path]):
+    from eprjphys.adapters.jlc_schematic import extract_project_pinout
+    from eprjphys.adapters.pcb_documents import load_document, pcb_documents
+    from helpers.corpus_invariants import assert_power_autofill_board
+
+    checked = 0
+    total_regs = 0
+    total_switches = 0
+    total_thermal = 0
+    for p in synthetic_autofill_boards:
+        docs = pcb_documents(p)
+        board = load_document(p, docs[0])
+        pinout = extract_project_pinout(p, board=board, include_pcb_parity=False)
+        regs, switches, thermal = assert_power_autofill_board(board, pinout)
+        total_regs += regs
+        total_switches += switches
+        total_thermal += thermal
+        checked += 1
+
+    assert checked >= 5
+    assert total_regs >= 15
+    assert total_switches >= 4
+    assert total_thermal >= 15
+
+
 @pytest.mark.private_corpus
 def test_real_boards_smoke_from_calibration_sample():
     sample_path = Path(".local/calibration-study/sample_40.json")  # layout: allow-local-path
@@ -571,7 +597,7 @@ def test_real_boards_smoke_from_calibration_sample():
 
     from eprjphys.adapters.jlc_schematic import extract_project_pinout
     from eprjphys.adapters.pcb_documents import load_document, pcb_documents
-    from eprjphys.core.topology_parts import fuse_parts
+    from helpers.corpus_invariants import assert_power_autofill_board
 
     sample = json.loads(sample_path.read_text(encoding="utf-8"))
     target_ids = {
@@ -608,15 +634,10 @@ def test_real_boards_smoke_from_calibration_sample():
             pinout = extract_project_pinout(
                 p, board=board, include_pcb_parity=False, schematic_board=None
             )
-        fused = fuse_parts(pinout, board)
-        draft = infer_power(board, fused)
-        cov = (draft.analysis.get("inference") or {}).get("coverage") or {}
-        total_regs += cov.get("converters_resolved", 0)
-        total_switches += cov.get("power_switches", 0)
-
-        intent = draft_power_intent_from_board(board, pinout=pinout)
-        assert not any(d.confirmed for d in intent.devices)
-        total_thermal += len(intent.devices)
+        regs, switches, thermal = assert_power_autofill_board(board, pinout)
+        total_regs += regs
+        total_switches += switches
+        total_thermal += thermal
         checked += 1
 
     if checked == 0:
