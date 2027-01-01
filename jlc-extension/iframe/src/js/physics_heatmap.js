@@ -1476,10 +1476,60 @@
   }
 
   let lastPhysicsPlotExportMeta = null;
+  let physicsReportExporting = false;
 
   function syncPhysicsCanvasExportButton(enabled) {
     const btn = typeof $ === 'function' ? $('btnCanvasExportPng') : null;
     if (btn) btn.disabled = !enabled;
+    const reportBtn = typeof $ === 'function' ? $('btnCanvasExportReport') : null;
+    if (reportBtn) {
+      reportBtn.disabled = physicsReportExporting || !Boolean(state.boardToken && state.analysis);
+    }
+  }
+
+  function exportPhysicsHtmlReport(mode = 'html') {
+    if (!state.boardToken || !state.analysis) {
+      if (typeof showBanner === 'function') showBanner('完成物理分析后可导出完整报告。', 'warn');
+      return Promise.resolve(null);
+    }
+    if (typeof PhysicsExport === 'undefined' || !PhysicsExport || typeof PhysicsExport.exportHtmlReport !== 'function') {
+      return Promise.resolve(null);
+    }
+    if (physicsReportExporting) return Promise.resolve(null);
+    const net = state.analysis?.summary?.net || (typeof $ === 'function' && $('railSelect')?.value) || '';
+    const vRaw = typeof $ === 'function' && $('inputVoltage') ? Number($('inputVoltage').value) : NaN;
+    const iRaw = typeof $ === 'function' && $('inputCurrent') ? Number($('inputCurrent').value) : NaN;
+    const dxRaw = typeof $ === 'function' && $('dxSelect') ? Number($('dxSelect').value) : NaN;
+    const coupled = Boolean(
+      (typeof $ === 'function' && $('chkCoupled')?.checked) ||
+      state.analysis?.summary?.electro_thermal_converged != null ||
+      state.analysis?.summary?.peak_temp_c != null
+    );
+    const ambRaw = typeof $ === 'function' && $('phyAdvAmbientTempC') && String($('phyAdvAmbientTempC').value || '').trim() !== ''
+      ? Number($('phyAdvAmbientTempC').value)
+      : Number(state.intentData?.ambient_temp_c);
+    const payload = {
+      board_token: state.boardToken,
+      ...(net ? { net } : {}),
+      ...(Number.isFinite(vRaw) && vRaw > 0 ? { voltage_v: vRaw } : {}),
+      ...(Number.isFinite(iRaw) && iRaw > 0 ? { current_a: iRaw } : {}),
+      ...(Number.isFinite(dxRaw) && dxRaw > 0 ? { dx_mm: dxRaw } : {}),
+      coupled,
+      ...(Number.isFinite(ambRaw) ? { ambient_temp_c: ambRaw } : {}),
+      ...(typeof buildRuleOverridesPayload === 'function' ? { rule_overrides: buildRuleOverridesPayload() } : {}),
+    };
+    const triggerBtn = typeof $ === 'function' ? $('btnCanvasExportReport') : null;
+    return PhysicsExport.exportHtmlReport({
+      mode,
+      payload,
+      boardName: state.filename || 'board',
+      net: net || 'rail',
+      triggerButton: triggerBtn,
+      onBusyChange: (busy) => {
+        physicsReportExporting = Boolean(busy);
+      },
+      shouldKeepDisabled: () => physicsReportExporting || !Boolean(state.boardToken && state.analysis),
+    });
   }
 
   function exportPhysicsHeatmapPng() {

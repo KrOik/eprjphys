@@ -604,6 +604,18 @@ def _post_report_comparison(ctx: BridgeRequestContext, req: RouteRequest) -> Rou
         return RouteResult(obs_result=obs_result)
 
 
+def _post_report_physics(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("physics_report"):
+        obs_result = req.schedule_read(
+            req.session_id,
+            "物理分析报告",
+            lambda: ctx.whatif._handle_report_physics(req.body),
+            "normal",
+        )
+        return RouteResult(obs_result=obs_result)
+
+
 def _post_scan_rails(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
     assert req.schedule_read is not None
     with ctx.server.track_active_request(), req.collector.span("scan_rails"):
@@ -1123,6 +1135,8 @@ def build_bridge_route_table() -> RouteTable:
         _post("/api/recheck", _post_recheck),
         _post("/api/v1/report/comparison", _post_report_comparison),
         _post("/api/report/comparison", _post_report_comparison),
+        _post("/api/v1/report/physics", _post_report_physics),
+        _post("/api/report/physics", _post_report_physics),
         _post("/api/v1/scan-rails", _post_scan_rails),
         _post("/api/scan-rails", _post_scan_rails),
         _post(

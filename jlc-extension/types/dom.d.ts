@@ -31,6 +31,9 @@ interface PanelTags {
   "btnCancelPanelModal": "button";
   "btnCancelSettingsDrawer": "button";
   "btnCanvasExportPng": "button";
+  "btnCanvasExportReport": "button";
+  "btnCanvasExportReportHtml": "button";
+  "btnCanvasExportReportPdf": "button";
   "btnCanvasFit": "button";
   "btnCanvasProbe": "button";
   "btnClearHighlight": "button";
@@ -84,6 +87,7 @@ interface PanelTags {
   "btnFltSolveTarget": "button";
   "btnFltToggleLeft": "button";
   "btnFltTogglePortsBar": "button";
+  "btnFltUndoE24": "button";
   "btnGndAddPort": "button";
   "btnGndAddPreviewVia": "button";
   "btnGndCloseAdv": "button";
@@ -300,8 +304,10 @@ interface PanelTags {
   "btnTopoExportJson": "button";
   "btnTopoExportMd": "button";
   "btnTopoExtract": "button";
+  "btnTopoFind": "button";
   "btnTopoFit": "button";
   "btnTopoFocus": "button";
+  "btnTopoFromToggle": "button";
   "btnTopoHideInspector": "button";
   "btnTopoInspector": "button";
   "btnTopoLayout": "button";
@@ -322,6 +328,7 @@ interface PanelTags {
   "btnTopoStyleTabCards": "button";
   "btnTopoStyleTabLines": "button";
   "btnTopoStyles": "button";
+  "btnTopoToToggle": "button";
   "btnTopoTogglePaths": "button";
   "btnUiZoomIn": "button";
   "btnUiZoomOut": "button";
@@ -395,11 +402,12 @@ interface PanelTags {
   "cfgTechSummary": "div";
   "cfgThemeMode": "select";
   "cfgWatermarkClipboardEnabled": "input";
-  "cfgWatermarkEnabled": "input";
   "cfgWatermarkFields": "div";
   "cfgWatermarkHint": "span";
+  "cfgWatermarkImageEnabled": "input";
   "cfgWatermarkSection": "div";
   "cfgWatermarkStatus": "span";
+  "cfgWatermarkZeroWidthEnabled": "input";
   "cfgWmAuthor": "input";
   "cfgWmBuild": "input";
   "cfgWmChannel": "input";
@@ -623,7 +631,7 @@ interface PanelTags {
   "fltCustomForm": "form";
   "fltCustomLUnit": "select";
   "fltCustomLVal": "input";
-  "fltCustomModal": "dialog";
+  "fltCustomModal": "div";
   "fltCustomModalTitle": "h3";
   "fltCustomName": "input";
   "fltCustomR1Label": "label";
@@ -875,6 +883,7 @@ interface PanelTags {
   "phyKpiStrip": "div";
   "phyKpiWaiting": "span";
   "phyProgressiveBar": "div";
+  "phyReportExportMenu": "div";
   "phySplitHandle": "div";
   "piAmbient": "input";
   "piGndNets": "input";
@@ -1104,6 +1113,9 @@ interface PanelTags {
   "thEmissivity": "input";
   "thExportDeratingSvg": "button";
   "thExportPng": "button";
+  "thExportReport": "button";
+  "thExportReportHtml": "button";
+  "thExportReportPdf": "button";
   "thExportTable": "button";
   "thFit": "button";
   "thFold": "button";
@@ -1140,6 +1152,7 @@ interface PanelTags {
   "thRadiation": "input";
   "thRank": "section";
   "thReadout": "span";
+  "thReportExportMenu": "div";
   "thReset": "button";
   "thResistanceStatus": "span";
   "thRestore": "button";
@@ -1192,6 +1205,8 @@ interface PanelTags {
   "topoDisplayMenu": "div";
   "topoEmptyState": "div";
   "topoExportMenu": "div";
+  "topoFromCombo": "div";
+  "topoFromList": "div";
   "topoFromSelect": "input";
   "topoGraphCanvas": "canvas";
   "topoGrid": "input";
@@ -1222,13 +1237,14 @@ interface PanelTags {
   "topoQuerySummaryText": "span";
   "topoSearchInput": "input";
   "topoSource": "span";
-  "topoStarts": "datalist";
   "topoStyleEditorBody": "div";
   "topoStylePopover": "div";
   "topoStylePopoverTitle": "strong";
   "topoStyleProfileSelect": "select";
   "topoTech": "div";
-  "topoToSelect": "select";
+  "topoToCombo": "div";
+  "topoToList": "div";
+  "topoToSelect": "input";
   "topoTools": "div";
   "topoTypes": "div";
   "topoVertical": "input";

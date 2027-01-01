@@ -415,6 +415,247 @@
       });
     }
 
+    function openReportPrintPreview(htmlContent, title) {
+      if (typeof window === 'undefined' || typeof window.open !== 'function') return false;
+      let win = null;
+      try {
+        win = window.open('', '_blank');
+      } catch (_e) {
+        win = null;
+      }
+      if (!win || !win.document) return false;
+      try {
+        win.document.open();
+        win.document.write(htmlContent);
+        win.document.close();
+        if (title) win.document.title = title;
+        let printed = false;
+        const triggerPrint = () => {
+          if (printed) return;
+          printed = true;
+          try {
+            if (typeof win.focus === 'function') win.focus();
+            if (typeof win.print === 'function') win.print();
+          } catch (_e) {}
+        };
+        if (typeof win.addEventListener === 'function') {
+          win.addEventListener('load', () => setTimeout(triggerPrint, 120), { once: true });
+        }
+        setTimeout(triggerPrint, 350);
+        return true;
+      } catch (_e) {
+        try { win.close(); } catch (_closeErr) {}
+        return false;
+      }
+    }
+
+    function setButtonsBusy(buttons, busy, restoreDisabled) {
+      for (const btn of buttons) {
+        if (!btn) continue;
+        if (busy) {
+          btn.disabled = true;
+          btn.setAttribute('aria-busy', 'true');
+        } else {
+          btn.removeAttribute('aria-busy');
+          if (typeof restoreDisabled === 'function') {
+            btn.disabled = Boolean(restoreDisabled(btn));
+          } else {
+            btn.disabled = false;
+          }
+        }
+      }
+    }
+
+    async function exportHtmlReport(options) {
+      const opts = options || {};
+      const payload = opts.payload && typeof opts.payload === 'object' ? { ...opts.payload } : {};
+      const boardToken = String(payload.board_token || opts.boardToken || '').trim();
+      if (!boardToken) {
+        notifyStatus('请先完成分析后再导出报告。', 'warn', opts.onStatus);
+        return null;
+      }
+      payload.board_token = boardToken;
+      payload.format = 'json';
+
+      const mode = opts.mode === 'print' ? 'print' : 'html';
+      const buttons = [];
+      if (opts.triggerButton) buttons.push(opts.triggerButton);
+      if (Array.isArray(opts.buttons)) {
+        for (const b of opts.buttons) {
+          if (b && !buttons.includes(b)) buttons.push(b);
+        }
+      }
+
+      if (typeof opts.onBusyChange === 'function') opts.onBusyChange(true);
+      setButtonsBusy(buttons, true);
+      notifyStatus(
+        mode === 'print' ? '正在生成排版打印预览报告...' : '正在生成离线 HTML 报告...',
+        'info',
+        opts.onStatus
+      );
+
+      try {
+        const reqFn = typeof opts.requestFn === 'function'
+          ? opts.requestFn
+          : (typeof bridgeRequest === 'function' ? bridgeRequest : null);
+        if (!reqFn) {
+          throw new Error('求解器桥接客户端未就绪');
+        }
+        const resp = await reqFn('/api/v1/report/physics', 'POST', payload);
+        const htmlContent = resp && typeof resp.html === 'string' ? resp.html : '';
+        if (!htmlContent) {
+          throw new Error('服务端未返回离线报告内容');
+        }
+        const safeBoard = sanitizeFilenameSegment(opts.boardName || 'board', 'board');
+        const safeNet = sanitizeFilenameSegment(payload.net || opts.net || 'rail', 'rail');
+        const filename = (resp && typeof resp.filename === 'string' && resp.filename.trim())
+          ? resp.filename.trim()
+          : ('eprjphys_report_' + safeBoard + '_' + safeNet + '.html');
+
+        if (mode === 'print') {
+          const opened = openReportPrintPreview(htmlContent, filename);
+          if (opened) {
+            const msg = '已打开报告打印预览，可在系统打印窗口中选择「另存为 PDF」 · ' + filename;
+            notifyStatus(msg, 'ok', opts.onStatus);
+            return { filename, html: htmlContent, mode: 'print', opened: true, message: msg };
+          }
+          if (typeof downloadTextBlob === 'function') {
+            downloadTextBlob(htmlContent, filename, 'text/html;charset=utf-8');
+          } else if (typeof Blob !== 'undefined') {
+            downloadBinaryBlob(new Blob([htmlContent], { type: 'text/html;charset=utf-8' }), '', filename);
+          }
+          const fallbackMsg = '打印预览弹窗被拦截，已下载离线报告 ' + filename + '（打开后可点击「打印 / PDF」）';
+          notifyStatus(fallbackMsg, 'warn', opts.onStatus);
+          return { filename, html: htmlContent, mode: 'print', opened: false, message: fallbackMsg };
+        }
+
+        if (typeof downloadTextBlob === 'function') {
+          downloadTextBlob(htmlContent, filename, 'text/html;charset=utf-8');
+        } else if (typeof Blob !== 'undefined') {
+          downloadBinaryBlob(new Blob([htmlContent], { type: 'text/html;charset=utf-8' }), '', filename);
+        }
+        const msg = '已导出离线 HTML 报告 · ' + filename;
+        notifyStatus(msg, 'ok', opts.onStatus);
+        return { filename, html: htmlContent, mode: 'html', message: msg };
+      } catch (err) {
+        const prefix = mode === 'print' ? '打开报告打印预览失败' : '导出离线 HTML 报告失败';
+        if (typeof showErrorBanner === 'function') {
+          showErrorBanner(err, prefix);
+        } else {
+          const detail = err && typeof err === 'object' && 'message' in err ? String(err.message) : String(err || '');
+          notifyStatus(detail ? (prefix + '：' + detail) : prefix, 'err', opts.onStatus);
+        }
+        if (typeof opts.onStatus === 'function') {
+          const detail = err && typeof err === 'object' && 'message' in err ? String(err.message) : String(err || '');
+          opts.onStatus(detail ? (prefix + '：' + detail) : prefix, 'err');
+        }
+        return null;
+      } finally {
+        if (typeof opts.onBusyChange === 'function') opts.onBusyChange(false);
+        setButtonsBusy(buttons, false, opts.shouldKeepDisabled);
+      }
+    }
+
+    function positionReportMenu(triggerBtn, menuEl) {
+      if (!triggerBtn || !menuEl || typeof triggerBtn.getBoundingClientRect !== 'function') return;
+      const rect = triggerBtn.getBoundingClientRect();
+      const vw = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 1024;
+      const vh = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) ? window.innerHeight : 768;
+      const menuW = menuEl.offsetWidth || 248;
+      const menuH = menuEl.offsetHeight || 110;
+      const pad = 8;
+      let left = rect.right - menuW;
+      if (left < pad) left = Math.max(pad, rect.left);
+      if (left + menuW > vw - pad) left = Math.max(pad, vw - menuW - pad);
+      let top = rect.bottom + 4;
+      if (top + menuH > vh - pad && rect.top - menuH - 4 >= pad) {
+        top = rect.top - menuH - 4;
+      }
+      menuEl.style.left = Math.round(left) + 'px';
+      menuEl.style.top = Math.round(top) + 'px';
+    }
+
+    function bindReportExportMenu(options) {
+      const opts = options || {};
+      const triggerBtn = opts.triggerBtn;
+      const menuEl = opts.menuEl;
+      if (!triggerBtn || !menuEl) return null;
+      if (triggerBtn.dataset && triggerBtn.dataset.reportMenuBound === '1') return null;
+      if (triggerBtn.dataset) triggerBtn.dataset.reportMenuBound = '1';
+
+      const useEdsMenu = typeof EDS !== 'undefined' && EDS && EDS.MenuButton;
+      if (useEdsMenu) {
+        EDS.MenuButton.configure(menuEl, {
+          trigger: triggerBtn,
+          visibility: 'hidden',
+          onOpen: () => positionReportMenu(triggerBtn, menuEl),
+        });
+      }
+
+      const closeMenu = (restoreFocus = false) => {
+        if (useEdsMenu) {
+          EDS.MenuButton.close(menuEl, { restoreFocus });
+        } else {
+          menuEl.hidden = true;
+          triggerBtn.setAttribute('aria-expanded', 'false');
+          if (restoreFocus && typeof triggerBtn.focus === 'function') {
+            triggerBtn.focus({ preventScroll: true });
+          }
+        }
+      };
+
+      const toggleMenu = () => {
+        if (triggerBtn.disabled) return;
+        if (useEdsMenu) {
+          if (EDS.MenuButton.isOpen(menuEl)) {
+            EDS.MenuButton.close(menuEl, { restoreFocus: false });
+          } else {
+            EDS.MenuButton.open(menuEl, triggerBtn, { focus: 'first' });
+          }
+        } else {
+          const nextOpen = menuEl.hidden;
+          menuEl.hidden = !nextOpen;
+          triggerBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+          if (nextOpen) positionReportMenu(triggerBtn, menuEl);
+        }
+      };
+
+      if (!useEdsMenu) {
+        triggerBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          toggleMenu();
+        });
+      }
+
+      menuEl.addEventListener('click', (ev) => {
+        const target = ev.target instanceof Element ? ev.target.closest('[data-report-action]') : null;
+        if (!target) return;
+        const action = target.getAttribute('data-report-action');
+        closeMenu(false);
+        if (action === 'html' && typeof opts.onExportHtml === 'function') {
+          void opts.onExportHtml();
+        } else if (action === 'print' && typeof opts.onPrintPdf === 'function') {
+          void opts.onPrintPdf();
+        }
+      });
+
+      if (!useEdsMenu && typeof document !== 'undefined') {
+        document.addEventListener('click', (ev) => {
+          if (menuEl.hidden) return;
+          const t = ev.target;
+          if (t instanceof Node && (menuEl.contains(t) || triggerBtn.contains(t))) return;
+          closeMenu(false);
+        });
+        document.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Escape' && !menuEl.hidden) {
+            closeMenu(true);
+          }
+        });
+      }
+
+      return { close: closeMenu, toggle: toggleMenu };
+    }
+
     return {
       UTF8_BOM,
       sanitizeFilenameSegment,
@@ -427,6 +668,8 @@
       serializeStandaloneSvg,
       exportSvgAsSvg,
       exportSvgAsPng,
+      exportHtmlReport,
+      bindReportExportMenu,
     };
   })();
 

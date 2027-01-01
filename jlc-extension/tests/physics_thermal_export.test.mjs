@@ -5,6 +5,8 @@ import {
   downloadTextBlob,
   PhysicsExport,
   exportPhysicsHeatmapPng,
+  exportPhysicsHtmlReport,
+  syncPhysicsCanvasExportButton,
   renderRightPane,
   ThermalStudy,
   mocks,
@@ -426,14 +428,16 @@ describe('Thermal Study PNG, CSV, and Derating exports', () => {
 
     // Before solve: export buttons are disabled
     expect(document.getElementById('thExportPng').disabled).toBe(true);
+    expect(document.getElementById('thExportReport').disabled).toBe(true);
     expect(document.getElementById('thExportTable').disabled).toBe(true);
 
     ThermalStudy.init();
     document.getElementById('btnThermal').click();
     await vi.waitFor(() => expect(calls).toHaveLength(1));
 
-    // After solve: PNG and Ranking CSV buttons are enabled
+    // After solve: PNG, Report, and Ranking CSV buttons are enabled
     expect(document.getElementById('thExportPng').disabled).toBe(false);
+    expect(document.getElementById('thExportReport').disabled).toBe(false);
     expect(document.getElementById('thExportTable').disabled).toBe(false);
     expect(document.getElementById('thExportTable').textContent).toBe('导出 CSV');
 
@@ -495,5 +499,143 @@ describe('Thermal Study PNG, CSV, and Derating exports', () => {
       globalThis.URL.revokeObjectURL = origRevokeObjectURL;
       HTMLAnchorElement.prototype.click = origClick;
     }
+
+    // 5. Export unified HTML report from Thermal Study toolbar menu (coupled=true)
+    const prevBridge = globalThis.bridgeRequest;
+    const reportReqs = [];
+    vi.stubGlobal('bridgeRequest', async (path, method, body) => {
+      reportReqs.push({ path, method, body });
+      if (path === '/api/v1/report/physics') {
+        return {
+          ok: true,
+          filename: 'eprjphys_report_thermal_demo_VCC_3V3.html',
+          html: '<!doctype html><html><body><button id="btn-print-report">打印 / PDF</button></body></html>',
+        };
+      }
+      return prevBridge(path, method, body);
+    });
+    document.getElementById('thExportReport').click();
+    expect(document.getElementById('thReportExportMenu').hidden).toBe(false);
+    document.getElementById('thExportReportHtml').click();
+    await vi.waitFor(() => expect(reportReqs).toHaveLength(1));
+    expect(reportReqs[0].path).toBe('/api/v1/report/physics');
+    expect(reportReqs[0].method).toBe('POST');
+    expect(reportReqs[0].body.board_token).toBe('tok_th_export');
+    expect(reportReqs[0].body.coupled).toBe(true);
+    expect(reportReqs[0].body.format).toBe('json');
+    expect(document.getElementById('thReportExportMenu').hidden).toBe(true);
+    expect(mocks.downloadTextBlob).toHaveBeenLastCalledWith(
+      expect.stringContaining('btn-print-report'),
+      'eprjphys_report_thermal_demo_VCC_3V3.html',
+      'text/html;charset=utf-8'
+    );
+    expect(document.getElementById('thExportReport').disabled).toBe(false);
+  });
+});
+
+describe('Unified HTML / Print PDF report export', () => {
+  let showBannerSpy;
+  let showErrorBannerSpy;
+
+  beforeEach(() => {
+    document.body.innerHTML = `
+      <select id="railSelect"><option value="VDD_3V3" selected>VDD_3V3</option></select>
+      <input id="inputVoltage" value="3.3" />
+      <input id="inputCurrent" value="2.5" />
+      <select id="dxSelect"><option value="0.5" selected>0.5</option></select>
+      <button id="btnCanvasExportPng" type="button" disabled>导出 PNG</button>
+      <button id="btnCanvasExportReport" type="button" disabled>导出报告 ▾</button>
+      <div id="phyReportExportMenu" hidden>
+        <button id="btnCanvasExportReportHtml" type="button" data-report-action="html">导出 HTML 报告</button>
+        <button id="btnCanvasExportReportPdf" type="button" data-report-action="print">打印 / 另存 PDF</button>
+      </div>
+    `;
+    showBannerSpy = vi.fn();
+    showErrorBannerSpy = vi.fn();
+    vi.stubGlobal('showBanner', showBannerSpy);
+    vi.stubGlobal('showErrorBanner', showErrorBannerSpy);
+    mocks.downloadTextBlob = vi.fn();
+    state.boardToken = 'tok_phy_rep';
+    state.filename = 'demo_board.eprj3';
+    state.analysis = {
+      summary: { net: 'VDD_3V3', max_ir_drop_mv: 42.6 },
+    };
+  });
+
+  it('enables #btnCanvasExportReport only when analysis exists and downloads HTML report from DC IR toolbar', async () => {
+    state.analysis = null;
+    syncPhysicsCanvasExportButton(false);
+    expect(document.getElementById('btnCanvasExportReport').disabled).toBe(true);
+
+    state.analysis = { summary: { net: 'VDD_3V3' } };
+    syncPhysicsCanvasExportButton(true);
+    expect(document.getElementById('btnCanvasExportReport').disabled).toBe(false);
+
+    let resolveReq;
+    const reqPromise = new Promise((r) => { resolveReq = r; });
+    const bridgeSpy = vi.fn(() => reqPromise);
+    vi.stubGlobal('bridgeRequest', bridgeSpy);
+
+    const pending = exportPhysicsHtmlReport('html');
+    expect(document.getElementById('btnCanvasExportReport').disabled).toBe(true);
+
+    resolveReq({
+      ok: true,
+      filename: 'eprjphys_report_demo_board_VDD_3V3.html',
+      html: '<!doctype html><html><body><button id="btn-print-report">打印 / PDF</button></body></html>',
+    });
+    const res = await pending;
+    expect(res?.filename).toBe('eprjphys_report_demo_board_VDD_3V3.html');
+    expect(bridgeSpy).toHaveBeenCalledWith(
+      '/api/v1/report/physics',
+      'POST',
+      expect.objectContaining({
+        board_token: 'tok_phy_rep',
+        net: 'VDD_3V3',
+        voltage_v: 3.3,
+        current_a: 2.5,
+        format: 'json',
+      })
+    );
+    expect(mocks.downloadTextBlob).toHaveBeenCalledWith(
+      expect.stringContaining('btn-print-report'),
+      'eprjphys_report_demo_board_VDD_3V3.html',
+      'text/html;charset=utf-8'
+    );
+    expect(document.getElementById('btnCanvasExportReport').disabled).toBe(false);
+    expect(showBannerSpy).toHaveBeenCalledWith(expect.stringContaining('eprjphys_report_demo_board_VDD_3V3.html'), 'ok');
+  });
+
+  it('opens print preview tab in print mode and re-enables button with error banner on bridge failure', async () => {
+    const fakeDoc = { open: vi.fn(), write: vi.fn(), close: vi.fn(), title: '' };
+    const fakeWin = {
+      document: fakeDoc,
+      focus: vi.fn(),
+      print: vi.fn(),
+      addEventListener: vi.fn((ev, cb) => { if (ev === 'load') cb(); }),
+    };
+    const origOpen = window.open;
+    window.open = vi.fn(() => fakeWin);
+    try {
+      vi.stubGlobal('bridgeRequest', vi.fn(async () => ({
+        ok: true,
+        filename: 'eprjphys_report_demo_board_VDD_3V3.html',
+        html: '<!doctype html><html><body><button id="btn-print-report">打印 / PDF</button></body></html>',
+      })));
+      const res = await exportPhysicsHtmlReport('print');
+      expect(res?.opened).toBe(true);
+      expect(fakeDoc.write).toHaveBeenCalledWith(expect.stringContaining('btn-print-report'));
+      await vi.waitFor(() => expect(fakeWin.print).toHaveBeenCalled());
+    } finally {
+      window.open = origOpen;
+    }
+
+    vi.stubGlobal('bridgeRequest', vi.fn(async () => {
+      throw new Error('bridge offline');
+    }));
+    const failed = await exportPhysicsHtmlReport('html');
+    expect(failed).toBeNull();
+    expect(document.getElementById('btnCanvasExportReport').disabled).toBe(false);
+    expect(showErrorBannerSpy).toHaveBeenCalledWith(expect.any(Error), '导出离线 HTML 报告失败');
   });
 });
