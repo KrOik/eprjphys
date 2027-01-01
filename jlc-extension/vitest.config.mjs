@@ -452,6 +452,18 @@ const groups = {
     ],
     mocks: ['vcsCurrentDiff'],
   },
+  'panel:canvas-search': {
+    files: [
+      'core_utils', 'core_state', 'store', 'components', 'shortcuts', 'canvas_search_popover',
+      'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine',
+      'pcb_viewport', 'canvas_scale_popover', 'physics_heatmap', 'thermal_section', 'thermal_canvas',
+    ],
+    exports: [
+      'state', 'Bus', 'EDS', 'PcbCanvasEngine', 'getPcbCanvasEngine', 'setViewportScene',
+      'getPhysicsSearchController', 'openPhysicsCanvasSearch', 'clearPhysicsSearchHighlight',
+      'focusPcbCanvasAt', 'createThermalCanvas',
+    ],
+  },
 };
 
 export default defineConfig({
