@@ -8,6 +8,7 @@ import inspect
 import json
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
@@ -1263,6 +1264,7 @@ def test_phase2_http_bridge_what_if_recheck_report_scan_and_intent(
             data=json.dumps(
                 {
                     "board_token": tok_before,
+                    "repo_root": str(tmp_path),
                     "net": "VCC_3V3",
                     "intent_path": str(intent_file),
                     "save_to_disk": True,
@@ -1296,8 +1298,16 @@ def test_phase2_http_bridge_what_if_recheck_report_scan_and_intent(
         assert ip_resp["intent"]["devices"][0]["dissipation_w"] == 1.8
 
         # Reload from saved file via alias GET /api/intent
+        qs_reload = urllib.parse.urlencode(
+            {
+                "board_token": tok_before,
+                "net": "VCC_3V3",
+                "repo_root": str(tmp_path),
+                "intent_path": str(intent_file),
+            }
+        )
         st_ig2, _, body_ig2 = _http(
-            f"{base_url}/api/intent?board_token={tok_before}&net=VCC_3V3&intent_path={intent_file}",
+            f"{base_url}/api/intent?{qs_reload}",
             method="GET",
         )
         assert st_ig2 == 200
@@ -1305,3 +1315,238 @@ def test_phase2_http_bridge_what_if_recheck_report_scan_and_intent(
         assert ig2["source"] == "file"
         assert ig2["intent"]["devices"][0]["refdes"] == "U2"
         assert ig2["intent"]["rails"][0]["sink_currents"] == {"U2": 2.5}
+
+
+def test_bridge_intent_path_validation_security(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GET/POST /api/v1/intent and /api/intent must anchor and validate intent_path."""
+    monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspaces"))
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+
+    outside_txt = outside_dir / "probe.txt"
+    outside_yaml = outside_dir / "external.yaml"
+    outside_yaml.write_text("ambient_temp_c: 42.0\nground_nets: [GND]\nrails: []\n", encoding="utf-8")
+    git_hook_path = repo_root / ".git" / "hooks" / "pre-commit"
+    git_yaml_path = repo_root / ".git" / "hooks" / "evil.yaml"
+    eprj_yaml_path = repo_root / ".eprjphys" / "evil.yaml"
+
+    symlink_file = repo_root / "link-intent.yaml"
+    symlink_dir = repo_root / "link-dir"
+    can_symlink = True
+    try:
+        symlink_file.symlink_to(outside_yaml)
+        symlink_dir.symlink_to(outside_dir, target_is_directory=True)
+    except OSError:
+        can_symlink = False
+
+    origin_headers = {
+        "Origin": "https://pro.lceda.cn",
+        "Content-Type": "application/json",
+    }
+    origin_get_headers = {"Origin": "https://pro.lceda.cn"}
+
+    server = BridgeServer("127.0.0.1", 0, quiet=True)
+    with _serve(server) as (_, base_url):
+        # 1. Reproduction probes from security report: unanchored .txt, .git/hooks, external YAML read
+        st1, _, _ = _http(
+            f"{base_url}/api/v1/intent",
+            method="POST",
+            data=json.dumps(
+                {
+                    "mode": "yaml",
+                    "save_to_disk": True,
+                    "intent_path": str(outside_txt),
+                    "yaml_text": "probe: ok\n",
+                }
+            ).encode("utf-8"),
+            headers=origin_headers,
+        )
+        assert st1 == 400
+        assert not outside_txt.exists()
+
+        st2, _, _ = _http(
+            f"{base_url}/api/v1/intent",
+            method="POST",
+            data=json.dumps(
+                {
+                    "mode": "yaml",
+                    "save_to_disk": True,
+                    "intent_path": str(git_hook_path),
+                    "yaml_text": "probe: ok\n",
+                }
+            ).encode("utf-8"),
+            headers=origin_headers,
+        )
+        assert st2 == 400
+        assert not git_hook_path.exists()
+
+        st3, _, _ = _http(
+            f"{base_url}/api/v1/intent?{urllib.parse.urlencode({'intent_path': str(outside_yaml)})}",
+            method="GET",
+            headers=origin_get_headers,
+        )
+        assert st3 == 400
+
+        # 2. Anchored POST rejections: non-YAML, traversal, symlinks, .git/.eprjphys, escape, null byte
+        base_post = {"mode": "yaml", "save_to_disk": True, "yaml_text": "rails: []\n"}
+        bad_post_cases = [
+            # Unanchored .yaml write
+            {**base_post, "intent_path": str(outside_dir / "unanchored.yaml")},
+            # Non-YAML extension inside repo_root
+            {**base_post, "repo_root": str(repo_root), "intent_path": "notes.txt"},
+            # Path traversal (POSIX & Windows separator)
+            {**base_post, "repo_root": str(repo_root), "intent_path": "../outside/escape.yaml"},
+            {**base_post, "repo_root": str(repo_root), "intent_path": "..\\outside\\escape.yaml"},
+            # Absolute path escaping repo_root
+            {**base_post, "repo_root": str(repo_root), "intent_path": str(outside_dir / "escape2.yaml")},
+            # Protected metadata directories (.git and .eprjphys)
+            {**base_post, "repo_root": str(repo_root), "intent_path": str(git_yaml_path)},
+            {**base_post, "repo_root": str(repo_root), "intent_path": str(eprj_yaml_path)},
+            # Null byte
+            {**base_post, "repo_root": str(repo_root), "intent_path": "bad\x00.yaml"},
+        ]
+        if can_symlink:
+            bad_post_cases.extend(
+                [
+                    {**base_post, "repo_root": str(repo_root), "intent_path": str(symlink_file)},
+                    {
+                        **base_post,
+                        "repo_root": str(repo_root),
+                        "intent_path": str(symlink_dir / "escaped.yaml"),
+                    },
+                ]
+            )
+        for payload in bad_post_cases:
+            st, _, _ = _http(
+                f"{base_url}/api/v1/intent",
+                method="POST",
+                data=json.dumps(payload).encode("utf-8"),
+                headers=origin_headers,
+            )
+            assert st == 400, f"Expected 400 for POST payload={payload!r}, got {st}"
+
+        assert not (outside_dir / "unanchored.yaml").exists()
+        assert not (repo_root / "notes.txt").exists()
+        assert not (outside_dir / "escape.yaml").exists()
+        assert not (outside_dir / "escape2.yaml").exists()
+        assert not (outside_dir / "escaped.yaml").exists()
+        assert not git_yaml_path.exists()
+        assert not eprj_yaml_path.exists()
+
+        # 3. Anchored GET rejections: non-YAML, traversal, symlinks, .git/.eprjphys, escape
+        bad_get_cases = [
+            {"repo_root": str(repo_root), "intent_path": "notes.txt"},
+            {"repo_root": str(repo_root), "intent_path": "../outside/external.yaml"},
+            {"repo_root": str(repo_root), "intent_path": str(outside_yaml)},
+            {"repo_root": str(repo_root), "intent_path": ".git/hooks/evil.yaml"},
+            {"repo_root": str(repo_root), "intent_path": ".eprjphys/evil.yaml"},
+        ]
+        if can_symlink:
+            bad_get_cases.extend(
+                [
+                    {"repo_root": str(repo_root), "intent_path": str(symlink_file)},
+                    {"repo_root": str(repo_root), "intent_path": str(symlink_dir / "external.yaml")},
+                ]
+            )
+        for params in bad_get_cases:
+            st, _, _ = _http(
+                f"{base_url}/api/intent?{urllib.parse.urlencode(params)}",
+                method="GET",
+                headers=origin_get_headers,
+            )
+            assert st == 400, f"Expected 400 for GET params={params!r}, got {st}"
+
+        # 4. Valid anchored repo_root save and read keep working
+        st_ok, _, body_ok = _http(
+            f"{base_url}/api/v1/intent",
+            method="POST",
+            data=json.dumps(
+                {
+                    "mode": "yaml",
+                    "save_to_disk": True,
+                    "repo_root": str(repo_root),
+                    "intent_path": "sub/power-intent.yaml",
+                    "yaml_text": "ambient_temp_c: 33.0\nground_nets: [GND]\nrails: []\n",
+                }
+            ).encode("utf-8"),
+            headers=origin_headers,
+        )
+        assert st_ok == 200, body_ok.decode("utf-8", errors="replace")
+        saved_file = repo_root / "sub" / "power-intent.yaml"
+        assert saved_file.is_file()
+
+        qs_sub = urllib.parse.urlencode(
+            {"repo_root": str(repo_root), "intent_path": "sub/power-intent.yaml"}
+        )
+        st_read, _, body_read = _http(
+            f"{base_url}/api/v1/intent?{qs_sub}",
+            method="GET",
+            headers=origin_get_headers,
+        )
+        assert st_read == 200, body_read.decode("utf-8", errors="replace")
+        read_resp = json.loads(body_read.decode("utf-8"))
+        assert read_resp["source"] == "file"
+        assert read_resp["intent"]["ambient_temp_c"] == 33.0
+
+        # 5. Valid board_token managed workspace save works, while escaping workspace fails
+        st_insp, _, body_insp = _http(
+            f"{base_url}/api/v1/inspect",
+            method="POST",
+            data=_make_connected_epcb2_bytes(),
+            headers={"Content-Type": "application/octet-stream", "X-Filename": "demo.epcb2"},
+        )
+        assert st_insp == 200
+        insp = json.loads(body_insp.decode("utf-8"))
+        tok = insp["board_token"]
+
+        # Escaping managed workspace with board_token only -> 400
+        st_esc, _, _ = _http(
+            f"{base_url}/api/v1/intent",
+            method="POST",
+            data=json.dumps(
+                {
+                    "board_token": tok,
+                    "mode": "yaml",
+                    "save_to_disk": True,
+                    "intent_path": str(outside_dir / "ws-escape.yaml"),
+                    "yaml_text": "ambient_temp_c: 30.0\nrails: []\n",
+                }
+            ).encode("utf-8"),
+            headers=origin_headers,
+        )
+        assert st_esc == 400
+        assert not (outside_dir / "ws-escape.yaml").exists()
+
+        # Saving into managed workspace (omitted intent_path) -> 200
+        st_ws, _, body_ws = _http(
+            f"{base_url}/api/v1/intent",
+            method="POST",
+            data=json.dumps(
+                {
+                    "board_token": tok,
+                    "mode": "yaml",
+                    "save_to_disk": True,
+                    "yaml_text": "ambient_temp_c: 36.0\nground_nets: [GND]\nrails: []\n",
+                }
+            ).encode("utf-8"),
+            headers=origin_headers,
+        )
+        assert st_ws == 200, body_ws.decode("utf-8", errors="replace")
+        ws_resp = json.loads(body_ws.decode("utf-8"))
+        assert ws_resp["saved_path"] is not None
+        assert ws_resp["saved_path"].endswith("power-intent.yaml")
+
+        # Reading back via board_token -> 200
+        st_ws_get, _, body_ws_get = _http(
+            f"{base_url}/api/v1/intent?{urllib.parse.urlencode({'board_token': tok})}",
+            method="GET",
+            headers=origin_get_headers,
+        )
+        assert st_ws_get == 200, body_ws_get.decode("utf-8", errors="replace")
+        ws_get = json.loads(body_ws_get.decode("utf-8"))
+        assert ws_get["source"] == "file"
+        assert ws_get["intent"]["ambient_temp_c"] == 36.0

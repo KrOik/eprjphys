@@ -532,6 +532,17 @@ def describe_device_junction(
     over_temp: bool = False,
     heat_to_board_ratio: float = 1.0,
     model_kind: str = "2r",
+    network_topology: str = "legacy_2r",
+    case_top_temp_c: float | None = None,
+    heat_to_epad_w: float | None = None,
+    heat_to_leads_w: float | None = None,
+    heat_to_balls_inner_w: float | None = None,
+    heat_to_balls_outer_w: float | None = None,
+    psi_jt_implied_c_per_w: float | None = None,
+    psi_jb_implied_c_per_w: float | None = None,
+    psi_jt_spec_c_per_w: float | None = None,
+    psi_jb_spec_c_per_w: float | None = None,
+    energy_balance_rel_err: float | None = None,
 ) -> dict[str, Any]:
     """Generate beginner-friendly Chinese explanation for a device junction thermal result."""
     if over_temp:
@@ -560,15 +571,44 @@ def describe_device_junction(
         headline = f"{refdes} 结温 {junction_temp_c:.1f}°C，处于安全范围内"
         fix = "当前散热余量充足，无需额外改动。"
 
+    topo_suffix = f" / {network_topology}" if network_topology else ""
     explanation = (
-        f"器件 {refdes}（{layer_cn}，功耗 {power_w:.2f} W，模型 {model_kind}）"
+        f"器件 {refdes}（{layer_cn}，功耗 {power_w:.2f} W，模型 {model_kind}{topo_suffix}）"
         f"板面温度 {board_temp_c:.1f}°C、预计结温 {junction_temp_c:.1f}°C"
-        f"（热量约 {board_pct:.0f}% 经 PCB 铜皮导走，{top_pct:.0f}% 经封装顶部散出）。"
     )
+    if case_top_temp_c is not None:
+        explanation += f"、顶壳温度 {case_top_temp_c:.1f}°C"
+    explanation += f"（热量约 {board_pct:.0f}% 经 PCB 铜皮导走，{top_pct:.0f}% 经封装顶部散出"
+    if network_topology == "epad_leads" and (heat_to_epad_w is not None or heat_to_leads_w is not None):
+        parts = []
+        if heat_to_epad_w is not None:
+            parts.append(f"EPAD {heat_to_epad_w:.2f} W")
+        if heat_to_leads_w is not None:
+            parts.append(f"引脚 {heat_to_leads_w:.2f} W")
+        explanation += "；分路：" + " / ".join(parts)
+    elif network_topology == "bga" and (
+        heat_to_balls_inner_w is not None or heat_to_balls_outer_w is not None
+    ):
+        parts = []
+        if heat_to_balls_inner_w is not None:
+            parts.append(f"内球 {heat_to_balls_inner_w:.2f} W")
+        if heat_to_balls_outer_w is not None:
+            parts.append(f"外球 {heat_to_balls_outer_w:.2f} W")
+        explanation += "；分路：" + " / ".join(parts)
+    elif network_topology == "leaded" and heat_to_leads_w is not None:
+        explanation += f"；引脚 {heat_to_leads_w:.2f} W"
+    explanation += "）。"
+    if psi_jt_implied_c_per_w is not None or psi_jb_implied_c_per_w is not None:
+        psi_parts = []
+        if psi_jt_implied_c_per_w is not None:
+            psi_parts.append(f"ΨJT={psi_jt_implied_c_per_w:.2f} K/W")
+        if psi_jb_implied_c_per_w is not None:
+            psi_parts.append(f"ΨJB={psi_jb_implied_c_per_w:.2f} K/W")
+        explanation += "等效热特征参数：" + "，".join(psi_parts) + "。"
     if tj_max_c is not None and margin_c is not None:
         explanation += f"额定最大结温 {tj_max_c:.0f}°C，热余量 {margin_c:+.1f}°C。"
 
-    return {
+    out: dict[str, Any] = {
         "refdes": refdes,
         "layer": layer,
         "layer_display": layer_cn,
@@ -581,11 +621,28 @@ def describe_device_junction(
         "over_temp": bool(over_temp),
         "heat_to_board_ratio": round(float(heat_to_board_ratio), 4),
         "model_kind": model_kind,
+        "network_topology": network_topology,
         "title": title,
         "headline": headline,
         "explanation": explanation,
         "fix_suggestion": fix,
     }
+    if case_top_temp_c is not None:
+        out["case_top_temp_c"] = round(float(case_top_temp_c), 2)
+    for k, val, digits in (
+        ("heat_to_epad_w", heat_to_epad_w, 4),
+        ("heat_to_leads_w", heat_to_leads_w, 4),
+        ("heat_to_balls_inner_w", heat_to_balls_inner_w, 4),
+        ("heat_to_balls_outer_w", heat_to_balls_outer_w, 4),
+        ("psi_jt_implied_c_per_w", psi_jt_implied_c_per_w, 2),
+        ("psi_jb_implied_c_per_w", psi_jb_implied_c_per_w, 2),
+        ("psi_jt_spec_c_per_w", psi_jt_spec_c_per_w, 2),
+        ("psi_jb_spec_c_per_w", psi_jb_spec_c_per_w, 2),
+        ("energy_balance_rel_err", energy_balance_rel_err, 6),
+    ):
+        if val is not None:
+            out[k] = round(float(val), digits)
+    return out
 
 
 def describe_hotspot(

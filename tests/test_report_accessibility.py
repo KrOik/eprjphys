@@ -11,12 +11,14 @@ import pytest
 
 from eprjphys.report.html_assets import HTML_REPORT_CSS
 from eprjphys.report.html_report import (
+    BeforeAfterComparison,
     DeviceJunctionTableRow,
     DiffPairTableRow,
     HotspotEntry,
     HtmlReportData,
     ImpedanceTableRow,
     LayerFieldMap,
+    PatchStatusEntry,
     ViaTableRow,
     render_interactive_html_report,
 )
@@ -50,6 +52,25 @@ def _sample_full_report_data() -> HtmlReportData:
             HotspotEntry(1, "IR-Drop", "+3V3", "TopLayer", 42.0, 31.5, 48.5, "mV", "neckdown"),
             HotspotEntry(2, "Thermal", "+5V", "BottomLayer", 70.0, 20.0, 19.0, "C", "regulator"),
         ],
+        comparison=BeforeAfterComparison(
+            before_max_ir_drop_mv=62.4,
+            after_max_ir_drop_mv=48.5,
+            before_peak_temp_c=84.0,
+            after_peak_temp_c=72.5,
+            before_return_crossings=2,
+            after_return_crossings=0,
+            patch_entries=[
+                PatchStatusEntry(
+                    patch_id="P-001",
+                    kind="add_current_via",
+                    net="+3V3",
+                    layer="TopLayer",
+                    status="applied",
+                    new_drc_errors=0,
+                    summary="Added parallel stitching via near regulator neckdown",
+                ),
+            ],
+        ),
         device_junctions=[
             DeviceJunctionTableRow(
                 refdes="U1",
@@ -168,6 +189,7 @@ class _ReportStructureParser(HTMLParser):
         self.panels_outside_main: list[str] = []
         self.nav_attrs: list[dict[str, str | None]] = []
         self.search_inputs: list[dict[str, str | None]] = []
+        self.table_wraps: list[dict[str, str | None]] = []
         self.locatable_rows: list[dict[str, str | None]] = []
         self.sortable_ths: list[dict[str, str | None]] = []
         self.sortable_th_has_btn: list[bool] = []
@@ -189,6 +211,8 @@ class _ReportStructureParser(HTMLParser):
             self.nav_attrs.append(attr_map)
         elif tag == "input" and "table-search" in cls_tokens:
             self.search_inputs.append(attr_map)
+        elif tag == "div" and "table-wrap" in cls_tokens:
+            self.table_wraps.append(attr_map)
         elif tag == "tr" and "locatable" in cls_tokens:
             self.locatable_rows.append(attr_map)
         elif tag == "th" and "data-sort" in attr_map:
@@ -234,7 +258,12 @@ def test_report_semantic_landmarks_labels_and_controls() -> None:
     for inp in parser.search_inputs:
         assert (inp.get("aria-label") or "").strip() != ""
 
-    # Requirement 3: Keyboard-focusable locatable rows and native button controls in th[data-sort]
+    # Requirement 3: Keyboard-focusable table-wrap regions, locatable rows, and native sort buttons
+    assert len(parser.table_wraps) == 6
+    for wrap in parser.table_wraps:
+        assert wrap.get("tabindex") == "0"
+        assert wrap.get("role") == "region"
+        assert (wrap.get("aria-label") or "").strip() != ""
     assert len(parser.locatable_rows) == 3  # 2 hotspots + 1 via
     for row in parser.locatable_rows:
         assert row.get("tabindex") == "0"
@@ -266,8 +295,17 @@ def test_report_css_focus_visible_print_and_wcag_aa_contrast() -> None:
     # Requirement 6: No outline: none on .table-search:focus and shared :focus-visible rules
     assert ".table-search:focus { outline: none" not in HTML_REPORT_CSS
     assert ":focus-visible" in HTML_REPORT_CSS
+    assert ".table-wrap:focus-visible" in HTML_REPORT_CSS
     assert "canvas#heatmap-canvas:focus-visible" in HTML_REPORT_CSS
     assert "tbody tr.locatable:focus-visible" in HTML_REPORT_CSS
+
+    # Sticky nav scroll offsets (WCAG 2.4.11) and reduced-motion guard (WCAG 2.3.3)
+    assert "scroll-padding-top: var(--report-nav-offset, 4.5rem);" in HTML_REPORT_CSS
+    assert "scroll-margin-top: var(--report-nav-offset, 4.5rem);" in HTML_REPORT_CSS
+    assert re.search(
+        r"@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{\s*html\s*\{\s*scroll-behavior:\s*auto;\s*\}\s*\}",
+        HTML_REPORT_CSS,
+    )
 
     # Guardrail: @media print layout rules preserved
     assert "@media print" in HTML_REPORT_CSS
@@ -438,6 +476,73 @@ def test_report_keyboard_interactions_in_chromium(tmp_path: Path) -> None:
         page.locator("#btn-zoom-reset").click()
         assert "已重置视图" in page.locator("#ro-note").inner_text()
         assert "1.0x" in page.locator("#ro-note").inner_text()
+
+        # 7. Reduced-motion scroll-behavior and locateOnCanvas scrollIntoView guard
+        page.evaluate(
+            """() => {
+              window.__scrollCalls = [];
+              const panel = document.getElementById('heatmap-panel');
+              const orig = panel.scrollIntoView.bind(panel);
+              panel.scrollIntoView = (opts) => {
+                window.__scrollCalls.push(opts);
+                return orig(opts);
+              };
+            }"""
+        )
+        page.emulate_media(reduced_motion="no-preference")
+        assert page.evaluate("getComputedStyle(document.documentElement).scrollBehavior") == "smooth"
+        hotspot_row.focus()
+        page.keyboard.press("Enter")
+        assert page.evaluate("window.__scrollCalls.at(-1)?.behavior") == "smooth"
+
+        page.emulate_media(reduced_motion="reduce")
+        assert page.evaluate("getComputedStyle(document.documentElement).scrollBehavior") == "auto"
+        hotspot_row.focus()
+        page.keyboard.press("Enter")
+        assert page.evaluate("window.__scrollCalls.at(-1)?.behavior") == "auto"
+
+        # Fallback when window.matchMedia is absent
+        page.evaluate("window.__origMatchMedia = window.matchMedia; window.matchMedia = undefined;")
+        hotspot_row.focus()
+        page.keyboard.press("Enter")
+        assert page.evaluate("window.__scrollCalls.at(-1)?.behavior") == "smooth"
+        page.evaluate("window.matchMedia = window.__origMatchMedia;")
+
+        # 8. 320px viewport: dynamic sticky nav offset & keyboard table scrolling
+        page.set_viewport_size({"width": 320, "height": 568})
+        page.evaluate("window.dispatchEvent(new Event('resize'))")
+        nav_height = page.evaluate(
+            "Math.ceil(document.querySelector('nav.report-nav').getBoundingClientRect().height)"
+        )
+        nav_offset = page.evaluate(
+            "parseFloat(getComputedStyle(document.documentElement)"
+            ".getPropertyValue('--report-nav-offset'))"
+        )
+        assert nav_offset >= nav_height
+
+        for selector in ("#before-after-panel > .table-wrap", "#via-table-panel > .table-wrap"):
+            wrap = page.locator(selector)
+            assert wrap.get_attribute("tabindex") == "0"
+            assert wrap.get_attribute("role") == "region"
+            assert (wrap.get_attribute("aria-label") or "").strip() != ""
+            wrap.focus()
+            outline_style = page.evaluate(
+                "getComputedStyle(document.activeElement).outlineStyle"
+            )
+            assert outline_style != "none"
+            can_scroll = page.evaluate(
+                "document.activeElement.scrollWidth > document.activeElement.clientWidth"
+            )
+            assert can_scroll is True
+            before_scroll = page.evaluate("document.activeElement.scrollLeft")
+            page.keyboard.press("ArrowRight")
+            page.wait_for_function(
+                "prev => document.activeElement.scrollLeft > prev",
+                arg=before_scroll,
+                timeout=2000,
+            )
+            after_scroll = page.evaluate("document.activeElement.scrollLeft")
+            assert after_scroll > before_scroll
 
         browser.close()
 

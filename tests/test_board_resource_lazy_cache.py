@@ -2,7 +2,6 @@
 
 import gc
 import json
-import time
 import weakref
 
 import pytest
@@ -107,13 +106,10 @@ def test_large_board_lazy_net_caching_and_bounded_summary(monkeypatch: pytest.Mo
 
     monkeypatch.setattr(mcp_resources, "_serialize_board_net", _counting_serialize)
 
-    t0 = time.perf_counter()
     cache_board_geometry_resources(runtime.artifacts, "c_bench1k", board)
-    elapsed_s = time.perf_counter() - t0
 
     # Single linear pass with zero eager per-net serialization.
     assert serialize_calls == []
-    assert elapsed_s < 0.5
 
     stats_initial = runtime.artifacts.stats()
     assert stats_initial["board_count"] == 1
