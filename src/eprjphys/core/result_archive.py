@@ -16,6 +16,7 @@ from .watermark import (
     seal_structured_dict,
     verify_structured_dict,
 )
+from .zip_guard import ZipByteBudget, read_guarded_zip_member
 
 LIMIT = 128 * 1024**2
 
@@ -72,7 +73,17 @@ def open_result(path: Path):
             data, require_valid_mac=True
         ):
             raise ValueError("Invalid archive seal")
-        root = json.loads(z.read("manifest.json"))
+        budget = ZipByteBudget()
+        root = json.loads(
+            read_guarded_zip_member(
+                z,
+                "manifest.json",
+                budget,
+                max_member_bytes=LIMIT,
+                max_total_bytes=LIMIT,
+                max_members=4096,
+            )
+        )
         names.remove("manifest.json")
         if root.get("version") != 1:
             raise ValueError("Invalid manifest")
@@ -92,7 +103,14 @@ def open_result(path: Path):
             if key not in names or not key.startswith("arrays/") or not key.endswith(".npy"):
                 raise ValueError("Invalid array reference")
             names.remove(key)
-            blob = z.read(key)
+            blob = read_guarded_zip_member(
+                z,
+                key,
+                budget,
+                max_member_bytes=LIMIT,
+                max_total_bytes=LIMIT,
+                max_members=4096,
+            )
             if hashlib.sha256(blob).hexdigest() != value["sha256"]:
                 raise ValueError("Array checksum mismatch")
             buf = io.BytesIO(blob)

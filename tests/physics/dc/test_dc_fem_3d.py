@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import builtins
+import math
 
 import numpy as np
 import pytest
@@ -441,3 +442,157 @@ def test_benchmark_reference_3d_calibrations(
 
     filled_via = run_skfem_3d_filled_via_calibration(precomputed_results=filled_via_3d_results)
     assert filled_via.passed, f"Filled via calibration failed: {filled_via}"
+
+
+def test_3d_plated_via_current_density_mesh_independence() -> None:
+    """Single plated through-hole via reports mesh-independent true copper barrel |J| across dxy=0.15..0.80 mm."""
+    pytest.importorskip("skfem")
+    t_m = oz_to_m(1.0)
+    t_mm = t_m * 1.0e3
+    h_diel_mm = 1.6 - 2.0 * t_mm
+    drill_mm = 0.30
+    plating_m = 25.0e-6
+    current_a = 2.0
+
+    r_o = 0.5 * drill_mm
+    r_i = r_o - plating_m * 1.0e3
+    a_cu_mm2 = math.pi * (r_o**2 - r_i**2)
+    j_analytical = current_a / a_cu_mm2  # ~92.60 A/mm^2
+
+    l_top = LayerCopperSpec("Top", t_m, polygons=[box(0.0, 0.0, 4.0, 4.0)], z_mm=0.5 * t_mm)
+    l_bot = LayerCopperSpec(
+        "Bot", t_m, polygons=[box(0.0, 0.0, 4.0, 4.0)], z_mm=t_mm + h_diel_mm + 0.5 * t_mm
+    )
+    via = ViaSpec(
+        x_mm=2.0,
+        y_mm=2.0,
+        drill_mm=drill_mm,
+        start_layer="Top",
+        end_layer="Bot",
+        pad_mm=0.6,
+        plating_m=plating_m,
+    )
+    src = TerminalSpec("SRC", "Top", box(0.0, 0.0, 4.0, 4.0), voltage_v=1.0)
+    snk = TerminalSpec("SNK", "Bot", box(0.0, 0.0, 4.0, 4.0), current_a=current_a)
+
+    results = {}
+    for dxy in (0.15, 0.25, 0.40, 0.80):
+        res = solve_dc_fem_3d(
+            [l_top, l_bot],
+            [via],
+            [src],
+            [snk],
+            bounds_mm=(0.0, 0.0, 4.0, 4.0),
+            temp_c=25.0,
+            config=Roi3DConfig(dx_mm=dxy, dy_mm=dxy, nz_copper=2, nz_via=4),
+        )
+        _assert_balance_1e10(res)
+        results[dxy] = res
+
+        j_via = res.via_peak_current_density_3d_a_per_mm2
+        rel_err = abs(j_via - j_analytical) / j_analytical
+        assert rel_err < 0.20, (
+            f"dxy={dxy} mm: via_peak_j={j_via:.3f} A/mm^2 deviates from analytical "
+            f"{j_analytical:.3f} A/mm^2 by {rel_err * 100.0:.2f}%"
+        )
+        assert float(np.max(res.element_j_mag_a_per_mm2)) >= 0.95 * j_analytical
+
+    # Coarse single-cell barrel (dxy=0.80 mm) has pure 1D axial gradient -> matches analytical J_cu within 1%.
+    assert results[0.80].via_peak_current_density_3d_a_per_mm2 == pytest.approx(j_analytical, rel=0.01)
+
+    # Effective resistance and Joule power remain consistent across mesh refinement.
+    r_values = [r.effective_resistance_ohm for r in results.values()]
+    p_values = [r.joule_power_w for r in results.values()]
+    assert (max(r_values) - min(r_values)) / min(r_values) < 0.06
+    assert (max(p_values) - min(p_values)) / min(p_values) < 0.06
+
+
+def test_3d_conductive_fill_via_current_density_and_balance() -> None:
+    """Conductive-fill plated via computes barrel |J| with sigma_cu and fill-only via falls back to sigma_fill."""
+    pytest.importorskip("skfem")
+    t_m = oz_to_m(1.0)
+    t_mm = t_m * 1.0e3
+    h_diel_mm = 1.6 - 2.0 * t_mm
+    drill_mm = 0.30
+    plating_m = 25.0e-6
+    current_a = 2.0
+
+    r_o = 0.5 * drill_mm
+    r_i = r_o - plating_m * 1.0e3
+    a_cu_mm2 = math.pi * (r_o**2 - r_i**2)
+    a_fill_mm2 = math.pi * (r_i**2)
+
+    sigma_cu_20 = 1.0 / copper_resistivity(20.0)
+    sigma_cu_25 = 1.0 / copper_resistivity(25.0)
+    sigma_fill_20 = 0.25 * sigma_cu_20
+    sigma_fill_25 = 0.25 * sigma_cu_25
+
+    g_cu = sigma_cu_25 * a_cu_mm2
+    g_fill = sigma_fill_25 * a_fill_mm2
+    j_cu_analytical = (current_a * g_cu / (g_cu + g_fill)) / a_cu_mm2
+
+    l_top = LayerCopperSpec("Top", t_m, polygons=[box(0.0, 0.0, 4.0, 4.0)], z_mm=0.5 * t_mm)
+    l_bot = LayerCopperSpec(
+        "Bot", t_m, polygons=[box(0.0, 0.0, 4.0, 4.0)], z_mm=t_mm + h_diel_mm + 0.5 * t_mm
+    )
+    src = TerminalSpec("SRC", "Top", box(0.0, 0.0, 4.0, 4.0), voltage_v=1.0)
+    snk = TerminalSpec("SNK", "Bot", box(0.0, 0.0, 4.0, 4.0), current_a=current_a)
+
+    via_parallel = ViaSpec(
+        x_mm=2.0,
+        y_mm=2.0,
+        drill_mm=drill_mm,
+        start_layer="Top",
+        end_layer="Bot",
+        pad_mm=0.6,
+        plating_m=plating_m,
+        fill_sigma_s_per_m=sigma_fill_20,
+    )
+    res_coarse = solve_dc_fem_3d(
+        [l_top, l_bot],
+        [via_parallel],
+        [src],
+        [snk],
+        bounds_mm=(0.0, 0.0, 4.0, 4.0),
+        temp_c=25.0,
+        config=Roi3DConfig(dx_mm=0.80, dy_mm=0.80, nz_copper=2, nz_via=4),
+    )
+    res_med = solve_dc_fem_3d(
+        [l_top, l_bot],
+        [via_parallel],
+        [src],
+        [snk],
+        bounds_mm=(0.0, 0.0, 4.0, 4.0),
+        temp_c=25.0,
+        config=Roi3DConfig(dx_mm=0.25, dy_mm=0.25, nz_copper=2, nz_via=4),
+    )
+    _assert_balance_1e10(res_coarse)
+    _assert_balance_1e10(res_med)
+    assert res_coarse.via_peak_current_density_3d_a_per_mm2 == pytest.approx(j_cu_analytical, rel=0.01)
+    assert 0.95 * j_cu_analytical <= res_med.via_peak_current_density_3d_a_per_mm2 <= 1.30 * j_cu_analytical
+
+    # Fill-only via (plating_m=0): elem_f_cu == 0, elem_f_fill > 0 -> falls back to sigma_fill.
+    via_fill_only = ViaSpec(
+        x_mm=2.0,
+        y_mm=2.0,
+        drill_mm=drill_mm,
+        start_layer="Top",
+        end_layer="Bot",
+        pad_mm=0.6,
+        plating_m=0.0,
+        fill_sigma_s_per_m=sigma_fill_20,
+    )
+    res_fill_only = solve_dc_fem_3d(
+        [l_top, l_bot],
+        [via_fill_only],
+        [src],
+        [snk],
+        bounds_mm=(0.0, 0.0, 4.0, 4.0),
+        temp_c=25.0,
+        config=Roi3DConfig(dx_mm=0.80, dy_mm=0.80, nz_copper=2, nz_via=4),
+    )
+    _assert_balance_1e10(res_fill_only)
+    j_fill_only_analytical = current_a / (math.pi * r_o**2)
+    assert res_fill_only.via_peak_current_density_3d_a_per_mm2 == pytest.approx(
+        j_fill_only_analytical, rel=0.01
+    )

@@ -120,7 +120,7 @@ def test_read_tool_never_mints_a_failed_candidate(monkeypatch, tmp_path):
 
     board = _routed_pair()
     monkeypatch.setattr(service, "resolve_board_selector", lambda *a, **k: (tmp_path / "a", 1))
-    monkeypatch.setattr(service.pipeline, "load_board_cached", lambda *a: board)
+    monkeypatch.setattr(service.pipeline, "load_board_cached", lambda *a, **_k: board)
     monkeypatch.setattr(service, "mint_runtime_board_ref", lambda *a, **k: "c_readonly")
 
     def forbid_mint(*args, **kwargs):

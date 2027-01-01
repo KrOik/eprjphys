@@ -14,6 +14,11 @@ OZ_TO_METERS: float = 34.798e-6
 NOMINAL_1OZ_COPPER_MM: float = 0.035
 NOMINAL_1OZ_COPPER_M: float = 35.0e-6
 
+# CODATA 2018 fundamental physical constants (SI).
+EPS0: float = 8.8541878128e-12  # F / m (vacuum electric permittivity)
+MU0: float = 1.25663706212e-6  # H / m (vacuum magnetic permeability)
+STEFAN_BOLTZMANN: float = 5.670374419e-8  # W / (m^2 * K^4)
+
 # IEC 60028 standard annealed copper at 20 C.
 CU_RHO_20C: float = 1.7241e-8  # Ohm * m
 CU_SIGMA_20C: float = 1.0 / CU_RHO_20C  # S / m (~5.80013e7)

@@ -724,3 +724,274 @@ def test_last_bundles_and_last_patches_are_lru_bounded_to_8_nets():
         assert kept in entry.last_bundles
         assert kept in entry.last_patches
 
+
+def test_analysis_cache_put_and_clear_release_mutation_lock_during_disk_io(tmp_path, monkeypatch):
+    cache = bridge.AnalysisCache(cache_dir=tmp_path, max_entries=16, max_disk_entries=16)
+    va, vb = bytes(range(32)), bytes(reversed(range(32)))
+
+    k_hot = "11" * 32
+    k_write = "22" * 32
+    hot_entry = {
+        "schema_version": bridge.CACHE_SCHEMA_VERSION,
+        "cache_key": k_hot,
+        "geometry_hash": "g-hot",
+        "payload": {"ok": True},
+    }
+    write_entry = {
+        "schema_version": bridge.CACHE_SCHEMA_VERSION,
+        "cache_key": k_write,
+        "geometry_hash": "g-write",
+        "payload": {"ok": True},
+    }
+
+    with vault_key_scope(vb):
+        cache.put(k_hot, hot_entry)
+
+    # 1. Verify AnalysisCache.put does NOT hold _mutation_lock during _write_disk_file or _prune_disk_locked.
+    orig_write = cache._write_disk_file
+    orig_prune = cache._prune_disk_locked
+    write_saw_unlocked = False
+    prune_saw_unlocked = False
+
+    def checked_write(path, cache_key, entry, vault_key):
+        nonlocal write_saw_unlocked
+        assert not cache._mutation_lock.locked(), "put() must not hold _mutation_lock during _write_disk_file"
+        write_saw_unlocked = True
+        return orig_write(path, cache_key, entry, vault_key)
+
+    def checked_prune():
+        nonlocal prune_saw_unlocked
+        assert not cache._mutation_lock.locked(), "put() must not hold _mutation_lock during _prune_disk_locked"
+        prune_saw_unlocked = True
+        return orig_prune()
+
+    monkeypatch.setattr(cache, "_write_disk_file", checked_write)
+    monkeypatch.setattr(cache, "_prune_disk_locked", checked_prune)
+    with vault_key_scope(va):
+        cache.put(k_write, write_entry)
+    assert write_saw_unlocked and prune_saw_unlocked
+
+    # 2. Verify AnalysisCache.clear does NOT hold _mutation_lock during _read_disk,
+    #    allowing concurrent memory hits to complete without stalling.
+    assert cache._dir_state is not None
+    with cache._dir_state.lock:
+        cache._dir_state.index.clear()
+
+    entered, release = threading.Event(), threading.Event()
+    orig_read = cache._read_disk
+
+    def blocking_read(path, expected=None):
+        assert not cache._mutation_lock.locked(), "clear() must not hold _mutation_lock during _read_disk"
+        entered.set()
+        assert release.wait(timeout=5.0)
+        return orig_read(path, expected)
+
+    monkeypatch.setattr(cache, "_read_disk", blocking_read)
+    cleared_counts: list[int] = []
+
+    def do_clear():
+        with vault_key_scope(va):
+            cleared_counts.append(cache.clear(geometry_hash="g-write"))
+
+    t = threading.Thread(target=do_clear, daemon=True)
+    t.start()
+    try:
+        assert entered.wait(timeout=5.0)
+        with vault_key_scope(vb):
+            val, src = cache.get(k_hot)
+            assert val == hot_entry and src == "memory"
+    finally:
+        release.set()
+        t.join(timeout=5.0)
+    assert not t.is_alive()
+    assert cleared_counts == [1]
+
+
+def test_analysis_cache_prune_uses_metadata_index_to_skip_header_decryption(tmp_path, monkeypatch):
+    cache = bridge.AnalysisCache(cache_dir=tmp_path, max_entries=8, max_disk_entries=4)
+    va, vb = bytes(range(32)), bytes(reversed(range(32)))
+
+    with vault_key_scope(vb):
+        for i in range(3):
+            k = f"b{i:063x}"
+            cache.put(
+                k,
+                {
+                    "schema_version": bridge.CACHE_SCHEMA_VERSION,
+                    "cache_key": k,
+                    "geometry_hash": f"gb-{i}",
+                    "payload": {"v": i},
+                },
+            )
+    with vault_key_scope(va):
+        for i in range(5):
+            k = f"a{i:063x}"
+            cache.put(
+                k,
+                {
+                    "schema_version": bridge.CACHE_SCHEMA_VERSION,
+                    "cache_key": k,
+                    "geometry_hash": f"ga-{i}",
+                    "payload": {"v": i},
+                },
+            )
+
+    owns_calls = 0
+    orig_owns = cache._owns_path
+
+    def counting_owns(path):
+        nonlocal owns_calls
+        owns_calls += 1
+        return orig_owns(path)
+
+    monkeypatch.setattr(cache, "_owns_path", counting_owns)
+
+    # All files were written via put() and are indexed: pruning must skip _owns_path.
+    with vault_key_scope(va), cache._disk_prune_lock:
+        cache._prune_disk_locked()
+    assert owns_calls == 0
+
+    # After clearing the in-memory index (cold restart), the first prune indexes
+    # ownership once and a subsequent prune again makes zero _owns_path calls.
+    assert cache._dir_state is not None
+    with cache._dir_state.lock:
+        cache._dir_state.index.clear()
+    with vault_key_scope(va), cache._disk_prune_lock:
+        cache._prune_disk_locked()
+    assert owns_calls > 0
+    first_scan_calls = owns_calls
+    with vault_key_scope(va), cache._disk_prune_lock:
+        cache._prune_disk_locked()
+    assert owns_calls == first_scan_calls
+
+
+def test_analysis_cache_concurrent_put_get_clear_multi_vault_isolation(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    c1 = bridge.AnalysisCache(cache_dir=tmp_path, max_entries=8, max_disk_entries=32)
+    c2 = bridge.AnalysisCache(cache_dir=tmp_path, max_entries=8, max_disk_entries=32)
+    va, vb = bytes(range(32)), bytes(reversed(range(32)))
+    errors: list[BaseException] = []
+
+    def worker(tid: int) -> None:
+        vkey = va if tid % 2 == 0 else vb
+        vname = "A" if tid % 2 == 0 else "B"
+        cache = c1 if tid < 3 else c2
+        try:
+            with vault_key_scope(vkey):
+                for step in range(20):
+                    k = f"{step % 6:064x}"
+                    entry = {
+                        "schema_version": bridge.CACHE_SCHEMA_VERSION,
+                        "cache_key": k,
+                        "geometry_hash": f"g-{step % 3}",
+                        "board_token": f"t-{vname}",
+                        "payload": {"vault": vname, "step": step, "performance_mode": step % 2 == 0},
+                    }
+                    cache.put(k, entry)
+                    got, _ = cache.get(k)
+                    if got is not None:
+                        assert got["payload"]["vault"] == vname
+                    if step % 6 == 0:
+                        cache.clear(geometry_hash=f"g-{step % 3}")
+        except BaseException as exc:
+            errors.append(exc)
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(worker, range(6)))
+    assert not errors
+    assert c1.flush() and c2.flush()
+
+    keep_k = "ff" * 32
+    with vault_key_scope(vb):
+        c1.put(
+            keep_k,
+            {
+                "schema_version": bridge.CACHE_SCHEMA_VERSION,
+                "cache_key": keep_k,
+                "geometry_hash": "keep-b",
+                "payload": {"vault": "B"},
+            },
+        )
+    with vault_key_scope(va):
+        c1.clear()
+        assert c1.flush()
+        reopened = bridge.AnalysisCache(cache_dir=tmp_path)
+        for i in range(6):
+            assert c1.get(f"{i:064x}")[0] is None
+            assert reopened.get(f"{i:064x}")[0] is None
+    with vault_key_scope(vb):
+        got, src = bridge.AnalysisCache(cache_dir=tmp_path).get(keep_k)
+        assert got is not None and got["payload"] == {"vault": "B"} and src == "disk"
+
+
+def test_analysis_stage_hits_uses_has_without_json_loads_or_dataclass_restore(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from eprjphys.core.envelope import canonical_json_fingerprint
+    from eprjphys.core.ir import BoardGeometry
+    from eprjphys.orchestration import bridge_cache as bc
+    from eprjphys.orchestration import solver_disk_cache as sdc
+    from eprjphys.server.bridge.handlers_board import (
+        _audit_geometry_key,
+        _BoardHandlersMixin,
+        _impedance_cache_key,
+        _layout_input_hash,
+    )
+    from eprjphys.solvers.impedance import BoardImpedanceReport
+
+    rp_cache = bridge._ReturnPathCache(cache_dir=tmp_path)
+    imp_cache = bridge._ImpedanceCache(cache_dir=tmp_path)
+    layout_cache = bridge._LayoutAuditCache(cache_dir=tmp_path)
+
+    board = BoardGeometry(name="stage-hit-board")
+    intent = bridge.PowerIntent()
+    entry = bridge.CachedBoardEntry(
+        board_token="tok-stage",
+        filename="b.epro2",
+        board=board,
+        intent=intent,
+        geometry_hash="geom-stage-1",
+    )
+    audit_key = _audit_geometry_key(entry.geometry_hash, entry.intent)
+    imp_key = _impedance_cache_key(audit_key)
+    layout_hash = _layout_input_hash(board, entry.intent)
+    limits_fp = canonical_json_fingerprint({})
+
+    rp_cache.put(audit_key, BoardReturnPathReport("stage-hit-board", ["CLK"], [], [], [], {}))
+    imp_cache.put(
+        imp_key,
+        BoardImpedanceReport(
+            board_name="stage-hit-board",
+            scanned_nets=[],
+            single_ended_checks=[],
+            diff_pair_checks=[],
+        ),
+    )
+    layout_cache.put(entry.geometry_hash, layout_hash, limits_fp, {"finding_count": 0, "findings": []})
+
+    assert rp_cache.has(audit_key) is True
+    assert imp_cache.has(imp_key) is True
+    assert layout_cache.has(entry.geometry_hash, layout_hash, limits_fp) is True
+
+    dummy_handler = SimpleNamespace(
+        server=SimpleNamespace(
+            return_path_cache=rp_cache,
+            impedance_cache=imp_cache,
+            layout_audit_cache=layout_cache,
+        )
+    )
+
+    def fail_called(*args, **kwargs):
+        raise AssertionError("_analysis_stage_hits must not decode JSON or restore dataclasses")
+
+    monkeypatch.setattr(sdc.json, "loads", fail_called)
+    monkeypatch.setattr(bc, "_restore_trace", fail_called)
+    monkeypatch.setattr(bc, "_restore_crossing", fail_called)
+    monkeypatch.setattr(rp_cache, "get", fail_called)
+    monkeypatch.setattr(imp_cache, "get", fail_called)
+    monkeypatch.setattr(layout_cache, "get", fail_called)
+
+    hits = _BoardHandlersMixin._analysis_stage_hits(dummy_handler, entry, {}, 0.5, None)
+    assert hits == {"return_path", "impedance", "layout_audit"}
+

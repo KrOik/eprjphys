@@ -27,11 +27,13 @@ from eprjphys.core.ir import (
     Via,
 )
 from eprjphys.patching.gate import invalidated_models_for_patch
+from eprjphys.patching.meander_common import (
+    arc_midpoint_mm,
+    exact_arc_length,
+    net_length_mm,
+)
 from eprjphys.patching.meander_planner import (
     MeanderConfig,
-    _arc_midpoint_mm,
-    _exact_arc_length,
-    _net_length_mm,
     plan_esd_and_crystal_fixes,
     plan_meander,
     plan_multi_pair_meanders,
@@ -209,7 +211,7 @@ def test_arc_meander_default_uniform_width_accuracy_and_c1_tangency() -> None:
 
     # Verify exact analytical length of lines + arcs
     total_len = sum(math.hypot(ln[2] - ln[0], ln[3] - ln[1]) for ln in edit["lines_mm"]) + sum(
-        _exact_arc_length(a[0], a[1], a[2], a[3], a[4]) for a in edit["arcs_mm"]
+        exact_arc_length(a[0], a[1], a[2], a[3], a[4]) for a in edit["arcs_mm"]
     )
     assert abs((total_len - 20.0) - 2.0) < 0.02
 
@@ -1080,7 +1082,7 @@ def test_arc_midpoint_mm_cocircular_equal_radius_and_half_sweep(
     start: tuple[float, float],
     end: tuple[float, float],
 ) -> None:
-    mid_x, mid_y, radius_mm, arc_len_mm = _arc_midpoint_mm(
+    mid_x, mid_y, radius_mm, arc_len_mm = arc_midpoint_mm(
         start[0], start[1], end[0], end[1], sweep_deg
     )
     mid = (mid_x, mid_y)
@@ -1104,7 +1106,7 @@ def test_arc_midpoint_mm_cocircular_equal_radius_and_half_sweep(
     expected_len = radius_mm * abs(math.radians(sweep_deg))
     assert arc_len_mm == pytest.approx(expected_len, abs=1e-12)
     assert arc_len_mm == pytest.approx(
-        _exact_arc_length(start[0], start[1], end[0], end[1], sweep_deg), abs=1e-12
+        exact_arc_length(start[0], start[1], end[0], end[1], sweep_deg), abs=1e-12
     )
 
     # KiCad Y-down flip round-trip preserves exact 3-point arc geometry and length.
@@ -1130,7 +1132,7 @@ def test_path_length_mm_usage_and_require_arc_meander_self_check(
         arc_length_mm=math.pi,
     )
     board = _make_diff_board(pos_len_mm=20.0, neg_len_mm=22.0, width_mm=0.2, extra_traces=[arc_seg])
-    assert _net_length_mm(board, "USB_DP") == pytest.approx(20.0 + math.pi, abs=1e-9)
+    assert net_length_mm(board, "USB_DP") == pytest.approx(20.0 + math.pi, abs=1e-9)
 
     # Verify `_run_rule_self_check` forwards `require_arc_meander=True` when checker supports it.
     seen_calls: list[dict] = []

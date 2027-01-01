@@ -61,12 +61,6 @@ from eprjphys.services.board_selector import (
 from eprjphys.services.board_selector import (
     resolve_board_source as _resolve_board_source,
 )
-from eprjphys.services.board_selector import (
-    resolve_board_token_path as _resolve_board_token_path_impl,
-)
-from eprjphys.services.board_selector import (
-    resolve_live_panel_board_path as _resolve_live_panel_board_path_impl,
-)
 from eprjphys.services.board_service import (
     compute_board_snapshot_fingerprint,
     load_board_for_scope,
@@ -131,25 +125,6 @@ def resolve_board_handle_record(
         board_ref,
         field_prefix=field_prefix,
         verify_snapshot=False,
-    )
-
-
-def _resolve_board_token_path(
-    runtime: McpRuntimeContext, board_token: str, *, field_prefix: str = ""
-) -> Path:
-    return _resolve_board_token_path_impl(runtime, board_token, field_prefix=field_prefix)
-
-
-def _resolve_live_bound_board_path(
-    runtime: McpRuntimeContext,
-    *,
-    target_client_id: str | None,
-    target_document_uuid: str | None,
-) -> Path | None:
-    return _resolve_live_panel_board_path_impl(
-        runtime,
-        target_client_id=target_client_id,
-        target_document_uuid=target_document_uuid,
     )
 
 
@@ -870,6 +845,27 @@ def handle_board_ampacity(
         supports_pcb_index=True,
         invalidate_fresh_path=(req.board_ref is None),
     )
+    pulse_kwargs: dict[str, Any] = {}
+    if any(
+        v is not None
+        for v in (
+            req.pulse_current_a,
+            req.pulse_duration_s,
+            req.pulse_i2t_a2s,
+            req.pulse_period_s,
+            req.pulse_count,
+        )
+    ):
+        pulse_kwargs.update(
+            pulse_current_a=req.pulse_current_a,
+            pulse_duration_s=req.pulse_duration_s,
+            pulse_i2t_a2s=req.pulse_i2t_a2s,
+            pulse_ambient_c=25.0 if req.pulse_ambient_c is None else req.pulse_ambient_c,
+            pulse_tg_c=135.0 if req.pulse_tg_c is None else req.pulse_tg_c,
+            pulse_coupled=True if req.pulse_coupled is None else req.pulse_coupled,
+            pulse_period_s=req.pulse_period_s,
+            pulse_count=req.pulse_count,
+        )
     result = run_ampacity_screen(
         source.board_path,
         pcb_index=source.pcb_index,
@@ -882,6 +878,7 @@ def handle_board_ampacity(
         layer_um=req.layer_um,
         plating_um=req.plating_um,
         local_heating=req.local_heating,
+        **pulse_kwargs,
         strict=req.strict,
         use_cache=True,
     )
