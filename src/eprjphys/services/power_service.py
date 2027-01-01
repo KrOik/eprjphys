@@ -11,7 +11,6 @@ import tempfile
 import numpy as np
 import shapely
 from eprjphys.core.payload import dumps_canonical, normalize_path_str
-from eprjphys.server import build_info as build_info_mod
 
 from eprjphys import pipeline
 from eprjphys.core import build_info as build_info_mod

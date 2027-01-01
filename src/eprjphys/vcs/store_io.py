@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import os
 import re
+import tempfile
 import time
 import zipfile
 from collections.abc import Iterator
@@ -13,7 +14,12 @@ from pathlib import Path
 from typing import Any
 
 from eprjphys.core.atomic_io import atomic_write_bytes, atomic_write_json
-from eprjphys.core.zip_guard import validate_zip_member
+from eprjphys.core.zip_guard import (
+    ZipByteBudget,
+    check_zip_archive_metadata,
+    iter_guarded_zip_chunks,
+    validate_zip_member,
+)
 from eprjphys.vcs.store_errors import IntegrityError, VcsError
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -193,7 +199,9 @@ def _unpack_directory_zip_bytes(data: bytes, output_dir: Path) -> int:
     output_dir.mkdir(parents=True, exist_ok=True)
     root_resolved = output_dir.resolve()
     total_bytes = 0
+    budget = ZipByteBudget()
     with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
+        entries: list[tuple[zipfile.ZipInfo, Path]] = []
         for info in zf.infolist():
             _validate_zip_member(info.filename)
             if info.is_dir():
@@ -201,9 +209,30 @@ def _unpack_directory_zip_bytes(data: bytes, output_dir: Path) -> int:
             dest = (output_dir / info.filename).resolve()
             if not dest.is_relative_to(root_resolved):
                 raise IntegrityError(f"Unsafe archive extraction path rejected: {info.filename!r}")
-            raw = zf.read(info)
-            _atomic_write_bytes(dest, raw)
-            total_bytes += len(raw)
+            entries.append((info, dest))
+        check_zip_archive_metadata(info for info, _ in entries)
+        for info, dest in entries:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="wb",
+                    dir=dest.parent,
+                    prefix=f".{dest.name}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as fh:
+                    tmp_path = Path(fh.name)
+                    for chunk in iter_guarded_zip_chunks(zf, info, budget):
+                        fh.write(chunk)
+                        total_bytes += len(chunk)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                _rename_with_retry(tmp_path, dest)
+            except BaseException:
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
+                raise
     return total_bytes
 
 
