@@ -241,7 +241,10 @@ def add_analysis_args(parser: argparse.ArgumentParser) -> None:
         "board",
         metavar="BOARD_PATH",
         type=Path,
-        help="Input .eprj3 directory, .epro2 ZIP, or .epcb2.",
+        help=(
+            "Input JLC EDA (.eprj3/.epro2/.epcb2/.epru), KiCad (.kicad_pcb), "
+            "IPC-2581 (.xml/.cvg), or ODB++ (.tgz/.tar.gz/.zip/directory)."
+        ),
     )
     parser.add_argument("--net", type=str, default=None, help="Target power net to solve.")
     parser.add_argument("--intent", type=Path, default=None, help="Optional power-intent.yaml.")

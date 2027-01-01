@@ -747,7 +747,8 @@ class VcsController(DomainController):
 
         record = repo.get_commit(ref)
         raw_kind = (record.get("summary") or {}).get("raw_kind")
-        suffix = Path(str(record.get("board_relpath") or "")).suffix.lower()
+        relpath = str(record.get("board_relpath") or "")
+        suffix = ".tar.gz" if relpath.lower().endswith(".tar.gz") else Path(relpath).suffix.lower()
         if raw_kind != "file" or suffix not in _SUPPORTED_CHECKOUT_PCB_SUFFIXES:
             raise BridgeValidationError("Only a supported PCB file can be extracted.")
 

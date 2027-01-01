@@ -788,7 +788,11 @@ def map_exception_to_error_result(
     elif isinstance(exc, FileNotFoundError):
         error_code = "FILE_NOT_FOUND"
         hints = [
-            "Verify `board_path` points to an existing `.eprj3`, `.epro2` or project directory.",
+            (
+                "Verify `board_path` points to an existing JLC EDA (`.eprj3`/`.epro2`), "
+                "KiCad (`.kicad_pcb`), IPC-2581 (`.xml`/`.cvg`), or ODB++ "
+                "(`.tgz`/`.tar.gz`/`.zip`/directory) path."
+            ),
             "If working against live JLC EDA Pro, call `eprjphys_workbench_sync` first.",
         ]
     elif isinstance(exc, PermissionError):

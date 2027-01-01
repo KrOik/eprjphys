@@ -184,7 +184,7 @@
     const showFileBtn = isStandard || Boolean($('btnLocalFile'));
 
     const dropHintHtml = !hasBoard
-      ? '<button type="button" class="eds-board-drop-hint" data-empty-action="file" title="从电脑选择 .kicad_pcb / .kicad_pro / .kicad_sch / .zip 或 .epro2 / .epcb2 / .epru / .eprj3 工程文件"' + disabledAttr + disabledTitle + '>' +
+      ? '<button type="button" class="eds-board-drop-hint" data-empty-action="file" title="从电脑选择原生 EDA（.epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb / .kicad_pro / .kicad_sch）或 IPC-2581（.xml / .cvg）、ODB++（.tgz / .tar.gz / .zip）文件"' + disabledAttr + disabledTitle + '>' +
           '<span class="eds-board-drop-icon" aria-hidden="true">' +
             '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">' +
               '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>' +
@@ -193,18 +193,38 @@
               '<path d="m9 15 3-3 3 3"/>' +
             '</svg>' +
           '</span>' +
-          '<span class="eds-board-drop-title">拖放 KiCad 工程包或 PCB 文件到此处导入</span>' +
-          '<span class="eds-board-drop-formats">' +
-            '<span class="eds-board-format-chip">.kicad_pcb</span>' +
-            '<span class="eds-board-format-chip">.kicad_pro</span>' +
-            '<span class="eds-board-format-chip">.kicad_sch</span>' +
-            '<span class="eds-board-format-chip">.zip</span>' +
-            '<span class="eds-board-format-chip">.epro2</span>' +
-            '<span class="eds-board-format-chip">.epcb2</span>' +
-            '<span class="eds-board-format-chip">.epru</span>' +
-            '<span class="eds-board-format-chip">.eprj3</span>' +
+          '<span class="eds-board-drop-title">拖放 KiCad 工程包、PCB 或通用制造文件到此处导入</span>' +
+          '<span class="eds-board-format-groups">' +
+            '<span class="eds-board-format-row">' +
+              '<span class="eds-board-format-group-label">原生 EDA：</span>' +
+              '<span class="eds-board-format-chip">.kicad_pcb</span>' +
+              '<span class="eds-board-format-chip">.kicad_pro</span>' +
+              '<span class="eds-board-format-chip">.kicad_sch</span>' +
+              '<span class="eds-board-format-chip">.epro2</span>' +
+              '<span class="eds-board-format-chip">.epcb2</span>' +
+              '<span class="eds-board-format-chip">.epru</span>' +
+              '<span class="eds-board-format-chip">.eprj3</span>' +
+            '</span>' +
+            '<span class="eds-board-format-row">' +
+              '<span class="eds-board-format-group-label">通用制造格式（原生）：</span>' +
+              '<span class="eds-board-format-chip">IPC-2581 (.xml, .cvg)</span>' +
+              '<span class="eds-board-format-chip">ODB++ (.tgz, .tar.gz, .zip)</span>' +
+            '</span>' +
           '</span>' +
         '</button>'
+      : '';
+
+    const exportTipHtml = !hasBoard
+      ? '<div class="eds-board-export-tip">' +
+          '<span class="eds-board-export-tip-icon" aria-hidden="true">' +
+            '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
+              '<circle cx="12" cy="12" r="10"/>' +
+              '<path d="M12 16v-4"/>' +
+              '<path d="M12 8h.01"/>' +
+            '</svg>' +
+          '</span>' +
+          '<span>使用 Altium Designer、Allegro 或 Xpedition？可直接导出 IPC-2581 或 ODB++，原生导入铜层、叠层与网络。</span>' +
+        '</div>'
       : '';
 
     const cardHtml =
@@ -218,12 +238,13 @@
         '<div class="phy-guide-actions">' +
           '<button type="button"' + syncIdAttr + ' class="' + syncBtnClass + '" data-empty-action="sync"' + disabledAttr + disabledTitle + '>' + syncLabel + '</button>' +
           (showFileBtn
-            ? '<button type="button"' + fileIdAttr + ' class="btn btn-xs" data-empty-action="file" title="从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 工程文件"' + disabledAttr + disabledTitle + '>打开文件…</button>'
+            ? '<button type="button"' + fileIdAttr + ' class="btn btn-xs" data-empty-action="file" title="从电脑选择原生 EDA（.epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb / .kicad_pro / .kicad_sch）或 IPC-2581（.xml / .cvg）、ODB++（.tgz / .tar.gz / .zip）文件"' + disabledAttr + disabledTitle + '>打开文件…</button>' +
             : '') +
           (!hasBoard
             ? '<button type="button"' + demoIdAttr + ' class="' + demoBtnClass + '" data-empty-action="demo"' + demoDisabledAttr + demoTitle + '>' + demoLabel + '</button>'
             : '') +
         '</div>' +
+        exportTipHtml +
       '</div>';
 
     container.innerHTML = surface === 'pane' ? cardHtml + sampleImportHtml() : cardHtml;
