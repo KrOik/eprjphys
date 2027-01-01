@@ -1,3 +1,4 @@
+// @vitest-environment node
 import assert from 'node:assert/strict';
 import ts from 'typescript';
 import wideningSource from '../iframe/src/js/physics_widen.js?raw';

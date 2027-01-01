@@ -43,11 +43,9 @@ render = ["playwright>=1.49"]
 mkl = ["pypardiso>=0.4.6"]
 fem = [
     "scikit-fem>=10.0.0",
-    "pyclipper>=1.3.0",
 ]
 dev = [
     "playwright>=1.49",
-    "pyclipper>=1.3.0",
     "pytest>=8.2.0",
     "pytest-asyncio>=0.24.0",
     "ruff>=0.6.0",
@@ -128,6 +126,7 @@ markers = [
     "private_corpus: Opt-in tests requiring optional local/private board exports (require --run-private-corpus).",
     "benchmark: wall-clock timing and large-scale performance regression tests",
     "ui_contract: extension iframe and JS layout/style contract checks",
+    "watermark: Opt in to automatic export watermarking via enable_auto_watermark.",
 ]
 
 [tool.ruff]

@@ -10,7 +10,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
+import pytest
+
 from eprjphys.server.http_bridge import BridgeServer
+
+pytestmark = pytest.mark.integration
 
 
 @contextmanager

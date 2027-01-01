@@ -52,6 +52,7 @@ def _launch_headless_chromium(pw):
     return pw.chromium.launch(**launch_kwargs)
 
 
+@pytest.mark.browser
 def test_capture_step_screenshot_excludes_video_cursor_overlay(tmp_path: Path) -> None:
     """Static PNGs in video-enabled scenes must not include the synthetic video cursor."""
     from playwright.sync_api import sync_playwright
@@ -116,6 +117,7 @@ def test_capture_step_screenshot_excludes_video_cursor_overlay(tmp_path: Path) -
             browser.close()
 
 
+@pytest.mark.browser
 def test_annotator_avoids_occluding_eds_metric_atom_kpi_cards(tmp_path: Path) -> None:
     """Annotator must protect real `.eds-metric-atom` KPI cards from callout occlusion."""
     from playwright.sync_api import sync_playwright
@@ -618,6 +620,7 @@ def test_cli_cdp_flags_and_retry_failed_without_last_failed(
     assert plan_payload["selected_scenes"] == []
 
 
+@pytest.mark.node
 def test_doc_demo_video_renders_preload_none_pre_hydration(tmp_path: Path) -> None:
     """DocDemoVideo must render preload='none' pre-hydration before onMounted runs."""
     esbuild_bin = REPO_ROOT / "jlc-extension" / "node_modules" / ".bin" / "esbuild"

@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import importlib
 import sys
 import time
 from pathlib import Path
@@ -44,6 +43,7 @@ from eprjphys.cli.common import parse_csv_refs as _parse_csv_refs  # noqa: F401
 from eprjphys.cli.common import positive_voltage as _positive_voltage  # noqa: F401
 from eprjphys.cli.common import refuse_overwrite as _refuse_overwrite  # noqa: F401
 from eprjphys.cli.common import report_limit as _report_limit  # noqa: F401
+from eprjphys.cli.common import resolve_lazy_attr as _resolve_lazy_attr
 from eprjphys.cli.outcome import CONFIG_ERRORS as _DAEMON_CONFIG_ERRORS  # noqa: F401
 from eprjphys.cli.outcome import exception_exit_code as _outcome_exception_exit_code
 from eprjphys.cli.outcome import result_exit_code as _outcome_result_exit_code
@@ -96,15 +96,11 @@ _LAZY_ATTRS: dict[str, tuple[str, str | None]] = {
     "run_standalone_stdio": ("eprjphys.composition.mcp_runtime", "run_standalone_stdio"),
     "run_stdio_tunnel": ("eprjphys.composition.mcp_runtime", "run_stdio_tunnel"),
     "BoardAnalysisBundle": ("eprjphys.pipeline", "BoardAnalysisBundle"),
-    "_BoardAnalysisBundle": ("eprjphys.pipeline", "BoardAnalysisBundle"),
     "build_html_report_data": ("eprjphys.pipeline", "build_html_report_data"),
     "_build_html_report_data": ("eprjphys.pipeline", "build_html_report_data"),
     "bundle_to_compact_dict": ("eprjphys.pipeline", "bundle_to_compact_dict"),
-    "_bundle_to_compact_dict": ("eprjphys.pipeline", "bundle_to_compact_dict"),
     "generate_patches_for_bundle": ("eprjphys.pipeline", "generate_patches_for_bundle"),
-    "_generate_patches_for_bundle": ("eprjphys.pipeline", "generate_patches_for_bundle"),
     "resolve_epcb2_file": ("eprjphys.pipeline", "resolve_epcb2_file"),
-    "_resolve_epcb2_file": ("eprjphys.pipeline", "resolve_epcb2_file"),
     "resolve_rail_inputs": ("eprjphys.pipeline", "resolve_rail_inputs"),
     "_resolve_rail_inputs": ("eprjphys.pipeline", "resolve_rail_inputs"),
     "run_analyze": ("eprjphys.pipeline", "run_analyze"),
@@ -146,14 +142,7 @@ _LAZY_ATTRS: dict[str, tuple[str, str | None]] = {
 
 
 def __getattr__(name: str) -> Any:
-    target = _LAZY_ATTRS.get(name)
-    if target is not None:
-        module_name, attr_name = target
-        mod = importlib.import_module(module_name)
-        value = mod if attr_name is None else getattr(mod, attr_name)
-        globals()[name] = value
-        return value
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return _resolve_lazy_attr(name, globals(), _LAZY_ATTRS, module_name=__name__)
 
 
 def __dir__() -> list[str]:
@@ -161,9 +150,7 @@ def __dir__() -> list[str]:
 
 
 def _lazy(name: str) -> Any:
-    if name in globals():
-        return globals()[name]
-    return __getattr__(name)
+    return _resolve_lazy_attr(name, globals(), _LAZY_ATTRS, module_name=__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -183,10 +170,6 @@ def _daemon_exception_exit_code(exc: Exception, *, pretty: bool = False) -> int:
 
 def _effective_cli_version() -> str:
     return _lazy("_transport").effective_cli_version(_lazy)
-
-
-def _skill_directory() -> Path:
-    return _lazy("_transport").skill_directory()
 
 
 def _probe_client_config(

@@ -470,6 +470,9 @@
         }
       }
 
+      const selectedRowKey = o.selectedRowKey != null ? String(o.selectedRowKey) : '';
+      let activeCrosshairX = null;
+
       const dotsAndXSvg = points.map((p, i) => {
         const xNum = xAt(i);
         const cx = xNum.toFixed(1);
@@ -477,6 +480,10 @@
         const cy = cyNum.toFixed(1);
         const isHead = Boolean(p.isHead) || (headSha && p.sha && String(p.sha).startsWith(headSha.slice(0, 7)));
         const lbl = p.label || p.tag || (p.sha ? String(p.sha).slice(0, 7) : ('#' + (i + 1)));
+        const rowKey = p.rowKey != null ? String(p.rowKey) : '';
+        const commitId = p.sha != null ? String(p.sha) : '';
+        const isSelected = Boolean(selectedRowKey && rowKey && rowKey === selectedRowKey);
+        if (isSelected) activeCrosshairX = cx;
         const headLblY = (cyNum < padT + 14 ? (cyNum + 14) : Math.max(11, cyNum - 8)).toFixed(1);
         const headLbl = isHead
           ? '<text class="eds-trend-head-lbl" x="' + cx + '" y="' + headLblY + '" text-anchor="middle">HEAD</text>'
@@ -493,13 +500,32 @@
             tickX = '4.0';
             tickAnchor = 'start';
           }
-          xTickSvg = '<text class="eds-trend-tick" x="' + tickX + '" y="' + (h - 7) + '" text-anchor="' + tickAnchor + '">' + escapeHtml(lbl) + '</text>';
+          xTickSvg = '<text class="eds-trend-tick' + (isSelected ? ' is-active' : '') + '" data-point-index="' + i + '" x="' + tickX + '" y="' + (h - 7) + '" text-anchor="' + tickAnchor + '">' + escapeHtml(lbl) + '</text>';
         }
-        return '<circle class="eds-trend-dot dir-' + dir + (isHead ? ' is-head' : '') + '" cx="' + cx + '" cy="' + cy + '" r="' + (isHead ? '4.5' : '3.5') + '">' +
-          '<title>' + escapeHtml(lbl + ': ' + reading(Number(p.value), digits) + (unit ? (' ' + unit) : '')) + '</title></circle>' +
+        const valText = reading(Number(p.value), digits) + (unit ? (' ' + unit) : '');
+        const ariaLabel = title + ' ' + lbl + ': ' + valText;
+        const haloSvg = isSelected
+          ? '<circle class="eds-trend-dot-halo" cx="' + cx + '" cy="' + cy + '" r="8" aria-hidden="true"/>'
+          : '';
+        const dotAttrs =
+          ' class="eds-trend-dot dir-' + dir + (isHead ? ' is-head' : '') + (isSelected ? ' is-active' : '') + '"' +
+          ' cx="' + cx + '" cy="' + cy + '" r="' + (isSelected ? '5' : (isHead ? '4.5' : '3.5')) + '"' +
+          ' data-point-index="' + i + '"' +
+          ' data-commit="' + escapeHtml(commitId) + '"' +
+          ' data-row-key="' + escapeHtml(rowKey) + '"' +
+          ' tabindex="0" role="button" aria-label="' + escapeHtml(ariaLabel) + '"';
+        return haloSvg +
+          '<circle' + dotAttrs + '>' +
+          '<title>' + escapeHtml(lbl + ': ' + valText) + '</title></circle>' +
           headLbl +
           xTickSvg;
       }).join('');
+
+      const crosshairSvg = '<line class="eds-trend-crosshair' + (activeCrosshairX != null ? ' is-active' : '') + '"' +
+        ' x1="' + (activeCrosshairX != null ? activeCrosshairX : '0') + '"' +
+        ' x2="' + (activeCrosshairX != null ? activeCrosshairX : '0') + '"' +
+        ' y1="' + padT + '" y2="' + (padT + plotH) + '"' +
+        (activeCrosshairX == null ? ' visibility="hidden"' : '') + ' aria-hidden="true"/>';
 
       const unitSvg = unit
         ? '<text class="eds-trend-tick eds-trend-unit" x="' + (padL - 6) + '" y="' + (padT - 11) + '" text-anchor="end">' + escapeHtml(unit) + '</text>'
@@ -529,6 +555,7 @@
           unitSvg +
           thresholdSvg +
           breakSvg +
+          crosshairSvg +
           linesSvg +
           dotsAndXSvg +
         '</svg>' +
@@ -570,16 +597,27 @@
       const fileLabel = o.fileLabel ? String(o.fileLabel) : '打开本地文件…';
       const demoLabel = o.demoLabel ? String(o.demoLabel) : '体验示例板';
       const settingsLabel = o.settingsLabel ? String(o.settingsLabel) : '引擎与路径设置…';
-      const syncCls = 'btn' + sizeCls + (edaReady ? ' btn-primary' : '');
-      const fileCls = 'btn' + sizeCls + (edaReady ? '' : ' btn-primary');
-      const demoCls = 'btn' + sizeCls;
+      const syncPrimary = edaReady;
+      const filePrimary = !edaReady && connected;
+      const demoPrimary = !edaReady && !connected;
+      const syncCls = 'btn' + sizeCls + (syncPrimary ? ' btn-primary' : '');
+      const fileCls = 'btn' + sizeCls + (filePrimary ? ' btn-primary' : '');
+      const demoCls = 'btn' + sizeCls + (demoPrimary ? ' btn-primary' : '');
       const syncTitle = edaReady
         ? '从当前嘉立创 EDA 导出并读取打开的 PCB'
         : '当前为独立浏览器预览模式，无法直接读取 EDA 画布，点击查看本地导入指引或直接使用「打开本地文件…」';
-      const fileTitle = '从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 工程文件';
+      const fileTitle = connected
+        ? '从电脑选择 .kicad_pcb / .kicad_pro / .kicad_sch / .zip 或 .epro2 / .epcb2 / .epru / .eprj3 工程文件'
+        : '导入本地 .kicad_pcb / .kicad_pro / .kicad_sch / .zip 或 .epro2 / .epcb2 / .epru / .eprj3 工程文件需连接本地计算引擎（点击可查看连接指引）';
       const demoTitle = connected
         ? '一键加载内置参考示例板，保留在当前工作空间'
         : '离线瞬时预览内置参考示例板，无需连接引擎';
+      const dropStatusText = connected
+        ? ''
+        : '引擎未连接 · 导入本地文件需先启动引擎，或先点击「体验示例板」离线预览';
+      const inlineDropHintHtml = connected
+        ? '支持拖放 <code>.kicad_pcb</code> + <code>.kicad_pro</code> / <code>.kicad_sch</code>、<code>.zip</code> 或 <code>.epro2</code> / <code>.epcb2</code> / <code>.epru</code> / <code>.eprj3</code> 导入'
+        : '支持拖放 <code>.kicad_pcb</code> + <code>.kicad_pro</code> / <code>.kicad_sch</code>、<code>.zip</code> 或 <code>.epro2</code> / <code>.epcb2</code> / <code>.epru</code> / <code>.eprj3</code> 导入（需先连接本地引擎）';
       const disabledAttr = busy ? ' disabled' : '';
       const syncIdAttr = o.syncId ? ' id="' + escapeHtml(o.syncId) + '"' : '';
       const fileIdAttr = o.fileId ? ' id="' + escapeHtml(o.fileId) + '"' : '';
@@ -587,8 +625,8 @@
       const autoAttr = o.autoAnalyze ? ' data-board-auto-analyze="1"' : ' data-board-auto-analyze="0"';
       const showSettings = o.showSettingsLink !== false;
       const dropHintHtml = o.compact
-        ? '<div class="eds-board-drop-hint-inline">支持拖放 <code>.kicad_pcb</code> / <code>.epro2</code> / <code>.epcb2</code> / <code>.epru</code> / <code>.eprj3</code> 导入</div>'
-        : '<button type="button" class="eds-board-drop-hint" data-board-action="file-drop" title="' + escapeHtml(fileTitle) + '"' + disabledAttr + '>' +
+        ? '<div class="eds-board-drop-hint-inline">' + inlineDropHintHtml + '</div>'
+        : '<button type="button" class="eds-board-drop-hint' + (connected ? '' : ' is-offline') + '" data-board-action="file-drop" title="' + escapeHtml(fileTitle) + '"' + disabledAttr + '>' +
             '<span class="eds-board-drop-icon" aria-hidden="true">' +
               '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">' +
                 '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>' +
@@ -597,9 +635,13 @@
                 '<path d="m9 15 3-3 3 3"/>' +
               '</svg>' +
             '</span>' +
-            '<span class="eds-board-drop-title">拖放 PCB 文件到此处导入</span>' +
+            '<span class="eds-board-drop-title">拖放 KiCad 工程包或 PCB 文件到此处导入</span>' +
+            '<span class="eds-board-drop-status"' + (connected ? ' hidden' : '') + '>' + escapeHtml(dropStatusText) + '</span>' +
             '<span class="eds-board-drop-formats">' +
               '<span class="eds-board-format-chip">.kicad_pcb</span>' +
+              '<span class="eds-board-format-chip">.kicad_pro</span>' +
+              '<span class="eds-board-format-chip">.kicad_sch</span>' +
+              '<span class="eds-board-format-chip">.zip</span>' +
               '<span class="eds-board-format-chip">.epro2</span>' +
               '<span class="eds-board-format-chip">.epcb2</span>' +
               '<span class="eds-board-format-chip">.epru</span>' +
@@ -636,12 +678,24 @@
       const busy = isBoardLoadBusy();
       const connected = isEngineConnected();
       const edaReady = hasEdaDocumentExport();
+      const syncPrimary = edaReady;
+      const filePrimary = !edaReady && connected;
+      const demoPrimary = !edaReady && !connected;
       const syncTitle = edaReady
         ? '从当前嘉立创 EDA 导出并读取打开的 PCB'
         : '当前为独立浏览器预览模式，无法直接读取 EDA 画布，点击查看本地导入指引或直接使用「打开本地文件…」';
+      const fileTitle = connected
+        ? '从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 工程文件'
+        : '导入本地 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 工程文件需连接本地计算引擎（点击可查看连接指引）';
       const demoTitle = connected
         ? '一键加载内置参考示例板，保留在当前工作空间'
         : '离线瞬时预览内置参考示例板，无需连接引擎';
+      const dropStatusText = connected
+        ? ''
+        : '引擎未连接 · 导入本地文件需先启动引擎，或先点击「体验示例板」离线预览';
+      const inlineDropHintHtml = connected
+        ? '支持拖放 <code>.kicad_pcb</code> / <code>.epro2</code> / <code>.epcb2</code> / <code>.epru</code> / <code>.eprj3</code> 导入'
+        : '支持拖放 <code>.kicad_pcb</code> / <code>.epro2</code> / <code>.epcb2</code> / <code>.epru</code> / <code>.eprj3</code> 导入（需先连接本地引擎）';
       const blocks = host.matches && host.matches('[data-eds-board-actions]')
         ? [host]
         : Array.from(host.querySelectorAll('[data-eds-board-actions]'));
@@ -650,21 +704,34 @@
         const fileBtn = /** @type {HTMLButtonElement | null} */ (block.querySelector('[data-board-action="file"]'));
         const fileDropBtn = /** @type {HTMLButtonElement | null} */ (block.querySelector('[data-board-action="file-drop"]'));
         const demoBtn = /** @type {HTMLButtonElement | null} */ (block.querySelector('[data-board-action="demo"]'));
+        const inlineHint = /** @type {HTMLElement | null} */ (block.querySelector('.eds-board-drop-hint-inline'));
         if (syncBtn) {
           syncBtn.disabled = busy;
           syncBtn.title = syncTitle;
-          syncBtn.classList.toggle('btn-primary', edaReady);
+          syncBtn.classList.toggle('btn-primary', syncPrimary);
         }
         if (fileBtn) {
           fileBtn.disabled = busy;
-          fileBtn.classList.toggle('btn-primary', !edaReady);
+          fileBtn.title = fileTitle;
+          fileBtn.classList.toggle('btn-primary', filePrimary);
         }
         if (fileDropBtn) {
           fileDropBtn.disabled = busy;
+          fileDropBtn.title = fileTitle;
+          fileDropBtn.classList.toggle('is-offline', !connected);
+          const statusEl = /** @type {HTMLElement | null} */ (fileDropBtn.querySelector('.eds-board-drop-status'));
+          if (statusEl) {
+            statusEl.hidden = connected;
+            statusEl.textContent = dropStatusText;
+          }
+        }
+        if (inlineHint) {
+          inlineHint.innerHTML = inlineDropHintHtml;
         }
         if (demoBtn) {
           demoBtn.disabled = busy;
           demoBtn.title = demoTitle;
+          demoBtn.classList.toggle('btn-primary', demoPrimary);
         }
       }
     }
@@ -718,10 +785,71 @@
       }
     }
 
+    function isOfflineDemoMode() {
+      return Boolean(typeof state !== 'undefined' && state && state.offlineDemo && !state.connected);
+    }
+
+    function OfflineDemoGuard(opts) {
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const workspace = String(o.workspace || '').trim();
+      const title = String(
+        o.title || (workspace ? ('当前处于离线演示预览 · ' + workspace + '需连接本地引擎') : '当前处于离线演示预览模式（只读）')
+      );
+      const description = String(
+        o.description || '离线演示快照仅支持在物理分析工作空间中浏览。连接本地引擎后即可启用完整的工程同步、版本管理、设计审查与投板预检功能。'
+      );
+      const extraClass = o.className ? ' ' + escapeHtml(String(o.className).trim()) : '';
+      return '<div class="eds-empty eds-offline-demo-guard' + extraClass + '" data-eds-offline-demo-guard="1" role="status">' +
+        '<div class="eds-offline-demo-pill"><span class="eds-offline-dot" aria-hidden="true"></span><span>离线演示预览 · 只读</span></div>' +
+        '<div class="eds-empty-title">' + escapeHtml(title) + '</div>' +
+        '<div class="eds-empty-desc">' + escapeHtml(description) + '</div>' +
+        '<div class="eds-empty-actions">' +
+          '<button type="button" class="btn btn-primary" data-offline-guard-action="physics">返回物理分析示例</button>' +
+          '<button type="button" class="btn" data-offline-guard-action="connect">连接本地引擎</button>' +
+        '</div>' +
+      '</div>';
+    }
+
+    function bindOfflineDemoGuard(root) {
+      if (!root) return;
+      const blocks = root.matches && root.matches('[data-eds-offline-demo-guard]')
+        ? [root]
+        : (typeof root.querySelectorAll === 'function' ? Array.from(root.querySelectorAll('[data-eds-offline-demo-guard]')) : []);
+      for (const block of blocks) {
+        if (block.dataset && block.dataset.edsOfflineGuardBound === '1') continue;
+        if (block.dataset) block.dataset.edsOfflineGuardBound = '1';
+        block.addEventListener('click', (ev) => {
+          const target = ev.target instanceof Element ? ev.target.closest('[data-offline-guard-action]') : null;
+          if (!target) return;
+          const action = target.getAttribute('data-offline-guard-action');
+          if (action === 'physics') {
+            if (typeof Router !== 'undefined' && Router && typeof Router.navigate === 'function') {
+              Router.navigate('physics');
+            }
+          } else if (action === 'connect') {
+            if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+              EngineController.open({ expandSetup: true });
+            }
+          }
+        });
+      }
+    }
+
+    function refreshOfflineDemoGuardIfCleared() {
+      if (isOfflineDemoMode()) return;
+      if (typeof document === 'undefined' || !document.querySelector('[data-eds-offline-demo-guard]')) return;
+      if (typeof Router !== 'undefined' && Router && typeof Router.refreshActive === 'function') {
+        Router.refreshActive();
+      }
+    }
+
     if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
-      Bus.on('context', () => {
+      const syncAllBoardLoadActions = () => {
         if (typeof document !== 'undefined') syncBoardLoadActions(document);
-      });
+        refreshOfflineDemoGuardIfCleared();
+      };
+      Bus.on('context', syncAllBoardLoadActions);
+      Bus.on('conn:status', syncAllBoardLoadActions);
     }
 
     function EmptyState(opts) {
@@ -1959,6 +2087,9 @@
       RoleBadge,
       QualityDelta,
       EmptyState,
+      isOfflineDemoMode,
+      OfflineDemoGuard,
+      bindOfflineDemoGuard,
       BoardLoadActions,
       bindBoardLoadActions,
       syncBoardLoadActions,

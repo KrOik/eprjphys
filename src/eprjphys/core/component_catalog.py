@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from importlib.resources import files
@@ -110,10 +110,177 @@ _DESC_ATTR_KEYS: tuple[str, ...] = (
     "comment",
 )
 _PASSIVE_RC_REF_RE = re.compile(r"^[RC]\d+", re.I)
-_CAP_REF_RE = re.compile(r"^C\d+", re.I)
+_LETTERED_CAP_REF_RE = re.compile(r"^C[A-Z]{1,4}\d+$", re.I)
+_NON_CAP_REF_RE = re.compile(
+    r"^(?:J|CN|CON|CONN|P|USB(?:[-_]?[A-Z])?|TYPE[-_]?C|FPC|FFC|HDR|X|CARD|TF|SD|AUDIO|JK|RF|"
+    r"LCD|IPSLCD|ANT|RJ|LAN|ETH|SFP|HDMI|DCJ|DC|PWR|XT|BAT|BT|TB|TERM|RCA|BNC|SMA|XLR|"
+    r"CH|CLK|COM|CPU|CRYS|CAP)(?:\d+|\?|$)",
+    re.I,
+)
+_CAP_FP_RE = re.compile(
+    r"(?:^|[_.\-])(?:C_?(?:0201|0402|0603|0805|1206|1210|1812|2220)|CAP-(?:TH|SMD|D\d)|"
+    r"SMD-?D\d|CASE-[A-E]|EIA-\d{4})(?:$|[_.\-])",
+    re.I,
+)
+_NON_CAP_UNAMBIGUOUS_FP_RE = re.compile(
+    r"(?:^|[\s_./-])(?:"
+    r"SOD-?(?:123|323|523|882|923)(?:F|FL|W|HE|X)?|DO-?214(?:A[ABC]?|B|C)?|"
+    r"SM[ABCF](?:F|FL|FJ)?|SMAJ\d+(?:\.\d+)?[A-Z]*|SMBJ\d+(?:\.\d+)?[A-Z]*|"
+    r"SMCJ\d+(?:\.\d+)?[A-Z]*|SMF\d+(?:\.\d+)?[A-Z]*|TVS|ESD|"
+    r"LED(?:0402|0603|0805|1206|-SMD|-TH)\w*|WS2812\w*|"
+    r"SW-(?:SMD|TH)|KEY-(?:SMD|TH)|TACT|BUTTON|RELAY|继电器|"
+    r"IND-(?:SMD|TH)|L(?:0402|0603|0805|1206)|"
+    r"CONN-(?:TH|SMD)|HDR-(?:TH|SMD|F|M)|PIN-?HDR|USB-[AC]-?(?:TH|SMD)|"
+    r"TYPE-?C-(?:SMD|TH|\d+P)|XT30\w*|XT60\w*|DC-IN-(?:TH|SMD)|WAFER|KF128\w*|KF301\w*|"
+    r"2EDG\w*|PZ254\w*|XH-?\d|XH2\.54|GH1\.25|RJ45-(?:TH|SMD)|FPC-(?:SMD|TH)|ANT-(?:TH|SMD)|"
+    r"SMA-(?:SMD|TH)|BNC\d*|RCA|XLR|IDC-(?:TH|SMD)|TF-SMD|BAT-SMD|AUDIO-(?:SMD|TH)|"
+    r"SSD1306|OLED|\d+\.\d+寸?TFT|TFT-?LCD"
+    r")(?:$|[\s_./-])|"
+    r"(?:ICSRC6508|MY-PBZ|SHIELD|屏蔽罩|弹片|螺钉孔|螺丝|M\d+(?:\.\d+)?螺丝)",
+    re.I,
+)
+_NON_CAP_LETTERED_FP_RE = re.compile(
+    r"(?:^|[\s_./-])(?:CONN|HDR|HEADER|WAFER|AUDIO|JACK|USB|RJ45|TF-|FPC|FFC|"
+    r"R_?(?:0201|0402|0603|0805|1206|1210|2010|2512)|RES(?:-ADJ)?|RK097\w*|POT(?:ENTIOMETER)?|"
+    r"IND|SOD|SOT|QFN|QFP|SOIC|SOP|DIP)(?:$|[\s_./\d-])",
+    re.I,
+)
+_RES_VAL_RE = re.compile(r"^\s*\d+(?:\.\d+)?\s*(?:[kKmM]?[Ω]|OHM|K|M|R)\s*$", re.I)
+_IND_VAL_RE = re.compile(r"^\s*\d+(?:\.\d+)?\s*[nuµμm]H\b", re.I)
+_CAP_VAL_RE = re.compile(r"^\s*\d+(?:\.\d+)?\s*(?:[pnuµμm]F?)\b", re.I)
 _REGEX_META_RE = re.compile(r"\\b|\\w\*|\\w\+|\\d\+|\(\?:|\(\?!|\(\?=|[\\()\[\]?*+^$|.]")
 _ATTR_KEY_STRIP_TRANS = str.maketrans("", "", " _-")
 _WANTED_ATTR_KEYS: frozenset[str] = frozenset(_MPN_ATTR_KEYS) | frozenset(_DESC_ATTR_KEYS)
+
+
+@lru_cache(maxsize=32)
+def _compile_cap_ref_re(
+    allow_unannotated: bool,
+    allow_safety_cx: bool,
+    strict_suffix: bool,
+    case_sensitive: bool,
+) -> re.Pattern[str]:
+    prefix = r"C(?:X)?" if allow_safety_cx else r"C"
+    num = r"(?:\d+|\?)" if allow_unannotated else r"\d+"
+    tail = r"[A-Z]?$" if strict_suffix else ""
+    flags = 0 if case_sensitive else re.I
+    return re.compile(rf"^{prefix}{num}{tail}", flags)
+
+
+@lru_cache(maxsize=32)
+def _compile_ic_ref_re(
+    allow_unannotated: bool,
+    include_regulators: bool,
+    include_mcu: bool,
+    case_sensitive: bool,
+) -> re.Pattern[str]:
+    prefixes = ["U", "IC"]
+    if include_regulators:
+        prefixes.extend(("VR", "REG"))
+    if include_mcu:
+        prefixes.append("MCU")
+    num = r"(?:\d+|\?)" if allow_unannotated else r"\d+"
+    flags = 0 if case_sensitive else re.I
+    return re.compile(rf"^(?:{'|'.join(prefixes)}){num}", flags)
+
+
+def is_capacitor_ref(
+    ref: str,
+    *,
+    allow_unannotated: bool = False,
+    allow_safety_cx: bool = True,
+    strict_suffix: bool = False,
+    case_sensitive: bool = False,
+) -> bool:
+    """Return True if *ref* is a canonical capacitor designator (e.g. ``C1``, ``C1A``, ``CX1``).
+
+    Rejects connectors such as ``CN1`` and ``CON1``. Set *allow_unannotated* to
+    accept ``C?``/``CX?``, *allow_safety_cx* to control ``CX*`` safety
+    capacitors, *strict_suffix* to require at most one trailing letter, and
+    *case_sensitive* to disable case-insensitive matching.
+    """
+    cleaned = (ref or "").strip()
+    if not cleaned:
+        return False
+    pattern = _compile_cap_ref_re(
+        allow_unannotated, allow_safety_cx, strict_suffix, case_sensitive
+    )
+    return bool(pattern.match(cleaned))
+
+
+def is_capacitor_component(
+    ref: str,
+    comp: Any = None,
+    *,
+    allow_unannotated: bool = True,
+    allow_safety_cx: bool = True,
+    exclude_dnp: bool = False,
+    require_component: bool = False,
+    has_capacitance: Callable[[Any], bool] | None = None,
+) -> bool:
+    """Return True for capacitor components (``C1``, ``C1A``, ``CX1``, ``CL1``), excluding connectors/resistors."""
+    cleaned = (ref or "").strip()
+    if not cleaned:
+        return False
+    if comp is None:
+        if require_component:
+            return False
+    elif exclude_dnp and bool(getattr(comp, "dnp", False)):
+        return False
+    if _NON_CAP_REF_RE.match(cleaned):
+        return False
+
+    fp = ""
+    val = ""
+    if comp is not None:
+        fp = str(
+            getattr(comp, "footprint_name", None) or getattr(comp, "footprint", None) or ""
+        ).strip()
+        val = str(getattr(comp, "value", None) or "").strip()
+        # Reject unambiguous non-capacitor footprints (allow R0402/R0603 on numbered C* since
+        # many EDA libraries reuse 2-pad SMD resistor footprints for MLCC capacitors).
+        if fp and _NON_CAP_UNAMBIGUOUS_FP_RE.search(fp):
+            return False
+        if val and (_RES_VAL_RE.match(val) or _IND_VAL_RE.match(val)):
+            return False
+
+    if is_capacitor_ref(
+        cleaned,
+        allow_unannotated=allow_unannotated,
+        allow_safety_cx=allow_safety_cx,
+    ):
+        return True
+
+    if comp is None or not cleaned.upper().startswith("C"):
+        return False
+    if fp and _NON_CAP_LETTERED_FP_RE.search(fp):
+        return False
+    if _LETTERED_CAP_REF_RE.match(cleaned):
+        if fp and _CAP_FP_RE.search(fp):
+            return True
+        if val and _CAP_VAL_RE.match(val):
+            return True
+    if has_capacitance is not None:
+        return bool(has_capacitance(comp))
+    return False
+
+
+def is_ic_ref(
+    ref: str,
+    *,
+    allow_unannotated: bool = False,
+    include_regulators: bool = False,
+    include_mcu: bool = False,
+    case_sensitive: bool = False,
+) -> bool:
+    """Return True if *ref* is an IC designator (``U*``, ``IC*``, and optional ``VR*``/``REG*``/``MCU*``)."""
+    cleaned = (ref or "").strip()
+    if not cleaned:
+        return False
+    pattern = _compile_ic_ref_re(
+        allow_unannotated, include_regulators, include_mcu, case_sensitive
+    )
+    return bool(pattern.match(cleaned))
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,7 +507,7 @@ def _refdes_class(refdes: str) -> str:
     ref = refdes.strip()
     if not ref:
         return ""
-    if _CAP_REF_RE.match(ref):
+    if is_capacitor_ref(ref):
         return "C"
     if _PASSIVE_RC_REF_RE.match(ref):
         return "R"

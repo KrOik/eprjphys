@@ -7,19 +7,34 @@ commands (`--help`, `--version`, `kit info`, `daemon ...`) start rapidly.
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 from eprjphys import naming
+from eprjphys.core.stdio_args import (
+    UNSAFE_HELP as UNSAFE_HELP,
+)
+from eprjphys.core.stdio_args import (
+    add_boolean_flag as add_boolean_flag,
+)
+from eprjphys.core.stdio_args import (
+    add_stdio_options as add_stdio_options,
+)
+from eprjphys.core.stdio_args import (
+    boolean_flag as boolean_flag,
+)
+from eprjphys.core.stdio_args import (
+    resolve_dynamic as resolve_dynamic,
+)
 
 DEFAULT_DAEMON_HOST: str = "127.0.0.1"
 DEFAULT_DAEMON_PORT: int = 49620
 DEFAULT_DYNAMIC_MCP_PATH: str = "/mcp/dynamic"
 DEFAULT_STATIC_MCP_PATH: str = "/mcp/static"
-UNSAFE_HELP: str = "Expose the gated raw solver and EDA API policy check."
 
 CLI_OPERATIONS: dict[tuple[str, str], str] = {
     ("kit", "info"): "version",
@@ -84,57 +99,25 @@ class LazyVersionAction(argparse.Action):
         parser.exit()
 
 
-def boolean_flag(value: str) -> bool:
-    if value.lower() not in {"true", "false"}:
-        raise argparse.ArgumentTypeError("expected true or false")
-    return value.lower() == "true"
-
-
-def add_boolean_flag(
-    parser: argparse.ArgumentParser,
-    flag: str,
-    description: str,
+def resolve_lazy_attr(
+    name: str,
+    module_globals: dict[str, Any],
+    lazy_attrs: Mapping[str, tuple[str, str | None]],
     *,
-    default: bool | None = False,
-) -> None:
-    """Accept a bare switch and registry-generated explicit true or false values."""
-    parser.add_argument(
-        flag,
-        type=boolean_flag,
-        nargs="?",
-        const=True,
-        default=default,
-        metavar="true|false",
-        help=description,
-    )
-
-
-def add_stdio_options(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "--profile",
-        choices=(naming.STANDARD_PROFILE, naming.PCB_PROFILE),
-        default=naming.STANDARD_PROFILE,
-        help="Tool exposure profile. pcb-probes has a fixed read-only list.",
-    )
-    add_boolean_flag(
-        parser,
-        "--dynamic-toolsets",
-        "Load toolsets on demand (standard profile default). Set false for a static catalog.",
-        default=None,
-    )
-    add_boolean_flag(parser, "--enable-unsafe", UNSAFE_HELP)
-
-
-def resolve_dynamic(profile: str, option: bool | None) -> bool:
-    """Default to dynamic discovery except for the fixed pcb-probes profile."""
-    if profile == naming.PCB_PROFILE:
-        if option:
-            raise ValueError(
-                "--profile pcb-probes has a fixed tool list. Use --profile standard "
-                "with --dynamic-toolsets or set --dynamic-toolsets false."
-            )
-        return False
-    return True if option is None else option
+    module_name: str | None = None,
+) -> Any:
+    """Resolve and cache a lazily imported attribute from ``lazy_attrs`` into ``module_globals``."""
+    if name in module_globals:
+        return module_globals[name]
+    target = lazy_attrs.get(name)
+    if target is not None:
+        target_module, attr_name = target
+        mod = importlib.import_module(target_module)
+        value = mod if attr_name is None else getattr(mod, attr_name)
+        module_globals[name] = value
+        return value
+    mod_label = module_name or module_globals.get("__name__", "<module>")
+    raise AttributeError(f"module {mod_label!r} has no attribute {name!r}")
 
 
 def dumps_json_fast(payload: Any, *, pretty: bool = False) -> str:
@@ -312,6 +295,11 @@ def add_analysis_args(parser: argparse.ArgumentParser) -> None:
         choices=("flux_matched", "dirichlet", "schur"),
         default="flux_matched",
         help="Schur enables joint load-adjoint refinement; one-way modes require --roi-zoom.",
+    )
+    parser.add_argument(
+        "--refine-3d-rois",
+        action="store_true",
+        help="Run 3D volumetric FEM submodels on selected hotspot ROIs.",
     )
     parser.add_argument(
         "--calibrate-vias",

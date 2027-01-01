@@ -11,6 +11,7 @@
 }
 
 .wsa-root {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
@@ -177,6 +178,179 @@
   font-variant-numeric: var(--num-variant);
 }
 
+.wsa-chart-foot-right {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.wsa-chart-export-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 var(--sp-1);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+  transition: background-color var(--dur-fast), color var(--dur-fast), border-color var(--dur-fast);
+}
+
+.wsa-chart-export-btn:hover:not(:disabled) {
+  background: var(--bg-control-hover);
+  border-color: var(--border-control);
+  color: var(--text-primary);
+}
+
+.wsa-chart-export-btn:disabled {
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+
+/* Floating Trend Point Popover */
+.wsa-point-popover {
+  position: absolute;
+  z-index: 30;
+  width: 248px;
+  padding: var(--sp-2);
+  background: var(--bg-header);
+  border: 1px solid var(--border-control-hi);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-pop);
+  color: var(--text-primary);
+  font-size: var(--fs-meta);
+}
+
+.wsa-point-popover[hidden] {
+  display: none;
+}
+
+.wsa-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-1);
+  padding-bottom: var(--sp-1);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.wsa-pop-id {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.wsa-pop-sha {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+}
+
+.wsa-pop-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--sp-1);
+  border-radius: var(--radius);
+  border: 1px solid var(--border-control);
+  background: var(--bg-control);
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+}
+
+.wsa-pop-badge.is-branch {
+  background: var(--int-selected-bg);
+  border-color: var(--int-selected);
+  color: var(--accent-fg);
+}
+
+.wsa-pop-ts {
+  color: var(--text-muted);
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+}
+
+.wsa-pop-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--sp-1) 0;
+}
+
+.wsa-pop-val-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.wsa-pop-val {
+  font-size: var(--fs-section);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+}
+
+.wsa-pop-msg {
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wsa-pop-cond {
+  color: var(--text-muted);
+  font-size: var(--fs-meta);
+}
+
+.wsa-pop-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-1);
+  padding-top: var(--sp-1);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.wsa-pop-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 22px;
+  padding: 2px var(--sp-1);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  background: var(--bg-control);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--dur-fast), border-color var(--dur-fast), color var(--dur-fast);
+}
+
+.wsa-pop-btn:hover:not(:disabled) {
+  background: var(--bg-control-hover);
+  border-color: var(--border-control-hi);
+}
+
+.wsa-pop-btn.is-primary:not(:disabled) {
+  background: var(--int-selected-bg);
+  border-color: var(--int-selected);
+  color: var(--accent-fg);
+}
+
+.wsa-pop-btn:disabled {
+  background: var(--bg-control-disabled);
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+
 .wsa-polarity-tag {
   display: inline-flex;
   align-items: center;
@@ -327,21 +501,86 @@
 
 .wsa-ins-rev-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-2);
-  min-height: var(--row-h-compact);
-  padding: 2px var(--sp-2);
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--sp-1) var(--sp-2);
   background: var(--bg-dialog);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius);
   font-size: var(--fs-meta);
   font-variant-numeric: var(--num-variant);
+  cursor: pointer;
+  transition: background-color var(--dur-fast), border-color var(--dur-fast);
+}
+
+.wsa-ins-rev-row:hover {
+  background: var(--int-hover-bg);
+  border-color: var(--border-control);
 }
 
 .wsa-ins-rev-row.is-head {
+  border-color: var(--border-control-hi);
+}
+
+.wsa-ins-rev-row.is-selected {
   border-color: var(--int-selected);
   background: var(--int-selected-bg);
+}
+
+.wsa-ins-rev-top,
+.wsa-ins-rev-bot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.wsa-ins-rev-id {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  color: var(--text-primary);
+}
+
+.wsa-ins-rev-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--int-selected);
+  flex-shrink: 0;
+}
+
+.wsa-ins-rev-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.wsa-ins-rev-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 20px;
+  padding: 0 var(--sp-1);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  background: var(--bg-control);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+  transition: background-color var(--dur-fast), border-color var(--dur-fast);
+}
+
+.wsa-ins-rev-btn:hover:not(:disabled) {
+  background: var(--bg-control-hover);
+  border-color: var(--border-control-hi);
+}
+
+.wsa-ins-rev-btn:disabled {
+  background: var(--bg-control-disabled);
+  color: var(--text-disabled);
+  cursor: not-allowed;
 }
 
 .wsa-ins-break {

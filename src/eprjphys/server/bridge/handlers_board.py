@@ -50,6 +50,11 @@ from eprjphys.demo import (
     demo_board_bytes,
     demo_intent_text,
 )
+from eprjphys.orchestration.bridge_common import (
+    MAX_SIDECAR_COUNT,
+    MAX_SIDECAR_TOTAL_BYTES,
+    sanitize_kicad_sidecar_filename,
+)
 from eprjphys.pipeline import (
     clear_gnd_scan_cache,
     compute_geometry_hash,
@@ -184,6 +189,7 @@ class BoardController(DomainController):
         raw_doc_uuid = (self.headers.get("X-EprjPhys-Document-Uuid") or "").strip()
         document_uuid: str | None = raw_doc_uuid or None
         project_name: str | None = None
+        sidecar_files: list[tuple[str, bytes]] | None = None
         if ctype == "application/json":
             data = self._decode_json_object(body)
             routing_data = data
@@ -230,6 +236,50 @@ class BoardController(DomainController):
             filename = (
                 data.get("filename") if "filename" in data else self.headers.get("X-Filename")
             )
+            raw_sidecars = data.get("sidecar_files")
+            if raw_sidecars is not None:
+                if not isinstance(raw_sidecars, list):
+                    raise BridgeValidationError(
+                        "Field 'sidecar_files' must be a list of {filename, content_base64} objects.",
+                        error_code="INVALID_FILE",
+                    )
+                if len(raw_sidecars) > MAX_SIDECAR_COUNT:
+                    raise BridgeValidationError(
+                        f"Too many sidecar files ({len(raw_sidecars)} > {MAX_SIDECAR_COUNT}).",
+                        error_code="INVALID_FILE",
+                    )
+                decoded_sidecars: list[tuple[str, bytes]] = []
+                total_sidecar_bytes = 0
+                for item in raw_sidecars:
+                    if not isinstance(item, Mapping):
+                        raise BridgeValidationError(
+                            "Each item in 'sidecar_files' must be an object with 'filename' and 'content_base64'.",
+                            error_code="INVALID_FILE",
+                        )
+                    sc_name = sanitize_kicad_sidecar_filename(item.get("filename"))
+                    sc_b64 = item.get("content_base64")
+                    if not isinstance(sc_b64, str):
+                        raise BridgeValidationError(
+                            f"Sidecar '{sc_name}' is missing string field 'content_base64'.",
+                            error_code="INVALID_FILE",
+                        )
+                    if "," in sc_b64[:80] and sc_b64.lstrip().lower().startswith("data:"):
+                        sc_b64 = sc_b64.split(",", 1)[1]
+                    try:
+                        sc_bytes = base64.b64decode("".join(sc_b64.split()), validate=True)
+                    except (binascii.Error, ValueError) as exc:
+                        raise BridgeValidationError(
+                            f"Invalid base64 payload for sidecar '{sc_name}': {exc}",
+                            error_code="INVALID_FILE",
+                        ) from exc
+                    total_sidecar_bytes += len(sc_bytes)
+                    if total_sidecar_bytes > MAX_SIDECAR_TOTAL_BYTES:
+                        raise BridgeValidationError(
+                            f"Total sidecar payload exceeds {MAX_SIDECAR_TOTAL_BYTES}-byte limit.",
+                            error_code="INVALID_FILE",
+                        )
+                    decoded_sidecars.append((sc_name, sc_bytes))
+                sidecar_files = decoded_sidecars
             force_refresh = bool(data.get("force_refresh", header_refresh))
             if isinstance(data.get("project_uuid"), str) and data["project_uuid"].strip():
                 project_uuid = data["project_uuid"].strip()
@@ -272,6 +322,7 @@ class BoardController(DomainController):
                 restore_transaction_id=restore_txid,
                 accepted_copper=(routing_data or {}).get("accepted_copper"),
                 editor_text=source,
+                sidecar_files=sidecar_files,
             )
         payload["cached_boards"] = len(self.server.board_cache)
         payload["cached_analyses"] = len(self.server.analysis_cache)
@@ -755,7 +806,7 @@ class BoardController(DomainController):
         geometry = entry.geometry_hash
         audit_key = _audit_geometry_key(geometry, entry.intent)
         rp_key = f"{audit_key}:perf" if budget else audit_key
-        if self.server.return_path_cache.get(rp_key) is not None:
+        if self.server.return_path_cache.has(rp_key):
             hits.add("return_path")
         rules = data.get("rule_overrides") or {}
         if isinstance(rules, Mapping):
@@ -767,19 +818,16 @@ class BoardController(DomainController):
                 )
                 if rules.get(k) is not None
             }
-            if self.server.impedance_cache.get(_impedance_cache_key(audit_key, **imp_options)):
+            if self.server.impedance_cache.has(_impedance_cache_key(audit_key, **imp_options)):
                 hits.add("impedance")
         board = entry.board
         if entry.intent.stackup_preset:
             board = apply_stackup_preset(board, entry.intent.stackup_preset)
         limits = _extract_layout_limit_overrides(data) or {}
-        if (
-            self.server.layout_audit_cache.get(
-                geometry,
-                _layout_input_hash(board, entry.intent),
-                canonical_json_fingerprint(limits),
-            )
-            is not None
+        if self.server.layout_audit_cache.has(
+            geometry,
+            _layout_input_hash(board, entry.intent),
+            canonical_json_fingerprint(limits),
         ):
             hits.add("layout_audit")
         return hits
@@ -1300,7 +1348,7 @@ class BoardController(DomainController):
 
     def _handle_thermal(self, body):
         from eprjphys.pipeline import compute_geometry_hash
-        from eprjphys.server.thermal_inputs import joule_inputs, thermal_options
+        from eprjphys.server.thermal_inputs import joule_inputs, joule_rails_inputs, thermal_options
         from eprjphys.server.thermal_study import (
             THERMAL_MESH_MAX_CELLS,
             _ThermalMemoryLimit,
@@ -1342,14 +1390,29 @@ class BoardController(DomainController):
                 eff_data = thermal_options(data, entry.intent, get_catalog)
                 dc = None
                 if eff_data.get("joule"):
-                    terminals = _resolve_cached_rail_inputs(entry, eff_data)
-                    net = terminals[0]
-                    rail = entry.intent.get_rail(net)
-                    if rail is None and entry.draft_intent:
-                        rail = entry.draft_intent.get_rail(net)
-                    dc = joule_inputs(
-                        board, eff_data, terminals, rail, entry.extra_rail_fields.get(net),
-                    )
+                    raw_joule_rails = eff_data.get("joule_rails")
+                    if raw_joule_rails is not None:
+                        resolved_entries = []
+                        for rail_req in raw_joule_rails:
+                            terminals = _resolve_cached_rail_inputs(entry, rail_req)
+                            r_net = terminals[0]
+                            rail = entry.intent.get_rail(r_net)
+                            if rail is None and entry.draft_intent:
+                                rail = entry.draft_intent.get_rail(r_net)
+                            resolved_entries.append(
+                                (rail_req, terminals, rail, entry.extra_rail_fields.get(r_net))
+                            )
+                        dc_list = joule_rails_inputs(board, resolved_entries)
+                        dc = dc_list[0] if len(dc_list) == 1 else dc_list
+                    else:
+                        terminals = _resolve_cached_rail_inputs(entry, eff_data)
+                        net = terminals[0]
+                        rail = entry.intent.get_rail(net)
+                        if rail is None and entry.draft_intent:
+                            rail = entry.draft_intent.get_rail(net)
+                        dc = joule_inputs(
+                            board, eff_data, terminals, rail, entry.extra_rail_fields.get(net),
+                        )
             except BridgeValidationError:
                 raise
             except (ValueError, TypeError) as exc:
@@ -1403,6 +1466,10 @@ class BoardController(DomainController):
                 ) from exc
             except (ValueError, TypeError, KeyError) as exc:
                 raise BridgeValidationError(str(exc)) from exc
+            scenario_key = result.get("scenario_key")
+            if isinstance(scenario_key, str) and scenario_key:
+                entry.last_thermal_scenario_key = scenario_key
+                entry.last_thermal_geometry_hash = geom_hash
             return dict(ok=True, board_token=entry.board_token, **result)
 
     def _require_thermal_volume(self, data):
@@ -1414,8 +1481,25 @@ class BoardController(DomainController):
         geom_hash = entry.geometry_hash if board is entry.board else ""
         if not geom_hash:
             geom_hash = compute_geometry_hash(board)
-        vol = resolve_cached_thermal_volume(geom_hash)
+        raw_vk = data.get("volume_key")
+        volume_key = str(raw_vk).strip() if isinstance(raw_vk, str) and raw_vk.strip() else None
+        if raw_vk is not None and volume_key is None:
+            raise BridgeValidationError("无效的 volume_key 参数")
+        if volume_key is not None:
+            vol = resolve_cached_thermal_volume(geom_hash, volume_key=volume_key)
+        else:
+            active_scenario_key = (
+                entry.last_thermal_scenario_key
+                if entry.last_thermal_scenario_key and entry.last_thermal_geometry_hash == geom_hash
+                else None
+            )
+            vol = resolve_cached_thermal_volume(geom_hash, scenario_key=active_scenario_key)
         if vol is None:
+            if volume_key is not None:
+                raise BridgeValidationError(
+                    f"未找到指定的 thermal volume_key ({volume_key})，缓存可能已失效，请重新运行热检求解。",
+                    error_code="THERMAL_VOLUME_NOT_FOUND",
+                )
             raise BridgeValidationError(
                 "当前板卡尚无缓存的多层热分析结果，请先运行热检求解。",
                 error_code="THERMAL_CACHE_MISS",
@@ -1435,6 +1519,21 @@ class BoardController(DomainController):
             raise BridgeValidationError(f"参数 {key} 必须为有限数值")
         return val
 
+    @classmethod
+    def _parse_optional_spatial_float(cls, data, key: str) -> float | None:
+        if data.get(key) is None:
+            return None
+        return cls._parse_spatial_float(data, key)
+
+    @staticmethod
+    def _parse_optional_spatial_int(data, key: str) -> int | None:
+        raw = data.get(key)
+        if raw is None:
+            return None
+        if isinstance(raw, bool) or not isinstance(raw, int):
+            raise BridgeValidationError(f"参数 {key} 必须为整数")
+        return raw
+
     def _handle_thermal_probe_point(self, body):
         from eprjphys.server.thermal_study import thermal_probe_point
 
@@ -1442,8 +1541,21 @@ class BoardController(DomainController):
         entry, vol = self._require_thermal_volume(data)
         x_mm = self._parse_spatial_float(data, "x_mm")
         y_mm = self._parse_spatial_float(data, "y_mm")
+        z_mm = self._parse_optional_spatial_float(data, "z_mm")
+        time_s = self._parse_optional_spatial_float(data, "time_s")
+        snapshot_index = self._parse_optional_spatial_int(data, "snapshot_index")
         with self._maybe_enforce_session_routing(data):
-            payload = thermal_probe_point(vol, x_mm, y_mm)
+            try:
+                payload = thermal_probe_point(
+                    vol,
+                    x_mm,
+                    y_mm,
+                    z_mm=z_mm,
+                    time_s=time_s,
+                    snapshot_index=snapshot_index,
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
         return dict(ok=True, board_token=entry.board_token, **payload)
 
     def _handle_thermal_line_profile(self, body):
@@ -1457,6 +1569,9 @@ class BoardController(DomainController):
         y1_mm = self._parse_spatial_float(data, "y1_mm")
         n_samples = data.get("n_samples", 64)
         layer = data.get("layer")
+        z_mm = self._parse_optional_spatial_float(data, "z_mm")
+        time_s = self._parse_optional_spatial_float(data, "time_s")
+        snapshot_index = self._parse_optional_spatial_int(data, "snapshot_index")
         with self._maybe_enforce_session_routing(data):
             try:
                 payload = thermal_line_profile(
@@ -1467,6 +1582,9 @@ class BoardController(DomainController):
                     y1_mm,
                     layer=layer,
                     n_samples=n_samples,
+                    z_mm=z_mm,
+                    time_s=time_s,
+                    snapshot_index=snapshot_index,
                 )
             except (ValueError, TypeError) as exc:
                 raise BridgeValidationError(str(exc)) from exc
@@ -1482,6 +1600,9 @@ class BoardController(DomainController):
         x1_mm = self._parse_spatial_float(data, "x1_mm")
         y1_mm = self._parse_spatial_float(data, "y1_mm")
         n_samples = data.get("n_samples", 32)
+        z_mm = self._parse_optional_spatial_float(data, "z_mm")
+        time_s = self._parse_optional_spatial_float(data, "time_s")
+        snapshot_index = self._parse_optional_spatial_int(data, "snapshot_index")
         with self._maybe_enforce_session_routing(data):
             try:
                 payload = thermal_cross_section(
@@ -1491,6 +1612,9 @@ class BoardController(DomainController):
                     x1_mm,
                     y1_mm,
                     n_samples=n_samples,
+                    z_mm=z_mm,
+                    time_s=time_s,
+                    snapshot_index=snapshot_index,
                 )
             except (ValueError, TypeError) as exc:
                 raise BridgeValidationError(str(exc)) from exc

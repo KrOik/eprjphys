@@ -201,6 +201,7 @@ def test_resolve_cached_thermal_volume_from_trial_cache() -> None:
         thermal_study.clear_thermal_study_cache()
 
 
+@pytest.mark.integration
 def test_thermal_trial_and_mcp_spatial_tools_end_to_end() -> None:
     """Verify _thermal_trial layer_z_mm and MCP probe_point / line_profile / cross_section."""
     thermal_study.clear_thermal_study_cache()
@@ -309,6 +310,7 @@ def test_thermal_trial_and_mcp_spatial_tools_end_to_end() -> None:
     anyio.run(_run)
 
 
+@pytest.mark.integration
 def test_http_bridge_spatial_routes() -> None:
     """Verify /api/v1/board/thermal/{probe_point,line_profile,cross_section} HTTP bridge routes."""
     import threading
@@ -319,7 +321,7 @@ def test_http_bridge_spatial_routes() -> None:
     thermal_study.clear_thermal_study_cache()
     server = BridgeServer("127.0.0.1", 0, quiet=True)
     port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
 
     def _post(path: str, payload: dict) -> dict:
@@ -392,6 +394,316 @@ def test_http_bridge_spatial_routes() -> None:
         assert cs["ok"] is True
         assert len(cs["layers"]) == len(solved["layer_z_mm"])
         assert len(cs["s_mm"]) == 16
+    finally:
+        server.shutdown()
+        server.server_close()
+        thermal_study.clear_thermal_study_cache()
+
+
+def test_resolve_cached_thermal_volume_rejects_empty_and_wildcard_entries() -> None:
+    thermal_study.clear_thermal_study_cache()
+    try:
+        spatial_vol = _make_linear_volume()
+        thermal_study._store_spatial_volume(
+            "scen-board-a",
+            geometry_hash="board-a-hash",
+            layer_names=spatial_vol["layer_names"],
+            layer_z_mm=spatial_vol["layer_z_mm"],
+            origin_mm=spatial_vol["origin_mm"],
+            dx_mm=spatial_vol["dx_mm"],
+            nx=spatial_vol["nx"],
+            ny=spatial_vol["ny"],
+            temperature_c=spatial_vol["temperature_c"],
+            board_mask=spatial_vol["board_mask"],
+            ambient_temp_c=spatial_vol["ambient_temp_c"],
+        )
+        # Empty scenario key must not populate a "__latest__" fallback entry.
+        thermal_study._store_spatial_volume(
+            "",
+            geometry_hash="board-empty",
+            layer_names=spatial_vol["layer_names"],
+            layer_z_mm=spatial_vol["layer_z_mm"],
+            origin_mm=spatial_vol["origin_mm"],
+            dx_mm=spatial_vol["dx_mm"],
+            nx=spatial_vol["nx"],
+            ny=spatial_vol["ny"],
+            temperature_c=spatial_vol["temperature_c"],
+            board_mask=spatial_vol["board_mask"],
+            ambient_temp_c=spatial_vol["ambient_temp_c"],
+        )
+        assert "__latest__" not in thermal_study._THERMAL_SPATIAL_CACHE
+
+        poison_no_geom = {
+            "layer_names": ["TopLayer", "BottomLayer"],
+            "layer_z_mm": [0.0, 1.6],
+            "nx": 2,
+            "ny": 2,
+            "dx_mm": 1.0,
+            "origin_mm": [0.0, 0.0],
+            "fields": [
+                {"layer": "TopLayer", "z_mm": 0.0, "temp_c": [99.0, 99.0, 99.0, 99.0]},
+                {"layer": "BottomLayer", "z_mm": 1.6, "temp_c": [99.0, 99.0, 99.0, 99.0]},
+            ],
+        }
+        trial_with_scenario = {
+            **poison_no_geom,
+            "geometry_hash": "board-a-hash",
+            "scenario_key": "scen-board-a",
+            "fields": [
+                {"layer": "TopLayer", "z_mm": 0.0, "temp_c": [41.0, 41.0, 41.0, 41.0]},
+                {"layer": "BottomLayer", "z_mm": 1.6, "temp_c": [39.0, 39.0, 39.0, 39.0]},
+            ],
+        }
+        trial_missing_scenario = {
+            **poison_no_geom,
+            "geometry_hash": "board-a-hash",
+            "fields": [
+                {"layer": "TopLayer", "z_mm": 0.0, "temp_c": [88.0, 88.0, 88.0, 88.0]},
+                {"layer": "BottomLayer", "z_mm": 1.6, "temp_c": [88.0, 88.0, 88.0, 88.0]},
+            ],
+        }
+        with thermal_study._THERMAL_CACHE_LOCK:
+            thermal_study._THERMAL_TRIAL_CACHE["t_scen"] = trial_with_scenario
+            thermal_study._THERMAL_TRIAL_CACHE["t_no_scen"] = trial_missing_scenario
+            thermal_study._THERMAL_TRIAL_CACHE["t_poison"] = poison_no_geom
+
+        # Empty / None keys never return the latest cached entry.
+        assert thermal_study.resolve_cached_thermal_volume() is None
+        assert thermal_study.resolve_cached_thermal_volume(None) is None
+        assert thermal_study.resolve_cached_thermal_volume("") is None
+        assert thermal_study.resolve_cached_thermal_volume("board-a-hash", scenario_key="") is None
+
+        # Unrelated board never matches poison entry missing geometry_hash.
+        assert thermal_study.resolve_cached_thermal_volume("board-b-hash") is None
+        assert (
+            thermal_study.resolve_cached_thermal_volume("board-b-hash", scenario_key="scen-board-b")
+            is None
+        )
+
+        # Different scenario on same board never hits another scenario or missing-scenario trial.
+        assert (
+            thermal_study.resolve_cached_thermal_volume("board-a-hash", scenario_key="scen-other")
+            is None
+        )
+        # Exact scenario match hits spatial cache.
+        hit = thermal_study.resolve_cached_thermal_volume("board-a-hash", scenario_key="scen-board-a")
+        assert hit is not None
+        assert hit["scenario_key"] == "scen-board-a"
+        assert hit["geometry_hash"] == "board-a-hash"
+
+        # Evict spatial cache and verify strict trial-cache fallback matching.
+        with thermal_study._THERMAL_CACHE_LOCK:
+            thermal_study._THERMAL_SPATIAL_CACHE.clear()
+        trial_hit = thermal_study.resolve_cached_thermal_volume(
+            "board-a-hash", scenario_key="scen-board-a"
+        )
+        assert trial_hit is not None
+        assert trial_hit["scenario_key"] == "scen-board-a"
+        assert float(trial_hit["temperature_c"][0, 0, 0]) == pytest.approx(41.0)
+        assert (
+            thermal_study.resolve_cached_thermal_volume("board-a-hash", scenario_key="scen-other")
+            is None
+        )
+        assert thermal_study.resolve_cached_thermal_volume("board-b-hash") is None
+    finally:
+        thermal_study.clear_thermal_study_cache()
+
+
+def test_spatial_tools_isolate_intents_and_reuse_cached_volume(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from eprjphys.services import power_service
+
+    thermal_study.clear_thermal_study_cache()
+    nominal_intent = tmp_path / "nominal.yaml"
+    nominal_intent.write_text(
+        "schema_version: '0.1'\nambient_temp_c: 25.0\n",
+        encoding="utf-8",
+    )
+    high_ambient_intent = tmp_path / "high_ambient.yaml"
+    high_ambient_intent.write_text(
+        "schema_version: '0.1'\nambient_temp_c: 65.0\n",
+        encoding="utf-8",
+    )
+
+    solve_calls = 0
+    real_solve = power_service.run_power_thermal_solve
+
+    def _counting_solve(*args, **kwargs):
+        nonlocal solve_calls
+        solve_calls += 1
+        return real_solve(*args, **kwargs)
+
+    monkeypatch.setattr(power_service, "run_power_thermal_solve", _counting_solve)
+
+    try:
+        # First call with nominal intent auto-solves once.
+        probe_nom = power_service.run_power_probe_point(
+            DEMO_BOARD, x_mm=20.0, y_mm=15.0, intent_path=nominal_intent
+        )
+        assert solve_calls == 1
+        assert probe_nom["in_bounds"] is True
+        nom_temp = probe_nom["top_temp_c"]
+        assert nom_temp is not None
+
+        # Subsequent line_profile and cross_section with same board + intent hit spatial cache.
+        line_nom = power_service.run_power_line_profile(
+            DEMO_BOARD,
+            x0_mm=5.0,
+            y0_mm=15.0,
+            x1_mm=35.0,
+            y1_mm=15.0,
+            n_samples=8,
+            intent_path=nominal_intent,
+        )
+        cs_nom = power_service.run_power_cross_section(
+            DEMO_BOARD,
+            x0_mm=5.0,
+            y0_mm=15.0,
+            x1_mm=35.0,
+            y1_mm=15.0,
+            n_samples=8,
+            intent_path=nominal_intent,
+        )
+        assert solve_calls == 1
+
+        # Switching to a different intent on the same board must miss and re-solve.
+        probe_high = power_service.run_power_probe_point(
+            DEMO_BOARD, x_mm=20.0, y_mm=15.0, intent_path=high_ambient_intent
+        )
+        assert solve_calls == 2
+        assert probe_high["in_bounds"] is True
+        high_temp = probe_high["top_temp_c"]
+        assert high_temp is not None
+        assert high_temp > nom_temp + 30.0
+
+        # Line profile and cross section for high_ambient_intent hit the new cache entry.
+        line_high = power_service.run_power_line_profile(
+            DEMO_BOARD,
+            x0_mm=5.0,
+            y0_mm=15.0,
+            x1_mm=35.0,
+            y1_mm=15.0,
+            n_samples=8,
+            intent_path=high_ambient_intent,
+        )
+        cs_high = power_service.run_power_cross_section(
+            DEMO_BOARD,
+            x0_mm=5.0,
+            y0_mm=15.0,
+            x1_mm=35.0,
+            y1_mm=15.0,
+            n_samples=8,
+            intent_path=high_ambient_intent,
+        )
+        assert solve_calls == 2
+        assert line_high["max_temp_c"] > line_nom["max_temp_c"] + 30.0
+        assert cs_high["max_temp_c"] > cs_nom["max_temp_c"] + 30.0
+
+        # Switching back to nominal intent hits its cached volume without re-solving.
+        probe_nom_again = power_service.run_power_probe_point(
+            DEMO_BOARD, x_mm=20.0, y_mm=15.0, intent_path=nominal_intent
+        )
+        assert solve_calls == 2
+        assert probe_nom_again["top_temp_c"] == pytest.approx(nom_temp, abs=1e-4)
+    finally:
+        thermal_study.clear_thermal_study_cache()
+
+
+def test_http_bridge_rejects_poisoned_trial_cache_and_tracks_active_scenario() -> None:
+    import base64
+    import threading
+    from urllib.error import HTTPError
+    from urllib.request import Request, urlopen
+
+    from eprjphys.server.bridge.server import BridgeServer
+
+    thermal_study.clear_thermal_study_cache()
+    server = BridgeServer("127.0.0.1", 0, quiet=True)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def _post(path: str, payload: dict) -> tuple[int, dict]:
+        req = Request(
+            f"http://127.0.0.1:{port}{path}",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-EprjPhys-Client-Id": "test-spatial-iso"},
+            method="POST",
+        )
+        try:
+            with urlopen(req, timeout=30) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except HTTPError as err:
+            return err.code, json.loads(err.read().decode("utf-8"))
+
+    try:
+        b64 = base64.b64encode(DEMO_BOARD.read_bytes()).decode("ascii")
+        status, inspected = _post(
+            "/api/v1/inspect",
+            {"filename": DEMO_BOARD.name, "content_base64": b64},
+        )
+        assert status == 200
+        token = inspected["board_token"]
+
+        # Inject a poisoned trial cache entry with no geometry_hash.
+        with thermal_study._THERMAL_CACHE_LOCK:
+            thermal_study._THERMAL_TRIAL_CACHE["poison-no-geom"] = {
+                "layer_names": ["TopLayer", "BottomLayer"],
+                "layer_z_mm": [0.0, 1.6],
+                "nx": 2,
+                "ny": 2,
+                "dx_mm": 100.0,
+                "origin_mm": [-50.0, -50.0],
+                "fields": [
+                    {"layer": "TopLayer", "z_mm": 0.0, "temp_c": [99.0, 99.0, 99.0, 99.0]},
+                    {"layer": "BottomLayer", "z_mm": 1.6, "temp_c": [99.0, 99.0, 99.0, 99.0]},
+                ],
+            }
+
+        status, miss = _post(
+            "/api/v1/board/thermal/probe_point",
+            {"board_token": token, "x_mm": 20.0, "y_mm": 15.0},
+        )
+        assert status == 400
+        assert miss.get("error_code") == "THERMAL_CACHE_MISS"
+
+        # Solve at ambient 25 C and probe.
+        status, solved_25 = _post(
+            "/api/v1/board/thermal",
+            {"board_token": token, "dx_mm": 1.0, "ambient_temp_c": 25.0},
+        )
+        assert status == 200
+        assert solved_25["ok"] is True
+        ox, oy = solved_25["origin_mm"]
+        dx = solved_25["dx_mm"]
+        cx = ox + 0.5 * solved_25["nx"] * dx
+        cy = oy + 0.5 * solved_25["ny"] * dx
+
+        status, probe_25 = _post(
+            "/api/v1/board/thermal/probe_point",
+            {"board_token": token, "x_mm": cx, "y_mm": cy},
+        )
+        assert status == 200
+        assert probe_25["ok"] is True
+        t_25 = probe_25["top_temp_c"]
+
+        # Solve the same board at ambient 65 C and verify probe tracks the new active scenario.
+        status, solved_65 = _post(
+            "/api/v1/board/thermal",
+            {"board_token": token, "dx_mm": 1.0, "ambient_temp_c": 65.0},
+        )
+        assert status == 200
+        assert solved_65["ok"] is True
+        assert solved_65["scenario_key"] != solved_25["scenario_key"]
+
+        status, probe_65 = _post(
+            "/api/v1/board/thermal/probe_point",
+            {"board_token": token, "x_mm": cx, "y_mm": cy},
+        )
+        assert status == 200
+        assert probe_65["ok"] is True
+        assert probe_65["top_temp_c"] > t_25 + 30.0
     finally:
         server.shutdown()
         server.server_close()
