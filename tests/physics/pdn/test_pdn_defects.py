@@ -374,11 +374,16 @@ def test_pdn_and_return_share_the_mounting_and_one_capacitance(monkeypatch):
     np.testing.assert_allclose(np.array(load["z_ri_ohm"]) @ [1, 1j], expected, rtol=1e-10)
 
 
-@pytest.mark.integration
-def test_stm32_detects_real_fanout_and_preserves_unresolved_part():
-    board = load_board(
+@pytest.fixture(scope="module")
+def demo_board():
+    return load_board(
         Path(__file__).parents[3] / "src" / "eprjphys" / "demo" / "eprjphys_demo.epro2"
     )
+
+
+@pytest.mark.integration
+def test_stm32_detects_real_fanout_and_preserves_unresolved_part(demo_board):
+    board = demo_board
     intent = draft_power_intent_from_board(board)
     caps = _auto_detect_decaps(
         board, "GND", [layer.name for layer in board.copper_layers()], intent=intent

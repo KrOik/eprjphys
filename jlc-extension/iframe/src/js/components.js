@@ -470,6 +470,9 @@
         }
       }
 
+      const selectedRowKey = o.selectedRowKey != null ? String(o.selectedRowKey) : '';
+      let activeCrosshairX = null;
+
       const dotsAndXSvg = points.map((p, i) => {
         const xNum = xAt(i);
         const cx = xNum.toFixed(1);
@@ -477,6 +480,10 @@
         const cy = cyNum.toFixed(1);
         const isHead = Boolean(p.isHead) || (headSha && p.sha && String(p.sha).startsWith(headSha.slice(0, 7)));
         const lbl = p.label || p.tag || (p.sha ? String(p.sha).slice(0, 7) : ('#' + (i + 1)));
+        const rowKey = p.rowKey != null ? String(p.rowKey) : '';
+        const commitId = p.sha != null ? String(p.sha) : '';
+        const isSelected = Boolean(selectedRowKey && rowKey && rowKey === selectedRowKey);
+        if (isSelected) activeCrosshairX = cx;
         const headLblY = (cyNum < padT + 14 ? (cyNum + 14) : Math.max(11, cyNum - 8)).toFixed(1);
         const headLbl = isHead
           ? '<text class="eds-trend-head-lbl" x="' + cx + '" y="' + headLblY + '" text-anchor="middle">HEAD</text>'
@@ -493,13 +500,32 @@
             tickX = '4.0';
             tickAnchor = 'start';
           }
-          xTickSvg = '<text class="eds-trend-tick" x="' + tickX + '" y="' + (h - 7) + '" text-anchor="' + tickAnchor + '">' + escapeHtml(lbl) + '</text>';
+          xTickSvg = '<text class="eds-trend-tick' + (isSelected ? ' is-active' : '') + '" data-point-index="' + i + '" x="' + tickX + '" y="' + (h - 7) + '" text-anchor="' + tickAnchor + '">' + escapeHtml(lbl) + '</text>';
         }
-        return '<circle class="eds-trend-dot dir-' + dir + (isHead ? ' is-head' : '') + '" cx="' + cx + '" cy="' + cy + '" r="' + (isHead ? '4.5' : '3.5') + '">' +
-          '<title>' + escapeHtml(lbl + ': ' + reading(Number(p.value), digits) + (unit ? (' ' + unit) : '')) + '</title></circle>' +
+        const valText = reading(Number(p.value), digits) + (unit ? (' ' + unit) : '');
+        const ariaLabel = title + ' ' + lbl + ': ' + valText;
+        const haloSvg = isSelected
+          ? '<circle class="eds-trend-dot-halo" cx="' + cx + '" cy="' + cy + '" r="8" aria-hidden="true"/>'
+          : '';
+        const dotAttrs =
+          ' class="eds-trend-dot dir-' + dir + (isHead ? ' is-head' : '') + (isSelected ? ' is-active' : '') + '"' +
+          ' cx="' + cx + '" cy="' + cy + '" r="' + (isSelected ? '5' : (isHead ? '4.5' : '3.5')) + '"' +
+          ' data-point-index="' + i + '"' +
+          ' data-commit="' + escapeHtml(commitId) + '"' +
+          ' data-row-key="' + escapeHtml(rowKey) + '"' +
+          ' tabindex="0" role="button" aria-label="' + escapeHtml(ariaLabel) + '"';
+        return haloSvg +
+          '<circle' + dotAttrs + '>' +
+          '<title>' + escapeHtml(lbl + ': ' + valText) + '</title></circle>' +
           headLbl +
           xTickSvg;
       }).join('');
+
+      const crosshairSvg = '<line class="eds-trend-crosshair' + (activeCrosshairX != null ? ' is-active' : '') + '"' +
+        ' x1="' + (activeCrosshairX != null ? activeCrosshairX : '0') + '"' +
+        ' x2="' + (activeCrosshairX != null ? activeCrosshairX : '0') + '"' +
+        ' y1="' + padT + '" y2="' + (padT + plotH) + '"' +
+        (activeCrosshairX == null ? ' visibility="hidden"' : '') + ' aria-hidden="true"/>';
 
       const unitSvg = unit
         ? '<text class="eds-trend-tick eds-trend-unit" x="' + (padL - 6) + '" y="' + (padT - 11) + '" text-anchor="end">' + escapeHtml(unit) + '</text>'
@@ -529,6 +555,7 @@
           unitSvg +
           thresholdSvg +
           breakSvg +
+          crosshairSvg +
           linesSvg +
           dotsAndXSvg +
         '</svg>' +
@@ -580,8 +607,8 @@
         ? '从当前嘉立创 EDA 导出并读取打开的 PCB'
         : '当前为独立浏览器预览模式，无法直接读取 EDA 画布，点击查看本地导入指引或直接使用「打开本地文件…」';
       const fileTitle = connected
-        ? '从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 工程文件'
-        : '导入本地 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 工程文件需连接本地计算引擎（点击可查看连接指引）';
+        ? '从电脑选择 .kicad_pcb / .kicad_pro / .kicad_sch / .zip 或 .epro2 / .epcb2 / .epru / .eprj3 工程文件'
+        : '导入本地 .kicad_pcb / .kicad_pro / .kicad_sch / .zip 或 .epro2 / .epcb2 / .epru / .eprj3 工程文件需连接本地计算引擎（点击可查看连接指引）';
       const demoTitle = connected
         ? '一键加载内置参考示例板，保留在当前工作空间'
         : '离线瞬时预览内置参考示例板，无需连接引擎';
@@ -589,8 +616,8 @@
         ? ''
         : '引擎未连接 · 导入本地文件需先启动引擎，或先点击「体验示例板」离线预览';
       const inlineDropHintHtml = connected
-        ? '支持拖放 <code>.kicad_pcb</code> / <code>.epro2</code> / <code>.epcb2</code> / <code>.epru</code> / <code>.eprj3</code> 导入'
-        : '支持拖放 <code>.kicad_pcb</code> / <code>.epro2</code> / <code>.epcb2</code> / <code>.epru</code> / <code>.eprj3</code> 导入（需先连接本地引擎）';
+        ? '支持拖放 <code>.kicad_pcb</code> + <code>.kicad_pro</code> / <code>.kicad_sch</code>、<code>.zip</code> 或 <code>.epro2</code> / <code>.epcb2</code> / <code>.epru</code> / <code>.eprj3</code> 导入'
+        : '支持拖放 <code>.kicad_pcb</code> + <code>.kicad_pro</code> / <code>.kicad_sch</code>、<code>.zip</code> 或 <code>.epro2</code> / <code>.epcb2</code> / <code>.epru</code> / <code>.eprj3</code> 导入（需先连接本地引擎）';
       const disabledAttr = busy ? ' disabled' : '';
       const syncIdAttr = o.syncId ? ' id="' + escapeHtml(o.syncId) + '"' : '';
       const fileIdAttr = o.fileId ? ' id="' + escapeHtml(o.fileId) + '"' : '';
@@ -608,10 +635,13 @@
                 '<path d="m9 15 3-3 3 3"/>' +
               '</svg>' +
             '</span>' +
-            '<span class="eds-board-drop-title">拖放 PCB 文件到此处导入</span>' +
+            '<span class="eds-board-drop-title">拖放 KiCad 工程包或 PCB 文件到此处导入</span>' +
             '<span class="eds-board-drop-status"' + (connected ? ' hidden' : '') + '>' + escapeHtml(dropStatusText) + '</span>' +
             '<span class="eds-board-drop-formats">' +
               '<span class="eds-board-format-chip">.kicad_pcb</span>' +
+              '<span class="eds-board-format-chip">.kicad_pro</span>' +
+              '<span class="eds-board-format-chip">.kicad_sch</span>' +
+              '<span class="eds-board-format-chip">.zip</span>' +
               '<span class="eds-board-format-chip">.epro2</span>' +
               '<span class="eds-board-format-chip">.epcb2</span>' +
               '<span class="eds-board-format-chip">.epru</span>' +

@@ -225,7 +225,7 @@ def test_real_http_demo_inspect_analyze_cache_and_isolated_worker(tmp_path, monk
     monkeypatch.setenv("DO_NOT_TRACK", "1")
     reset_default_tracker()
     server = create_bridge_server("127.0.0.1", 0, quiet=True, cache_dir=tmp_path / "cache")
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
 
     def post(path, **body):

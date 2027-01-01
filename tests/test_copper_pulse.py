@@ -124,6 +124,7 @@ def test_invalid_waveforms(bad):
         run(fixture_board(), {**PULSE, **bad})
 
 
+@pytest.mark.integration
 def test_stm32_pulse_cli_and_bridge(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
     monkeypatch.setenv("EPRJPHYS_TELEMETRY", "0")

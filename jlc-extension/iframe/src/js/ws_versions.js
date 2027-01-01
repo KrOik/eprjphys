@@ -415,7 +415,7 @@
       /** @type {Partial<typeof state.vcs>} */
       const v = /** @type {any} */ (state.vcs || {});
       if (!v.editorPending) return '';
-      const headCid = v.headCommit && v.headCommit.commit_id ? String(v.headCommit.commit_id) : '';
+      const headCid = String(v.editorPendingCommitId || (v.headCommit && v.headCommit.commit_id) || '');
       const busy = Boolean(v.revisionBusy || v.commitBusy || v.statusBusy);
       return '<div class="wsv-alert" role="alert" id="wsvEditorPendingAlert">' +
         '<div class="wsv-alert-head">' +
@@ -621,6 +621,11 @@
       const v = /** @type {any} */ (state.vcs || {});
       const tagsByCommit = getTagsByCommit();
       const branchesByCommit = getBranchesByCommit();
+      const resolveRef = typeof resolveRefToCommit === 'function'
+        ? resolveRefToCommit
+        : ((ref) => (ref && ref !== '__WORKDIR__' ? String(ref) : null));
+      const baseCommitId = resolveRef(v.diffBaseRef, v);
+      const headCommitId = resolveRef(v.diffHeadRef, v);
 
       return model.rows.map((r) => {
         if (r.kind === 'workdir') {
@@ -647,8 +652,8 @@
         const cBranches = branchesByCommit[cid] || [];
         const cTags = tagsByCommit[cid] || [];
         const verdict = inferCommitVerdict(c);
-        const isBase = v.diffBaseRef === cid || cTags.some((t) => t.name === v.diffBaseRef);
-        const isHeadRef = v.diffHeadRef === cid;
+        const isBase = Boolean(baseCommitId && baseCommitId === cid);
+        const isHeadRef = Boolean(headCommitId && headCommitId === cid);
 
         const pills = [];
         if (r.isHead) pills.push('<span class="wsv-pill pill-head" title="HEAD：当前分支检出的最新提交版本（工作区基于此提交）">HEAD</span>');
@@ -1285,14 +1290,16 @@
         const btnResumeSync = panel.querySelector('#btnWsvResumeEditorSync');
         if (btnResumeSync) {
           btnResumeSync.addEventListener('click', () => {
-            const headCid = state.vcs && state.vcs.headCommit && state.vcs.headCommit.commit_id;
+            const headCid = (state.vcs && state.vcs.editorPendingCommitId) ||
+              (state.vcs && state.vcs.headCommit && state.vcs.headCommit.commit_id);
             if (headCid) vcsRevisionAction('resume', headCid);
           });
         }
         const btnForceResumeSync = panel.querySelector('#btnWsvForceResumeEditorSync');
         if (btnForceResumeSync) {
           btnForceResumeSync.addEventListener('click', () => {
-            const headCid = state.vcs && state.vcs.headCommit && state.vcs.headCommit.commit_id;
+            const headCid = (state.vcs && state.vcs.editorPendingCommitId) ||
+              (state.vcs && state.vcs.headCommit && state.vcs.headCommit.commit_id);
             if (headCid) vcsRevisionAction('resume', headCid, { forceEditorSync: true });
           });
         }
