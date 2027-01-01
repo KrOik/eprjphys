@@ -369,7 +369,8 @@
       byId('btnExport3dHost').classList.toggle('active', !local);
       byId('btnExport3dLocal').classList.toggle('active', local);
       const sourceTag = byId('export3dBoardTag');
-      sourceTag.textContent = local ? ui.file.name : (reason ? '' : boardName());
+      const hostName = reason ? '' : boardName();
+      sourceTag.textContent = local ? ui.file.name : (hostName === '当前 PCB' ? '' : hostName);
       sourceTag.title = local ? sourceLabel : '';
       byId('export3dBoardOnlyLabel').hidden = local || !!reason;
       byId('export3dViaLabel').hidden = local || large || !!reason;
@@ -405,8 +406,10 @@
         reuse ? (conversion(spec) ? '转换上次的 OBJ' : '检查上次的 OBJ') :
           local ? (quick ? '快速转换' : conversion(spec) ? '检查并转换' : '重新检查') :
             conversion(spec) ? '按毫米转换' : '读取并检查';
-      primary.disabled = Boolean(busy || reason || (large && (!byId('export3dLarge').checked || spec.source === 'obj')) ||
+      const noActiveHostPcb = !local && Boolean(ui.warning && /未识别活动 PCB/.test(String(ui.message || '')));
+      primary.disabled = Boolean(busy || reason || noActiveHostPcb || (large && (!byId('export3dLarge').checked || spec.source === 'obj')) ||
         (local && conversion(spec) && !byId('export3dUnits').checked));
+      primary.title = noActiveHostPcb ? '未识别活动 PCB，请先在嘉立创 EDA 中打开 PCB 画布或导入本地文件' : (reason || '');
       recheck.disabled = primary.disabled;
       syncAboutPageSummary();
     }

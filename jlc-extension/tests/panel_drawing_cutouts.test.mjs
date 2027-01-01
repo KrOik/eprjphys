@@ -541,4 +541,39 @@ describe('AboutPanelDrawingCutouts library & recognition', () => {
     expect(byRef.BT3).toBeUndefined();
     expect(byRef.RELAY1).toBeUndefined();
   });
+
+  test('vertical USB-A receptacles (0°/90°/180°/270°) produce rotated rectangular openings instead of 14.4x14.4 squares', () => {
+    const { AboutPanelDrawingCutouts } = loadCutoutModules();
+    const scene = {
+      board_name: 'Demo_1B_Circular',
+      bbox_mm: [0, 0, 56, 56],
+      components: [
+        { ref: 'USB1', footprint_name: 'USB-A-TH_AF180', value: 'USB-A 立式母座', layer: 'Top Layer', x: 28, y: 14, w: 14.4, h: 14.4, rotation: 0, estimatedHeightMm: 13.7 },
+        { ref: 'USB2', footprint_name: 'USB-A-TH_AF180', value: 'USB-A 立式母座', layer: 'Top Layer', x: 42, y: 28, w: 14.4, h: 14.4, rotation: 90, estimatedHeightMm: 13.7 },
+        { ref: 'USB3', footprint_name: 'USB-A-TH_AF180', value: 'USB-A 立式母座', layer: 'Top Layer', x: 28, y: 42, w: 14.4, h: 14.4, rotation: 180, estimatedHeightMm: 13.7 },
+        { ref: 'USB4', footprint_name: 'USB-A-TH_AF180', value: 'USB-A 立式母座', layer: 'Top Layer', x: 14, y: 28, w: 14.4, h: 14.4, rotation: 270, estimatedHeightMm: 13.7 },
+      ],
+      pads: [],
+    };
+    const model = AboutPanelDrawingCutouts.recognizeCutouts(scene);
+    const byRef = Object.fromEntries(model.cutouts.map(c => [c.ref, c]));
+
+    for (const ref of ['USB1', 'USB2', 'USB3', 'USB4']) {
+      expect(byRef[ref]).toBeDefined();
+      expect(byRef[ref].cat).toBe('connector');
+      expect(byRef[ref].desc).toContain('USB-A 立式母座');
+      expect(byRef[ref].heightMm).toBe(13.7);
+      expect(byRef[ref].baseW).not.toBe(byRef[ref].baseH);
+    }
+    // 0° and 180°: long axis horizontal (14.4 x 6.6)
+    expect(byRef.USB1.baseW).toBeCloseTo(14.4, 1);
+    expect(byRef.USB1.baseH).toBeCloseTo(6.6, 1);
+    expect(byRef.USB3.baseW).toBeCloseTo(14.4, 1);
+    expect(byRef.USB3.baseH).toBeCloseTo(6.6, 1);
+    // 90° and 270°: long axis vertical (6.6 x 14.4)
+    expect(byRef.USB2.baseW).toBeCloseTo(6.6, 1);
+    expect(byRef.USB2.baseH).toBeCloseTo(14.4, 1);
+    expect(byRef.USB4.baseW).toBeCloseTo(6.6, 1);
+    expect(byRef.USB4.baseH).toBeCloseTo(14.4, 1);
+  });
 });

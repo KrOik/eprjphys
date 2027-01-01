@@ -722,6 +722,12 @@
         }
       }
 
+      const exportBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('btnConfirmPanelExport'));
+      if (exportBtn) {
+        exportBtn.disabled = !geom.hasBoard;
+        exportBtn.title = geom.hasBoard ? '' : '同步或加载 PCB 后可导出面板图纸';
+      }
+
       const tbody = document.getElementById('aboutCutoutTableBody');
       if (!tbody) return;
 

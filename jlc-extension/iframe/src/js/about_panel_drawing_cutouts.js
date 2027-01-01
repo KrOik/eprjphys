@@ -312,11 +312,11 @@
     function classifyConnectorOrientation(fpUp, valUp, padStats, compX, compY) {
       const token = (fpUp + ' ' + valUp).trim();
       if (/STRADDLE|2X\d+_SMT/i.test(token)) return 'straddle';
-      if (/[-_]H(?:[-_\s]|$)|-R-|RIGHT[-_]?ANGLE|卧贴|卧式|弯针|弯角|横向|WRS|PWB(?:[-_\s]|$)|PW-[MF]|AF90|AM180|AF180|U-G-04WS|Z-231012810106|90D/i.test(token)) {
-        return 'right-angle';
-      }
-      if (/[-_]V(?:[-_\s]|$)|WV(?:[-_\s]|$)|VERTICAL|直插|立贴/i.test(token)) {
+      if (/[-_]V(?:[-_\s]|$)|WV(?:[-_\s]|$)|VERTICAL|立式|竖直|直立|UPRIGHT|AF180|180D|180°|直插|立贴/i.test(token)) {
         return 'vertical';
+      }
+      if (/[-_]H(?:[-_\s]|$)|-R-|RIGHT[-_]?ANGLE|卧贴|卧式|弯针|弯角|横向|WRS|PWB(?:[-_\s]|$)|PW-[MF]|AF90|AM180|U-G-04WS|Z-231012810106|90D/i.test(token)) {
+        return 'right-angle';
       }
       // Geometric inference: if component silkscreen center is offset >= 2.0 mm from pad center
       // along one axis (typical of right-angle IDC/box headers or shrouded plugs), treat as right-angle.
@@ -794,14 +794,46 @@
         isRfConn || isCardSlot || isXtOrMrPower || isTermBlock || isWaferJst ||
         isFpcOrCarrier || isPinOrWireHeader
       ) {
-        const cw = Math.max(2.0, Number(comp.w) || 6.0);
-        const ch = Math.max(2.0, Number(comp.h) || 5.0);
+        let cw = Math.max(2.0, Number(comp.w) || 6.0);
+        let ch = Math.max(2.0, Number(comp.h) || 5.0);
         const gender = classifyConnectorGender(fpUp, valUp);
         const orient = classifyConnectorOrientation(fpUp, valUp, padStats, Number(comp.x), Number(comp.y));
+        const isUsbA = isUsbConn && !/TYPE[-_]?C|USB[-_]?C|MICRO[-_]?USB|MINI[-_]?USB|USB[-_]?B[-_]/i.test(token) && (
+          /USB[-_]?3\.0[-_]?A|USB[-_]?A[-_]|USB[-_]?M-|AM180|AF90|AF180|U-G-04WS|U221|U231|U264|XUBF|GT-USB-2020|10\.0-QTJ6\.3|USB-301WD/i.test(token) ||
+          (/^USB\d*$/i.test(refUp) && (cw >= 10 || ch >= 10 || (Number.isFinite(explicitH) && explicitH >= 10)))
+        );
+        const isVerticalUsbA = Boolean(
+          isUsbA && gender !== 'male' && (
+            /[-_]V(?:[-_\s]|$)|VERTICAL|立式|竖直|直立|UPRIGHT|AF180|180D|180°/i.test(token) ||
+            (Number.isFinite(explicitH) && explicitH >= 10.0)
+          )
+        );
+        if (isVerticalUsbA) {
+          const longCand = Math.max(cw, ch);
+          const shortCand = Math.min(cw, ch);
+          const hasRectBody = longCand >= 11.5 && longCand <= 17.0 && shortCand >= 4.5 && shortCand <= 8.5 && (longCand / shortCand) >= 1.4;
+          if (!hasRectBody) {
+            const longDim = (longCand >= 12.0 && longCand <= 16.0) ? longCand : 14.2;
+            const shortDim = 6.6;
+            const padW = padStats && padStats.hasBounds ? Number(padStats.padW) || 0 : 0;
+            const padH = padStats && padStats.hasBounds ? Number(padStats.padH) || 0 : 0;
+            const padLong = Math.max(padW, padH);
+            const padShort = Math.min(padW, padH);
+            let horizontalLong;
+            if (padLong >= 7.0 && padLong / Math.max(0.5, padShort) >= 1.35) {
+              horizontalLong = padW >= padH;
+            } else {
+              const rot = (((Number(comp.rotation) || 0) % 180) + 180) % 180;
+              horizontalLong = !(rot >= 45 && rot < 135);
+            }
+            cw = horizontalLong ? longDim : shortDim;
+            ch = horizontalLong ? shortDim : longDim;
+          }
+        }
         const isVerticalRf = isRfConn && /SMA-TH|Z001|[-_]V[-_]/i.test(token) && !/BNC|P001|347|SMD/i.test(token);
         const isIpex = isRfConn && /IPEX|BWIPX|U\.FL/i.test(token);
         const isSideEntryPort = Boolean(
-          isDcBarrel || isAvRca || isOpticalAudio || isAudioOrVideo || isUsbConn || isRj45OrSfp ||
+          isDcBarrel || isAvRca || isOpticalAudio || isAudioOrVideo || (isUsbConn && !isVerticalUsbA) || isRj45OrSfp ||
           isCardSlot || isXtOrMrPower || isTermBlock ||
           (isRfConn && !isIpex && !isVerticalRf) ||
           orient === 'right-angle' || orient === 'straddle'
@@ -838,6 +870,9 @@
           } else if (/USB[-_]?B[-_]/i.test(token)) {
             estH = 11.0;
             connDesc = 'USB-B 母座';
+          } else if (isVerticalUsbA) {
+            estH = 13.7;
+            connDesc = gender === 'male' ? 'USB-A 立式公头' : 'USB-A 立式母座';
           } else if (/USB[-_]?3\.0[-_]?A|USB[-_]?A[-_]|USB[-_]?M-|AM180|AF90|AF180|U-G-04WS|U221|U231|U264|XUBF|GT-USB-2020|10\.0-QTJ6\.3|USB-301WD/i.test(token)) {
             estH = gender === 'male' ? 4.5 : 7.0;
             connDesc = gender === 'male' ? 'USB-A 公头' : 'USB-A 母座';

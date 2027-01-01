@@ -199,7 +199,7 @@
       function getOrientedScene() {
         let base = previewState.rawScene;
         if (!base) {
-          const lbl = previewState.isCustomDims ? '自定义尺寸' : '未加载板卡';
+          const lbl = previewState.isCustomDims ? '自定义尺寸' : '未加载板卡（示例尺寸）';
           const key = lbl + '|' + previewState.rawW + '|' + previewState.rawH;
           if (fallbackFrameCache.key !== key || !fallbackFrameCache.scene) {
             fallbackFrameCache = {
@@ -702,11 +702,11 @@
           previewState.hasLiveBoard = false;
           if (!previewState.isCustomDims) {
             previewState.preset = 'current';
-            previewState.boardName = '未加载板卡';
+            previewState.boardName = '未加载板卡（示例尺寸）';
             previewState.rawW = DEFAULT_EMPTY_W_MM;
             previewState.rawH = DEFAULT_EMPTY_H_MM;
             previewState.rawBbox = [0, 0, DEFAULT_EMPTY_W_MM, DEFAULT_EMPTY_H_MM];
-            previewState.rawScene = buildBlankVectorFrameScene('未加载板卡', DEFAULT_EMPTY_W_MM, DEFAULT_EMPTY_H_MM);
+            previewState.rawScene = buildBlankVectorFrameScene('未加载板卡（示例尺寸）', DEFAULT_EMPTY_W_MM, DEFAULT_EMPTY_H_MM);
             previewState.rawCutouts = [];
           }
         }
