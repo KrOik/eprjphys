@@ -411,6 +411,55 @@ select optgroup {
   opacity: 0.85; /* eds-allow: opacity */
 }
 
+/* Anchored Help & Documentation Popover Menu (above bottom-right StatusBar) */
+.eds-help-popover {
+  position: fixed;
+  right: var(--sp-2);
+  bottom: calc(var(--status-h) + 6px);
+  width: 280px;
+  max-width: calc(100vw / var(--eds-ui-scale, 1) - 16px);
+  max-height: calc(100vh / var(--eds-ui-scale, 1) - var(--status-h) - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--sp-1);
+  background: var(--bg-dialog);
+  border: 1px solid var(--border-control-hi, var(--border-control));
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-pop);
+  z-index: 320;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.eds-help-popover[hidden] {
+  display: none;
+}
+
+.eds-help-item-primary {
+  background: var(--int-selected-bg);
+  color: var(--accent-fg);
+  font-weight: var(--fw-strong);
+}
+
+.eds-help-item-primary:hover {
+  background: var(--accent-subtle);
+  border-color: var(--accent);
+}
+
+.eds-help-ext-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.eds-help-item-primary .eds-help-ext-icon,
+.eds-tools-item:hover .eds-help-ext-icon {
+  color: currentColor;
+}
+
 /* ===== Zone 2: Top ContextBar (36px) ===== */
 .eds-ctxbar {
   grid-area: ctx;
@@ -1022,6 +1071,13 @@ body.eds-resizing-v * {
   color: var(--text-primary);
 }
 
+.eds-status-btn[aria-expanded="true"] {
+  background: var(--int-selected-bg);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+  font-weight: var(--fw-strong);
+}
+
 .eds-status-btn:disabled {
   color: var(--text-disabled);
   cursor: not-allowed;
@@ -1509,6 +1565,32 @@ dialog.eds-shortcuts-dialog {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+}
+
+.eds-shortcuts-links {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.eds-ext-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  color: var(--accent-fg);
+  text-decoration: none;
+  border-radius: var(--radius);
+  padding: 2px 4px;
+}
+
+.eds-ext-link:hover {
+  background: var(--int-hover-bg);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .eds-kbd {

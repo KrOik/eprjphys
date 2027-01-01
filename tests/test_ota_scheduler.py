@@ -311,7 +311,7 @@ def test_http_bridge_exposes_auto_update_status_and_stops_cleanly(tmp_path: Path
         ),
         quiet=True,
     )
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         assert server.ota_scheduler.is_running is True

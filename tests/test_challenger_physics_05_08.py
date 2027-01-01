@@ -565,7 +565,7 @@ def test_dir08_step_rings_mirror_void_and_3pad_energy(monkeypatch):
 def challenger_bridge():
     with local_client_scope(enabled=True):
         server = BridgeServer("127.0.0.1", 0, quiet=True)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         host, port = server.server_address
         base_url = f"http://{host}:{port}"

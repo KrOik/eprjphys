@@ -483,7 +483,7 @@ def test_cli_daemon_stdio_tunnel_timing_diff_and_serve_http(
     # 3. End-to-end stdio tunnel (`run_stdio_tunnel_async`) to live loopback BridgeServer `/mcp`.
     srv = create_bridge_server(host="127.0.0.1", port=0, quiet=True)
     port = int(srv.server_address[1])
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         requests: list[dict[str, Any]] = [
@@ -639,8 +639,8 @@ def test_cli_daemon_stdio_tunnel_timing_diff_and_serve_http(
 def test_bridge_streamable_http_enable_unsafe_and_policy_enforcement() -> None:
     srv_safe = create_bridge_server(host="127.0.0.1", port=0, quiet=True, enable_unsafe=False)
     srv_unsafe = create_bridge_server(host="127.0.0.1", port=0, quiet=True, enable_unsafe=True)
-    t_safe = threading.Thread(target=srv_safe.serve_forever, daemon=True)
-    t_unsafe = threading.Thread(target=srv_unsafe.serve_forever, daemon=True)
+    t_safe = threading.Thread(target=srv_safe.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    t_unsafe = threading.Thread(target=srv_unsafe.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     t_safe.start()
     t_unsafe.start()
     try:
@@ -811,7 +811,7 @@ def test_two_ic_rail_board_ref_reuse_in_mcp_and_http_bridge(tmp_path: Path) -> N
 
     srv = create_bridge_server(host="127.0.0.1", port=0, quiet=True)
     port = int(srv.server_address[1])
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))

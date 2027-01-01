@@ -2,6 +2,7 @@ var edaEsbuildExportName = (() => {
   'use strict';
 
   /* @@bridge-protocol */
+  /* @@board-load-worker */
 
   const EXTENSION_VERSION = '__EPRJPHYS_VERSION__';
   const OFFICIAL_RELEASE_KEY_ID = BridgeProtocol.OFFICIAL_RELEASE_KEY_ID;
@@ -449,12 +450,32 @@ var edaEsbuildExportName = (() => {
         const filename = rawName
           ? (/\.(?:epro2|epcb2|epru|eprj3|kicad_pcb)$/i.test(rawName) ? rawName : rawName + '.epro2')
           : (exportBase + '.epro2');
-        const content_base64 = await encodeBoard(file);
+        const bytes = await BridgeProtocol.exportedFileBytes(file);
+        const encodePromise = (typeof BoardLoadWorker !== 'undefined' && BoardLoadWorker &&
+          typeof BoardLoadWorker.encodeBase64 === 'function')
+          ? BoardLoadWorker.encodeBase64(bytes)
+          : Promise.resolve(BridgeProtocol.arrayBufferToBase64(bytes));
+        const afterSourcePromise = editor_source
+          ? (() => {
+            try {
+              return Promise.resolve(eda.sys_FileManager.getDocumentSource()).catch(() => undefined);
+            } catch (_) {
+              return Promise.resolve(undefined);
+            }
+          })()
+          : Promise.resolve(undefined);
+        const [content_base64, afterSource] = await Promise.all([encodePromise, afterSourcePromise]);
         if (editor_source) {
           // No stable native source on this host export. Preserve the archive
           // and let the engine recover the selected PCB section from it.
           try {
-            if (!sameEditorSource(editor_source, await eda.sys_FileManager.getDocumentSource())) editor_source = undefined;
+            const matched = typeof afterSource === 'string' && afterSource
+              ? (typeof BoardLoadWorker !== 'undefined' && BoardLoadWorker &&
+                typeof BoardLoadWorker.sameEditorSource === 'function'
+                ? await BoardLoadWorker.sameEditorSource(editor_source, afterSource)
+                : sameEditorSource(editor_source, afterSource))
+              : false;
+            if (!matched) editor_source = undefined;
           } catch (_) { editor_source = undefined; }
         }
         if (editor_source && (content_base64.length + editor_source.length) > 80 * 1024 * 1024) {
@@ -3419,6 +3440,7 @@ var edaEsbuildExportName = (() => {
     encodeBoard,
     sameEditorSource,
     BridgeProtocol,
+    BoardLoadWorker,
     computeCollapsedBarWidth,
     computeCollapsedBarRect,
     clampRectToViewport,
