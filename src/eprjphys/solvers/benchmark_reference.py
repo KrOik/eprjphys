@@ -1235,7 +1235,10 @@ def run_electro_thermal_fixed_point_calibration() -> CaseComparisonResult:
     }
     return evaluate_reference_case(case, actuals)
 
-def run_dowell_ac_loss_calibration() -> CaseComparisonResult:
+def run_dowell_ac_loss_calibration(
+    *,
+    precomputed_results: Mapping[tuple[float, int], Any] | None = None,
+) -> CaseComparisonResult:
     """Validate 2D MQS eddy-current FEM against closed-form Dowell F_R for m = 1, 2, 4.
 
     Checks 1 oz (0.035 mm) and 2 oz (0.070 mm) copper layers across 100 kHz, 1 MHz,
@@ -1256,14 +1259,21 @@ def run_dowell_ac_loss_calibration() -> CaseComparisonResult:
 
     for oz_label, t_mm in (("1oz", 0.035), ("2oz", 0.070)):
         for m in (1, 2, 4):
-            pitch = t_mm + 0.02
-            conds = tuple(
-                ConductorRect2D(0.0, 1.0, k * pitch, k * pitch + t_mm, current_a=1.0)
-                for k in range(m)
-            )
-            stack = CrossSectionACStack(conductors=conds, temp_c=25.0, boundary_mode="dowell_1d")
-            res = solve_cross_section_ac_loss(stack, freqs)
-            for fr in res.frequencies:
+            cached = precomputed_results.get((t_mm, m)) if precomputed_results is not None else None
+            selected_freqs = None
+            if cached is not None:
+                by_freq = {fr.frequency_hz: fr for fr in cached.frequencies}
+                if all(f_hz in by_freq for f_hz in freqs):
+                    selected_freqs = tuple(by_freq[f_hz] for f_hz in freqs)
+            if selected_freqs is None:
+                pitch = t_mm + 0.02
+                conds = tuple(
+                    ConductorRect2D(0.0, 1.0, k * pitch, k * pitch + t_mm, current_a=1.0)
+                    for k in range(m)
+                )
+                stack = CrossSectionACStack(conductors=conds, temp_c=25.0, boundary_mode="dowell_1d")
+                selected_freqs = solve_cross_section_ac_loss(stack, freqs).frequencies
+            for fr in selected_freqs:
                 delta = skin_depth_m(fr.frequency_hz, 25.0)
                 expected_fr = dowell_resistance_ratio((t_mm * 1.0e-3) / delta, m)
                 freq_tag = f"{fr.frequency_hz / 1.0e6:g}mhz"
@@ -1284,7 +1294,10 @@ def run_dowell_ac_loss_calibration() -> CaseComparisonResult:
     return evaluate_reference_case(case, actuals)
 
 
-def run_proximity_2d_ac_loss_calibration() -> CaseComparisonResult:
+def run_proximity_2d_ac_loss_calibration(
+    *,
+    precomputed_results: Mapping[str, tuple[Any, Any]] | None = None,
+) -> CaseComparisonResult:
     """Validate 2D MQS side-by-side proximity convergence and conservation at 1 MHz and 10 MHz.
 
     Benchmarks opposite-current 1 oz (W = 0.50 mm, gap = 0.15 mm) and 2 oz
@@ -1306,13 +1319,17 @@ def run_proximity_2d_ac_loss_calibration() -> CaseComparisonResult:
         ("1oz_w0p50_g0p15", 0.50, 0.15, 0.035),
         ("2oz_w1p00_g0p10", 1.00, 0.10, 0.070),
     ):
-        c1 = ConductorRect2D(-0.5 * width_mm, 0.5 * width_mm, 0.0, t_mm, current_a=1.0)
-        c2 = ConductorRect2D(
-            0.5 * width_mm + gap_mm, 1.5 * width_mm + gap_mm, 0.0, t_mm, current_a=-1.0
-        )
-        stack = CrossSectionACStack(conductors=(c1, c2), temp_c=25.0)
-        base = solve_cross_section_ac_loss(stack, (1.0e6, 1.0e7), refinement_scale=1.0)
-        refined = solve_cross_section_ac_loss(stack, (1.0e6, 1.0e7), refinement_scale=1.5)
+        cached = precomputed_results.get(label) if precomputed_results is not None else None
+        if cached is not None:
+            base, refined = cached
+        else:
+            c1 = ConductorRect2D(-0.5 * width_mm, 0.5 * width_mm, 0.0, t_mm, current_a=1.0)
+            c2 = ConductorRect2D(
+                0.5 * width_mm + gap_mm, 1.5 * width_mm + gap_mm, 0.0, t_mm, current_a=-1.0
+            )
+            stack = CrossSectionACStack(conductors=(c1, c2), temp_c=25.0)
+            base = solve_cross_section_ac_loss(stack, (1.0e6, 1.0e7), refinement_scale=1.0)
+            refined = solve_cross_section_ac_loss(stack, (1.0e6, 1.0e7), refinement_scale=1.5)
         for b_res, r_res in zip(base.frequencies, refined.frequencies, strict=True):
             freq_tag = f"{b_res.frequency_hz / 1.0e6:g}mhz"
             fr_key = f"prox_{label}_{freq_tag}_fr"
@@ -1335,7 +1352,10 @@ def run_proximity_2d_ac_loss_calibration() -> CaseComparisonResult:
     )
     return evaluate_reference_case(case, actuals)
 
-def run_skfem_3d_thick_copper_calibration() -> CaseComparisonResult:
+def run_skfem_3d_thick_copper_calibration(
+    *,
+    precomputed_results: Mapping[str, Any] | None = None,
+) -> CaseComparisonResult:
     """Calibrate 3D volumetric FEM vertical pad-spreading resistance on a 4.0 x 2.0 mm copper bar.
 
     Geometry: 4.0 x 2.0 mm single-layer copper bar at 25 C with 0.5 mm top-surface pads at
@@ -1358,23 +1378,25 @@ def run_skfem_3d_thick_copper_calibration() -> CaseComparisonResult:
     tol = ToleranceBand(max_rel_err_pct=1.0)
 
     for metric_name, t_m, r_ref_mohm in cases:
-        layer = LayerCopperSpec(
-            name="Top",
-            thickness_m=t_m,
-            polygons=[box(0.0, 0.0, 4.0, 2.0)],
-            z_mm=0.5 * t_m * 1.0e3,
-        )
-        src = TerminalSpec("SRC", "Top", box(0.0, 0.0, 0.5, 2.0), voltage_v=3.3)
-        snk = TerminalSpec("SNK", "Top", box(3.5, 0.0, 4.0, 2.0), voltage_v=3.3 - r_ref_mohm * 1.0e-2)
-        res = solve_dc_fem_3d(
-            [layer],
-            [],
-            [src],
-            [snk],
-            bounds_mm=(0.0, 0.0, 4.0, 2.0),
-            temp_c=25.0,
-            config=Roi3DConfig(dx_mm=0.05, dy_mm=0.2, nz_copper=10),
-        )
+        res = precomputed_results.get(metric_name) if precomputed_results is not None else None
+        if res is None:
+            layer = LayerCopperSpec(
+                name="Top",
+                thickness_m=t_m,
+                polygons=[box(0.0, 0.0, 4.0, 2.0)],
+                z_mm=0.5 * t_m * 1.0e3,
+            )
+            src = TerminalSpec("SRC", "Top", box(0.0, 0.0, 0.5, 2.0), voltage_v=3.3)
+            snk = TerminalSpec("SNK", "Top", box(3.5, 0.0, 4.0, 2.0), voltage_v=3.3 - r_ref_mohm * 1.0e-2)
+            res = solve_dc_fem_3d(
+                [layer],
+                [],
+                [src],
+                [snk],
+                bounds_mm=(0.0, 0.0, 4.0, 2.0),
+                temp_c=25.0,
+                config=Roi3DConfig(dx_mm=0.05, dy_mm=0.2, nz_copper=10),
+            )
         actuals[metric_name] = float(res.effective_resistance_ohm * 1.0e3)
         metrics.append(ReferenceMetric(metric_name, r_ref_mohm, unit="mOhm", tolerance=tol))
 
@@ -1391,7 +1413,10 @@ def run_skfem_3d_thick_copper_calibration() -> CaseComparisonResult:
     return evaluate_reference_case(case, actuals)
 
 
-def run_skfem_3d_filled_via_calibration() -> CaseComparisonResult:
+def run_skfem_3d_filled_via_calibration(
+    *,
+    precomputed_results: Mapping[float, tuple[Any, Any]] | None = None,
+) -> CaseComparisonResult:
     """Calibrate 3D volumetric FEM resistance on a 0.40 mm solid copper-filled via transition.
 
     Geometry: 2-layer stack (Top and Bottom 0.6 mm wide pads separated by 0.8 mm dielectric)
@@ -1411,45 +1436,49 @@ def run_skfem_3d_filled_via_calibration() -> CaseComparisonResult:
     metrics: list[ReferenceMetric] = []
 
     for oz in (2.0, 4.0, 6.0):
-        t_m = oz_to_m(oz)
-        t_mm = t_m * 1.0e3
-        l_top = LayerCopperSpec("Top", t_m, polygons=[box(0.0, 0.0, 1.2, 0.6)], z_mm=0.5 * t_mm)
-        l_bot = LayerCopperSpec(
-            "Bot",
-            t_m,
-            polygons=[box(0.8, 0.0, 2.0, 0.6)],
-            z_mm=t_mm + h_diel_mm + 0.5 * t_mm,
-        )
-        via = ViaSpec(
-            x_mm=1.0,
-            y_mm=0.3,
-            drill_mm=0.40,
-            start_layer="Top",
-            end_layer="Bot",
-            pad_mm=0.6,
-            plating_m=25.0e-6,
-            fill_sigma_s_per_m=sigma_cu_20,
-        )
-        src = TerminalSpec("SRC", "Top", box(0.0, 0.0, 0.2, 0.6), voltage_v=3.3)
-        snk = TerminalSpec("SNK", "Bot", box(1.8, 0.0, 2.0, 0.6), current_a=5.0)
-        res_std = solve_dc_fem_3d(
-            [l_top, l_bot],
-            [via],
-            [src],
-            [snk],
-            bounds_mm=(0.0, 0.0, 2.0, 0.6),
-            temp_c=25.0,
-            config=Roi3DConfig(dx_mm=0.04, dy_mm=0.04, nz_copper=4, nz_via=6),
-        )
-        res_ref = solve_dc_fem_3d(
-            [l_top, l_bot],
-            [via],
-            [src],
-            [snk],
-            bounds_mm=(0.0, 0.0, 2.0, 0.6),
-            temp_c=25.0,
-            config=Roi3DConfig(dx_mm=0.025, dy_mm=0.025, nz_copper=5, nz_via=8),
-        )
+        cached = precomputed_results.get(oz) if precomputed_results is not None else None
+        if cached is not None:
+            res_std, res_ref = cached
+        else:
+            t_m = oz_to_m(oz)
+            t_mm = t_m * 1.0e3
+            l_top = LayerCopperSpec("Top", t_m, polygons=[box(0.0, 0.0, 1.2, 0.6)], z_mm=0.5 * t_mm)
+            l_bot = LayerCopperSpec(
+                "Bot",
+                t_m,
+                polygons=[box(0.8, 0.0, 2.0, 0.6)],
+                z_mm=t_mm + h_diel_mm + 0.5 * t_mm,
+            )
+            via = ViaSpec(
+                x_mm=1.0,
+                y_mm=0.3,
+                drill_mm=0.40,
+                start_layer="Top",
+                end_layer="Bot",
+                pad_mm=0.6,
+                plating_m=25.0e-6,
+                fill_sigma_s_per_m=sigma_cu_20,
+            )
+            src = TerminalSpec("SRC", "Top", box(0.0, 0.0, 0.2, 0.6), voltage_v=3.3)
+            snk = TerminalSpec("SNK", "Bot", box(1.8, 0.0, 2.0, 0.6), current_a=5.0)
+            res_std = solve_dc_fem_3d(
+                [l_top, l_bot],
+                [via],
+                [src],
+                [snk],
+                bounds_mm=(0.0, 0.0, 2.0, 0.6),
+                temp_c=25.0,
+                config=Roi3DConfig(dx_mm=0.04, dy_mm=0.04, nz_copper=4, nz_via=6),
+            )
+            res_ref = solve_dc_fem_3d(
+                [l_top, l_bot],
+                [via],
+                [src],
+                [snk],
+                bounds_mm=(0.0, 0.0, 2.0, 0.6),
+                temp_c=25.0,
+                config=Roi3DConfig(dx_mm=0.025, dy_mm=0.025, nz_copper=5, nz_via=8),
+            )
         key = f"r_{int(oz)}oz_mohm"
         actuals[key] = float(res_std.effective_resistance_ohm * 1.0e3)
         metrics.append(

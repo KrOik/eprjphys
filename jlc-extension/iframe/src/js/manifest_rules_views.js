@@ -691,52 +691,149 @@
     }
 
     // ---- View 5: mf_waivers ----
-    function renderWaiversView(pane, ctx) {
+    const WAIVER_EXPIRING_SOON_DAYS = 14;
+    let waiverStatusFilter = 'all';
+    let waiverSearchQuery = '';
+
+    function computeWaiverExpiryPlusDays(currentExpiresOn, days = 30) {
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const cur = String(currentExpiresOn || '').trim();
+      const baseIso = (/^\d{4}-\d{2}-\d{2}$/.test(cur) && cur > todayIso) ? cur : todayIso;
+      const baseMs = Date.parse(baseIso + 'T00:00:00Z');
+      return new Date(baseMs + days * 86400 * 1000).toISOString().slice(0, 10);
+    }
+
+    function classifyWaiverStatus(waiver, todayIso) {
+      const exp = String((waiver && waiver.expires_on) || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(exp)) {
+        return { key: 'active', label: '有效', cls: 'is-active' };
+      }
+      if (exp < todayIso) {
+        return { key: 'expired', label: '已过期', cls: 'is-expired' };
+      }
+      const diffDays = Math.round((Date.parse(exp + 'T00:00:00Z') - Date.parse(todayIso + 'T00:00:00Z')) / 86400000);
+      if (diffDays <= WAIVER_EXPIRING_SOON_DAYS) {
+        return { key: 'expiring', label: '即将到期', cls: 'is-expiring' };
+      }
+      return { key: 'active', label: '有效', cls: 'is-active' };
+    }
+
+    function renderWaiversView(pane, ctx, opts) {
       const st = getStateSafe();
       const m = ctx.ensureManifestStructure(ctx.getManifestData());
       ctx.setManifestData(m);
       const waivers = m.waivers || [];
       const waiverRuleIds = ctx.COMMON_WAIVER_RULE_IDS || [];
+      const todayIso = new Date().toISOString().slice(0, 10);
 
       const dlHtml = '<datalist id="mfWaiverRuleList">' +
         waiverRuleIds.map((rid) => '<option value="' + esc(rid) + '"></option>').join('') +
       '</datalist>';
 
-      const rowsHtml = waivers.length === 0
-        ? '<tr><td colspan="6" class="jlc-rules-note">暂无豁免记录；点击「新增豁免」或在签核发现检查器中点击「豁免此项…」。</td></tr>'
-        : waivers.map((w, idx) => {
-            const rowLbl = w.rule_id || ('豁免 #' + (idx + 1));
-            return '<tr>' +
-              '<td>' + edsTableControl({ type: 'text', list: 'mfWaiverRuleList', className: 'jlc-mf-cell-wide mono', rowLabel: rowLbl, colLabel: '规则编号', value: w.rule_id || '', placeholder: '规则 ID', attrs: { 'data-w-idx': idx, 'data-w-key': 'rule_id' } }) + '</td>' +
-              '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-mid mono', rowLabel: rowLbl, colLabel: '范围', value: w.scope || '*', placeholder: '* 或网络/位号', attrs: { 'data-w-idx': idx, 'data-w-key': 'scope' } }) + '</td>' +
-              '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-wide', rowLabel: rowLbl, colLabel: '豁免理由', value: w.reason || '', placeholder: '必填：豁免工程理由', attrs: { 'data-w-idx': idx, 'data-w-key': 'reason' } }) + '</td>' +
-              '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-mid', rowLabel: rowLbl, colLabel: '审批人', value: w.approved_by || '', placeholder: '审批人', attrs: { 'data-w-idx': idx, 'data-w-key': 'approved_by' } }) + '</td>' +
-              '<td>' + edsTableControl({ type: 'date', className: 'jlc-mf-cell-mid', rowLabel: rowLbl, colLabel: '到期日', value: w.expires_on || '', attrs: { 'data-w-idx': idx, 'data-w-key': 'expires_on' } }) + '</td>' +
-              '<td><button type="button" class="btn btn-xs" data-w-del="' + idx + '">删除</button></td>' +
-            '</tr>';
-          }).join('');
+      const counts = { all: waivers.length, active: 0, expiring: 0, expired: 0 };
+      const enriched = waivers.map((w, idx) => {
+        const status = classifyWaiverStatus(w, todayIso);
+        counts[status.key] += 1;
+        return { w, idx, status };
+      });
+
+      const q = waiverSearchQuery.trim().toLowerCase();
+      const visible = enriched.filter(({ w, status }) => {
+        if (waiverStatusFilter !== 'all' && status.key !== waiverStatusFilter) return false;
+        if (q) {
+          const hay = [w.rule_id, w.scope, w.reason, w.approved_by].map((v) => String(v || '').toLowerCase()).join(' ');
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      const pills = [
+        { key: 'all', label: '全部' },
+        { key: 'active', label: '有效' },
+        { key: 'expiring', label: '即将到期' },
+        { key: 'expired', label: '已过期' },
+      ];
+      const pillsHtml = '<div class="jlc-waiver-pills" role="group" aria-label="按到期状态筛选豁免">' +
+        pills.map((p) => {
+          const active = waiverStatusFilter === p.key;
+          return '<button type="button" class="jlc-waiver-pill' + (active ? ' is-active' : '') + '" data-w-filter="' + p.key + '" aria-pressed="' + (active ? 'true' : 'false') + '">' +
+            esc(p.label) + ' <span class="jlc-waiver-pill-count">' + counts[p.key] + '</span>' +
+          '</button>';
+        }).join('') +
+      '</div>';
+
+      let rowsHtml = '';
+      if (waivers.length === 0) {
+        rowsHtml = '<tr><td colspan="7" class="jlc-rules-note">暂无豁免记录；点击「新增豁免」或在签核发现检查器中点击「豁免此项…」。</td></tr>';
+      } else if (visible.length === 0) {
+        rowsHtml = '<tr><td colspan="7" class="jlc-rules-note">当前筛选条件下无匹配豁免记录。</td></tr>';
+      } else {
+        rowsHtml = visible.map(({ w, idx, status }) => {
+          const rowLbl = w.rule_id || ('豁免 #' + (idx + 1));
+          return '<tr data-waiver-status="' + status.key + '">' +
+            '<td>' + edsTableControl({ type: 'text', list: 'mfWaiverRuleList', className: 'jlc-mf-cell-wide mono', rowLabel: rowLbl, colLabel: '规则编号', value: w.rule_id || '', placeholder: '规则 ID', attrs: { 'data-w-idx': idx, 'data-w-key': 'rule_id' } }) + '</td>' +
+            '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-mid mono', rowLabel: rowLbl, colLabel: '范围', value: w.scope || '*', placeholder: '* 或网络/位号', attrs: { 'data-w-idx': idx, 'data-w-key': 'scope' } }) + '</td>' +
+            '<td><span class="jlc-waiver-status-badge ' + status.cls + '" data-w-status-badge="' + status.key + '">' + esc(status.label) + '</span></td>' +
+            '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-wide', rowLabel: rowLbl, colLabel: '豁免理由', value: w.reason || '', placeholder: '必填：豁免工程理由', attrs: { 'data-w-idx': idx, 'data-w-key': 'reason' } }) + '</td>' +
+            '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-mid', rowLabel: rowLbl, colLabel: '审批人', value: w.approved_by || '', placeholder: '审批人', attrs: { 'data-w-idx': idx, 'data-w-key': 'approved_by' } }) + '</td>' +
+            '<td>' + edsTableControl({ type: 'date', className: 'jlc-mf-cell-mid', rowLabel: rowLbl, colLabel: '到期日', value: w.expires_on || '', attrs: { 'data-w-idx': idx, 'data-w-key': 'expires_on' } }) + '</td>' +
+            '<td><div class="jlc-waiver-row-actions">' +
+              '<button type="button" class="btn btn-xs" data-w-renew="' + idx + '" title="将该豁免到期日延期 30 天">+30天</button>' +
+              '<button type="button" class="btn btn-xs jlc-waiver-del-btn" data-w-del="' + idx + '">删除</button>' +
+            '</div></td>' +
+          '</tr>';
+        }).join('');
+      }
 
       pane.innerHTML =
         renderStatusHeader(ctx, '规则豁免清单', '对已知可控的签核违例登记豁免理由、到期日；保存后自动重跑签核并更新阻断结论。') +
         dlHtml +
-        '<div class="jlc-rules-form-row">' +
+        '<div class="jlc-rules-form-row jlc-waiver-toolbar">' +
           '<button type="button" class="jlc-rules-btn jlc-rules-btn-secondary" id="btnMfAddWaiver">+ 新增豁免</button>' +
+          pillsHtml +
+          '<input type="search" id="inpMfWaiverSearch" class="jlc-rules-name-input jlc-waiver-search" value="' + esc(waiverSearchQuery) + '" placeholder="搜索规则或范围…" aria-label="搜索规则或范围" />' +
         '</div>' +
-        '<table class="jlc-rules-table"><thead><tr><th>规则编号</th><th>范围</th><th>豁免理由</th><th>审批人</th><th>到期日</th><th>操作</th></tr></thead><tbody>' +
+        '<table class="jlc-rules-table"><thead><tr><th>规则编号</th><th>范围</th><th>状态</th><th>豁免理由</th><th>审批人</th><th>到期日</th><th>操作</th></tr></thead><tbody>' +
           rowsHtml +
         '</tbody></table>';
+
+      const searchInp = /** @type {HTMLInputElement | null} */ (pane.querySelector('#inpMfWaiverSearch'));
+      if (searchInp) {
+        if (opts && opts.restoreSearchFocus) {
+          searchInp.focus();
+          const pos = opts.selectionStart != null ? opts.selectionStart : searchInp.value.length;
+          try { searchInp.setSelectionRange(pos, pos); } catch (_e) {}
+        }
+        searchInp.addEventListener('input', () => {
+          waiverSearchQuery = searchInp.value;
+          renderWaiversView(pane, ctx, { restoreSearchFocus: true, selectionStart: searchInp.selectionStart });
+        });
+      }
+
+      pane.querySelectorAll('[data-w-filter]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          waiverStatusFilter = btn.getAttribute('data-w-filter') || 'all';
+          renderWaiversView(pane, ctx);
+        });
+      });
 
       const btnAdd = pane.querySelector('#btnMfAddWaiver');
       if (btnAdd) {
         btnAdd.addEventListener('click', () => {
-          const defaultExp = new Date(Date.now() + 30 * 86400 * 1000).toISOString().slice(0, 10);
+          const nowIso = new Date().toISOString();
+          const defaultExp = computeWaiverExpiryPlusDays(null, 30);
           m.waivers.push({
             rule_id: '',
             scope: '*',
             reason: '',
             approved_by: (st.vcs && st.vcs.owner) || 'human:engineer',
             expires_on: defaultExp,
+            created_at: nowIso,
+            updated_at: nowIso,
           });
+          if (waiverStatusFilter !== 'all' && waiverStatusFilter !== 'active') {
+            waiverStatusFilter = 'all';
+          }
           ctx.setManifestDirty(true);
           renderWaiversView(pane, ctx);
         });
@@ -748,7 +845,21 @@
           if (!m.waivers[idx]) return;
           const v = inp.value.trim();
           m.waivers[idx][key] = key === 'expires_on' ? (v || null) : v;
+          m.waivers[idx].updated_at = new Date().toISOString();
           ctx.setManifestDirty(true);
+          if (key === 'expires_on') {
+            renderWaiversView(pane, ctx);
+          }
+        });
+      });
+      pane.querySelectorAll('[data-w-renew]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.getAttribute('data-w-renew'));
+          if (!m.waivers[idx]) return;
+          m.waivers[idx].expires_on = computeWaiverExpiryPlusDays(m.waivers[idx].expires_on, 30);
+          m.waivers[idx].updated_at = new Date().toISOString();
+          ctx.setManifestDirty(true);
+          renderWaiversView(pane, ctx);
         });
       });
       pane.querySelectorAll('[data-w-del]').forEach((btn) => {

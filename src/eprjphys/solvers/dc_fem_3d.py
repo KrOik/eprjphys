@@ -511,13 +511,19 @@ def _build_3d_hex_mesh(
     )
 
 
-def _evaluate_element_conductivities_with_phase(
+def _evaluate_element_conductivities(
     hex_mesh: _HexMesh3D,
     layer_specs: Sequence[LayerCopperSpec],
     temp_c: float | np.ndarray,
     coarse_result: DcIr25DResult | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Compute homogenized conductivity sigma_e and intrinsic phase conductivity sigma_j [S/m]."""
+    """Compute temperature-dependent (sigma_e, sigma_j) [S/m] per 3D element.
+
+    sigma_e is the volume-averaged effective conductivity used for stiffness assembly
+    and Joule power conservation. sigma_j is the local physical conductor conductivity
+    used for current-density post-processing so plated via elements report true copper
+    barrel |J| independent of XY cell area fraction.
+    """
     n_elems = len(hex_mesh.elem_krc)
     rho_20 = copper_resistivity(20.0)
     ec_mm = hex_mesh.mesh.p[:, hex_mesh.mesh.t].mean(axis=1) * 1.0e3  # (3, n_elems)
@@ -578,22 +584,19 @@ def _evaluate_element_conductivities_with_phase(
     denom_fill = np.maximum(1.0 + CU_ALPHA_20C * (t_elem - 20.0), 1.0e-3)
     sigma_fill = hex_mesh.elem_fill_sigma / denom_fill
 
-    sigma_e = hex_mesh.elem_f_cu * sigma_cu + hex_mesh.elem_f_fill * sigma_fill
-    sigma_j = np.where(hex_mesh.elem_f_cu > 0.0, sigma_cu, sigma_fill)
-    return np.maximum(sigma_e, 1.0e-12), np.maximum(sigma_j, 1.0e-12)
-
-
-def _evaluate_element_conductivities(
-    hex_mesh: _HexMesh3D,
-    layer_specs: Sequence[LayerCopperSpec],
-    temp_c: float | np.ndarray,
-    coarse_result: DcIr25DResult | None = None,
-) -> np.ndarray:
-    """Compute temperature-dependent volumetric conductivity sigma(T) [S/m] per 3D element."""
-    sigma_e, _ = _evaluate_element_conductivities_with_phase(
-        hex_mesh, layer_specs, temp_c, coarse_result=coarse_result
+    sigma_e = np.maximum(
+        hex_mesh.elem_f_cu * sigma_cu + hex_mesh.elem_f_fill * sigma_fill,
+        1.0e-12,
     )
-    return sigma_e
+    sigma_j = sigma_e.copy()
+    via_cu_mask = hex_mesh.elem_is_via & (hex_mesh.elem_f_cu > 0.0)
+    via_fill_only_mask = (
+        hex_mesh.elem_is_via & (hex_mesh.elem_f_cu <= 0.0) & (hex_mesh.elem_f_fill > 0.0)
+    )
+    sigma_j[via_cu_mask] = sigma_cu[via_cu_mask]
+    sigma_j[via_fill_only_mask] = sigma_fill[via_fill_only_mask]
+    sigma_j = np.maximum(sigma_j, 1.0e-12)
+    return sigma_e, sigma_j
 
 
 def _target_z_node_indices(
@@ -754,6 +757,7 @@ def _apply_surface_neumann_terminal(
 def _assemble_and_solve_3d(
     hex_mesh: _HexMesh3D,
     sigma_e: np.ndarray,
+    sigma_j: np.ndarray,
     dir_mask: np.ndarray,
     dir_val: np.ndarray,
     nodal_rhs: np.ndarray,
@@ -764,7 +768,6 @@ def _assemble_and_solve_3d(
     nz_via: int,
     bc_mode: str,
     *,
-    sigma_j: np.ndarray | None = None,
     expected_free_outflow_a: float | None = None,
 ) -> DcFem3DResult:
     """Assemble 3D stiffness matrix, solve SPD system, and compute volumetric diagnostics & DcBalance."""
@@ -850,8 +853,7 @@ def _assemble_and_solve_3d(
     elem_joule_w = np.sum(sigma_e[:, None] * grad_sq * basis.dx, axis=1)
     power_map_error_w = abs(float(np.sum(elem_joule_w)) - joule_power_w)
 
-    eff_sigma_j = sigma_e if sigma_j is None else sigma_j
-    j_qp_a_per_mm2 = eff_sigma_j[:, None] * np.sqrt(grad_sq) * 1.0e-6
+    j_qp_a_per_mm2 = sigma_j[:, None] * np.sqrt(grad_sq) * 1.0e-6
     elem_j_mag = np.mean(j_qp_a_per_mm2, axis=1)
 
     # Report volumetric peak |J|_3D across active elements (quadrature-point peak captures 3D corners).
@@ -1002,7 +1004,7 @@ def solve_dc_fem_3d(
         max_dofs_3d=cfg.max_dofs_3d,
         strict_dof_limit=cfg.strict_dof_limit,
     )
-    sigma_e, sigma_j = _evaluate_element_conductivities_with_phase(hex_mesh, layer_specs, temp_c)
+    sigma_e, sigma_j = _evaluate_element_conductivities(hex_mesh, layer_specs, temp_c)
 
     n_dofs = hex_mesh.mesh.nvertices
     n_layers = len(layer_specs)
@@ -1192,7 +1194,7 @@ def solve_dc_fem_3d_roi(
             return None
         raise
 
-    sigma_e, sigma_j = _evaluate_element_conductivities_with_phase(
+    sigma_e, sigma_j = _evaluate_element_conductivities(
         hex_mesh, layer_specs, temp_c, coarse_result=coarse_result
     )
 

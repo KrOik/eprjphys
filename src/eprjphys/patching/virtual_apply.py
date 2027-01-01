@@ -27,7 +27,7 @@ from eprjphys.core.ir import (
 )
 from eprjphys.core.net_classification import are_same_assigned_net, is_ground_like_net
 from eprjphys.core.passive_fields import matches_capacitor_site
-from eprjphys.patching.corridor import Scene, _on_layer
+from eprjphys.patching.corridor import Scene, on_layer
 from eprjphys.patching.gate import invalidated_models_for_patch
 from eprjphys.patching.line_edits import is_line_plan, parse_routes, same_line
 from eprjphys.patching.models import AdditivePatch, PatchKind, widening_disabled
@@ -39,6 +39,8 @@ DUPLICATE_VIA_TOL_MM = 0.05
 # Endpoint tolerance when matching `start_mm`/`end_mm` to an existing segment.
 ENDPOINT_MATCH_TOL_MM = 0.05
 _ENDPOINT_MATCH_TOL_MM = ENDPOINT_MATCH_TOL_MM
+# Maximum probe-to-segment distance for nearest-neighbor fallback in `find_trace_index`.
+DEFAULT_FALLBACK_TRACE_DIST_MM = 0.25
 
 _VIA_KINDS: frozenset[PatchKind] = frozenset(
     {
@@ -113,6 +115,8 @@ def find_trace_index(
     net: str,
     layer: str,
     params: Mapping[str, Any],
+    *,
+    max_fallback_dist_mm: float = DEFAULT_FALLBACK_TRACE_DIST_MM,
 ) -> int | None:
     candidates = [i for i, t in enumerate(traces) if t.net == net and t.layer == layer]
     if not candidates:
@@ -134,10 +138,13 @@ def find_trace_index(
     if probe is None:
         return None
     pt = probe
-    return min(
+    best = min(
         candidates,
         key=lambda i: (_point_segment_distance(pt, traces[i].start_mm, traces[i].end_mm), i),
     )
+    if _point_segment_distance(pt, traces[best].start_mm, traces[best].end_mm) > max_fallback_dist_mm:
+        return None
+    return best
 
 
 _find_trace_index = find_trace_index
@@ -175,7 +182,7 @@ def _is_repourable_polygon(board: BoardGeometry, poly: CopperPolygon) -> bool:
     if (ni is not None and ni.is_ground) or is_ground_like_net(poly.net):
         return True
     return any(
-        pr.net == poly.net and (_on_layer(pr.layer, poly.layer) or _on_layer(poly.layer, pr.layer))
+        pr.net == poly.net and (on_layer(pr.layer, poly.layer) or on_layer(poly.layer, pr.layer))
         for pr in board.pours
     )
 
@@ -239,7 +246,7 @@ def _repour_foreign_polygons(
                 if (
                     _is_repourable_polygon(board, poly)
                     and not are_same_assigned_net(poly.net, cut_net)
-                    and (_on_layer(cut_layer, poly.layer) or _on_layer(poly.layer, cut_layer))
+                    and (on_layer(cut_layer, poly.layer) or on_layer(poly.layer, cut_layer))
                 ):
                     nxt.extend(_subtract_polygon_from_copper(poly, part))
                 else:
@@ -290,6 +297,18 @@ def _apply_widen_trace(board: BoardGeometry, patch: AdditivePatch) -> str | None
     return None
 
 
+def _via_spans_overlap(
+    a_layers: tuple[str, str],
+    b_layers: tuple[str, str],
+    copper_names: Sequence[str],
+) -> bool:
+    if copper_names and all(ly in copper_names for ly in (*a_layers, *b_layers)):
+        a0, a1 = sorted((copper_names.index(a_layers[0]), copper_names.index(a_layers[1])))
+        b0, b1 = sorted((copper_names.index(b_layers[0]), copper_names.index(b_layers[1])))
+        return a0 <= b1 and b0 <= a1
+    return True
+
+
 def _apply_add_via(board: BoardGeometry, patch: AdditivePatch) -> str | None:
     params = patch.params
     x = _as_float(params.get("x_mm"))
@@ -309,10 +328,14 @@ def _apply_add_via(board: BoardGeometry, patch: AdditivePatch) -> str | None:
         return "unknown_via_layer"
 
     for via in board.vias:
-        if via.net == patch.net and math.hypot(via.x_mm - x, via.y_mm - y) <= (
-            DUPLICATE_VIA_TOL_MM
-        ):
-            return "duplicate_via"
+        dist = math.hypot(via.x_mm - x, via.y_mm - y)
+        if are_same_assigned_net(via.net, patch.net):
+            if dist <= DUPLICATE_VIA_TOL_MM:
+                return "duplicate_via"
+        elif _via_spans_overlap(
+            (via.start_layer, via.end_layer), layers, copper_names
+        ) and dist < max((via.pad_mm + pad) / 2.0, DUPLICATE_VIA_TOL_MM):
+            return "foreign_via_conflict"
 
     stub_segments: list[TraceSegment] = []
     if patch.kind == PatchKind.ADD_PAD_VIA:
@@ -765,7 +788,7 @@ def _apply_add_keepout_region(board: BoardGeometry, patch: AdditivePatch) -> str
     # Subtract keepout polygon from matching copper polygons on target layers.
     next_polygons: list[CopperPolygon] = []
     for poly in board.polygons:
-        if any(_on_layer(ly, poly.layer) or _on_layer(poly.layer, ly) for ly in layers):
+        if any(on_layer(ly, poly.layer) or on_layer(poly.layer, ly) for ly in layers):
             next_polygons.extend(_subtract_polygon_from_copper(poly, cutout))
         else:
             next_polygons.append(poly)

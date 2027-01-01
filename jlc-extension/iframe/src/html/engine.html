@@ -107,7 +107,13 @@
     </details>
     <details id="engineDiagnosticsDetails">
       <summary>连接排查</summary>
-      <p>连接异常时，可将下方信息提供给技术支持。重启前请确认其他客户端已停止计算。</p>
+      <p>连接异常时，可复制或导出脱敏诊断包提交给技术支持。重启前请确认其他客户端已停止计算。</p>
+      <div class="engineActions engineDiagActions">
+        <button type="button" class="btn btn-xs btn-primary" id="engineExportDiagnostics">导出诊断包</button>
+        <button type="button" class="btn btn-xs" id="engineCopyDiagnostics">复制诊断</button>
+        <button type="button" class="btn btn-xs" id="engineReportIssue">提交反馈</button>
+      </div>
+      <p id="engineDiagnosticsHint" class="engineDiagHint" role="status" aria-live="polite">已自动脱敏密钥与工程路径</p>
       <p id="engineTechnical"></p>
       <p id="cfgDaemonLog" class="engineDiagLog"></p>
       <p id="cfgLauncherLog" class="engineDiagLog" hidden>后台静默启动失败时，诊断日志位于 <code style="user-select:text;overflow-wrap:anywhere">%TEMP%\eprjphys-launcher.log</code>。</p>

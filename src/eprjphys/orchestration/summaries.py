@@ -234,6 +234,37 @@ def bundle_to_compact_dict(
                     "heat_to_top_w": quantize_float(dr.heat_to_top_w, PREC_W),
                     "heat_to_board_ratio": quantize_float(dr.heat_to_board_ratio, PREC_RATIO),
                     "model_kind": str(dr.model_kind),
+                    "network_topology": str(getattr(dr, "network_topology", "legacy_2r")),
+                    **(
+                        {"case_top_temp_c": quantize_float(dr.case_top_temp_c, PREC_TEMP_C)}
+                        if getattr(dr, "case_top_temp_c", None) is not None
+                        else {}
+                    ),
+                    **{
+                        k: quantize_float(getattr(dr, k), PREC_W)
+                        for k in (
+                            "heat_to_epad_w",
+                            "heat_to_leads_w",
+                            "heat_to_balls_inner_w",
+                            "heat_to_balls_outer_w",
+                        )
+                        if getattr(dr, k, None) is not None
+                    },
+                    **{
+                        k: quantize_float(getattr(dr, k), PREC_TEMP_C)
+                        for k in (
+                            "psi_jt_implied_c_per_w",
+                            "psi_jb_implied_c_per_w",
+                            "psi_jt_spec_c_per_w",
+                            "psi_jb_spec_c_per_w",
+                        )
+                        if getattr(dr, k, None) is not None
+                    },
+                    **(
+                        {"energy_balance_rel_err": round(float(dr.energy_balance_rel_err), 6)}
+                        if getattr(dr, "energy_balance_rel_err", None) is not None
+                        else {}
+                    ),
                 }
                 for dr in dev_results
             ]
@@ -542,6 +573,57 @@ def build_html_report_data(
                 heat_to_top_w=float(dr.heat_to_top_w),
                 heat_to_board_ratio=float(dr.heat_to_board_ratio),
                 model_kind=str(dr.model_kind),
+                network_topology=str(getattr(dr, "network_topology", "legacy_2r")),
+                case_top_temp_c=(
+                    float(dr.case_top_temp_c)
+                    if getattr(dr, "case_top_temp_c", None) is not None
+                    else None
+                ),
+                heat_to_epad_w=(
+                    float(dr.heat_to_epad_w)
+                    if getattr(dr, "heat_to_epad_w", None) is not None
+                    else None
+                ),
+                heat_to_leads_w=(
+                    float(dr.heat_to_leads_w)
+                    if getattr(dr, "heat_to_leads_w", None) is not None
+                    else None
+                ),
+                heat_to_balls_inner_w=(
+                    float(dr.heat_to_balls_inner_w)
+                    if getattr(dr, "heat_to_balls_inner_w", None) is not None
+                    else None
+                ),
+                heat_to_balls_outer_w=(
+                    float(dr.heat_to_balls_outer_w)
+                    if getattr(dr, "heat_to_balls_outer_w", None) is not None
+                    else None
+                ),
+                psi_jt_implied_c_per_w=(
+                    float(dr.psi_jt_implied_c_per_w)
+                    if getattr(dr, "psi_jt_implied_c_per_w", None) is not None
+                    else None
+                ),
+                psi_jb_implied_c_per_w=(
+                    float(dr.psi_jb_implied_c_per_w)
+                    if getattr(dr, "psi_jb_implied_c_per_w", None) is not None
+                    else None
+                ),
+                psi_jt_spec_c_per_w=(
+                    float(dr.psi_jt_spec_c_per_w)
+                    if getattr(dr, "psi_jt_spec_c_per_w", None) is not None
+                    else None
+                ),
+                psi_jb_spec_c_per_w=(
+                    float(dr.psi_jb_spec_c_per_w)
+                    if getattr(dr, "psi_jb_spec_c_per_w", None) is not None
+                    else None
+                ),
+                energy_balance_rel_err=(
+                    float(dr.energy_balance_rel_err)
+                    if getattr(dr, "energy_balance_rel_err", None) is not None
+                    else None
+                ),
             )
             for dr in raw_dev_res
         ]

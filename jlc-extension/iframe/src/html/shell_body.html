@@ -106,6 +106,50 @@
     </div>
   </div>
 
+  <!-- Anchored Help & Documentation Popover Menu (above bottom-right StatusBar) -->
+  <div class="eds-help-popover" id="edsHelpPopover" role="menu" aria-label="文档与帮助" hidden>
+    <div class="eds-tools-group" role="group" aria-labelledby="edsHelpGrpDocs">
+      <div class="eds-tools-group-label" id="edsHelpGrpDocs">文档与教程</div>
+      <button class="eds-tools-item eds-help-item-primary" id="btnHelpActiveWorkspace" type="button" role="menuitem" tabindex="-1" data-help-action="workspace" data-help-url="https://eprjphys.netlify.app/physics/heatmap-and-layers.html">
+        <span class="eds-tools-item-text" id="edsHelpActiveWorkspaceLabel">当前工作空间：物理预检与电热分析</span>
+        <span class="eds-help-ext-icon" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 3.5H3.5v9h9v-3"/><path d="M9.5 2.5h4v4"/><path d="M13.5 2.5L7.5 8.5"/></svg>
+        </span>
+      </button>
+      <button class="eds-tools-item" id="btnHelpFullGuide" type="button" role="menuitem" tabindex="-1" data-help-url="https://eprjphys.netlify.app/guide/">
+        <span class="eds-tools-item-text">完整在线指南</span>
+        <span class="eds-help-ext-icon" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 3.5H3.5v9h9v-3"/><path d="M9.5 2.5h4v4"/><path d="M13.5 2.5L7.5 8.5"/></svg>
+        </span>
+      </button>
+      <button class="eds-tools-item" id="btnHelpBenchmarks" type="button" role="menuitem" tabindex="-1" data-help-url="https://eprjphys.netlify.app/getting-started/accuracy-and-benchmarks.html">
+        <span class="eds-tools-item-text">精度与基准测试</span>
+        <span class="eds-help-ext-icon" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 3.5H3.5v9h9v-3"/><path d="M9.5 2.5h4v4"/><path d="M13.5 2.5L7.5 8.5"/></svg>
+        </span>
+      </button>
+    </div>
+    <div class="eds-tools-sep" role="separator"></div>
+    <div class="eds-tools-group" role="group" aria-labelledby="edsHelpGrpSupport">
+      <div class="eds-tools-group-label" id="edsHelpGrpSupport">帮助与反馈</div>
+      <button class="eds-tools-item" id="btnHelpReportIssue" type="button" role="menuitem" tabindex="-1" data-help-url="https://github.com/KrOik/eprjphys/issues/new/choose">
+        <span class="eds-tools-item-icon" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 5.2v3.3"/><circle cx="8" cy="11" r="0.6" fill="currentColor"/></svg>
+        </span>
+        <span class="eds-tools-item-text">提交问题与反馈</span>
+        <span class="eds-help-ext-icon" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 3.5H3.5v9h9v-3"/><path d="M9.5 2.5h4v4"/><path d="M13.5 2.5L7.5 8.5"/></svg>
+        </span>
+      </button>
+      <button class="eds-tools-item" id="btnHelpShortcuts" type="button" role="menuitem" tabindex="-1" data-help-action="shortcuts">
+        <span class="eds-tools-item-text">快捷键速查 (?)</span>
+      </button>
+      <button class="eds-tools-item" id="btnHelpReplayGuide" type="button" role="menuitem" tabindex="-1" data-help-action="replay_guide">
+        <span class="eds-tools-item-text">重放快速引导</span>
+      </button>
+    </div>
+  </div>
+
   <!-- Zone 2: Top ContextBar (36px) -->
   <header class="eds-ctxbar" id="edsContextBar" aria-label="当前设计上下文">
     <div class="eds-ctx-crumbs" id="edsCtxCrumbs">
@@ -240,6 +284,7 @@
     </span>
     <span class="v-sep v-sep-sm" aria-hidden="true"></span>
     <button id="btnOpenShortcuts" class="eds-status-btn" type="button" title="打开快捷键速查（? 或 Ctrl+/）" aria-keyshortcuts="? Control+/">快捷键 (?)</button>
+    <button id="btnOpenHelp" class="eds-status-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="edsHelpPopover" title="打开在线文档、工作空间指南与问题反馈菜单">帮助</button>
     <button id="btnOpenSettings" class="eds-status-btn" type="button" title="工作台偏好、求解器选项与本地维护设置">设置</button>
   </footer>
 </div>
@@ -516,6 +561,10 @@
                 <span class="eds-shortcuts-keys"><kbd class="eds-kbd" data-shortcut-key="probeKey">m</kbd></span>
               </div>
               <div class="eds-shortcuts-row">
+                <span>查找元件或网络</span>
+                <span class="eds-shortcuts-keys"><kbd class="eds-kbd" data-shortcut-key="searchKey">Ctrl+F</kbd></span>
+              </div>
+              <div class="eds-shortcuts-row">
                 <span>清除选中</span>
                 <span class="eds-shortcuts-keys"><kbd class="eds-kbd" data-shortcut-key="clearKey">Esc</kbd></span>
               </div>
@@ -584,6 +633,14 @@
               <div class="eds-shortcuts-row">
                 <span>关闭弹窗或引导</span>
                 <span class="eds-shortcuts-keys"><kbd class="eds-kbd">Esc</kbd></span>
+              </div>
+              <div class="eds-shortcuts-row eds-shortcuts-links-row">
+                <span>文档与支持</span>
+                <span class="eds-shortcuts-links">
+                  <a href="https://eprjphys.netlify.app/guide/" id="lnkShortcutsDocs" class="eds-ext-link" data-ext-url="https://eprjphys.netlify.app/guide/" target="_blank" rel="noopener noreferrer">在线文档 ↗</a>
+                  <span class="eds-shortcuts-sep" aria-hidden="true">·</span>
+                  <a href="https://github.com/KrOik/eprjphys/issues/new/choose" id="lnkShortcutsIssues" class="eds-ext-link" data-ext-url="https://github.com/KrOik/eprjphys/issues/new/choose" target="_blank" rel="noopener noreferrer">问题反馈 ↗</a>
+                </span>
               </div>
             </div>
           </section>

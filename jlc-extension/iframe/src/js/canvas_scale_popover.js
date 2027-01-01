@@ -142,10 +142,10 @@
         return { ok: false, min: null, max: null, error: '下限和上限必须为有效数字' };
       }
       if (min >= max) {
-        return { ok: false, min: null, max: null, error: '下限须严格小于上限 (Min < Max)' };
+        return { ok: false, min: null, max: null, error: '下限须严格小于上限' };
       }
-      if (logScale && max <= 0) {
-        return { ok: false, min: null, max: null, error: '对数刻度下上限须大于 0' };
+      if (logScale && (min <= 0 || max <= 0)) {
+        return { ok: false, min: null, max: null, error: '对数刻度下下限和上限均须大于 0' };
       }
       return { ok: true, min, max, error: '' };
     }
@@ -212,7 +212,7 @@
 
       let effectiveLog = false;
       if (wantLog && ctx.hasData && vmax > 0) {
-        if (!(vmin > 0)) {
+        if (rangeMode !== 'manual' && !(vmin > 0)) {
           vmin = computeLogFloor(ctx.fieldArr, vmax);
         }
         if (vmin > 0 && vmax > vmin) {
@@ -220,10 +220,23 @@
         }
       }
 
+      let logFallbackReason = '';
+      if (wantLog && !effectiveLog) {
+        if (!ctx.hasData) {
+          logFallbackReason = '当前无有效场数据，已回退为线性刻度';
+        } else if (!(vmax > 0)) {
+          logFallbackReason = '当前场数据不含正值，已回退为线性刻度';
+        } else if (rangeMode === 'manual' && !(vmin > 0)) {
+          logFallbackReason = '手动下限须大于 0，已回退为线性刻度';
+        } else {
+          logFallbackReason = '当前数据范围不支持对数刻度，已回退为线性刻度';
+        }
+      }
+
       const badges = [];
       if (rangeMode === 'p98') badges.push('P98');
       else if (rangeMode === 'manual') badges.push('手动');
-      if (wantLog) badges.push('Log');
+      if (effectiveLog) badges.push('对数');
       const opacityChanged = modeState.opacity != null && Math.abs(opacity - defaultOpacity) > 0.005;
       const paletteChanged = palette.id !== DEFAULT_PALETTE_ID;
       const isCustom = badges.length > 0 || opacityChanged || paletteChanged;
@@ -235,6 +248,7 @@
         vmax,
         logScale: effectiveLog,
         wantLog,
+        logFallbackReason,
         opacity,
         defaultOpacity,
         paletteId: palette.id,
@@ -275,6 +289,8 @@
         vmax: 1,
         hasData: false,
         defaultOpacity: 0.58,
+        logScale: false,
+        logFallbackReason: '',
       };
 
       /** @type {HTMLDivElement | null} */
@@ -395,12 +411,27 @@
           el.classList.toggle('active', on);
           el.setAttribute('aria-pressed', on ? 'true' : 'false');
         });
+        const effectiveLog = Boolean(lastContext.logScale);
         popEl.querySelectorAll('[data-scale-axis]').forEach((el) => {
           const isLogBtn = el.getAttribute('data-scale-axis') === 'log';
-          const on = isLogBtn === Boolean(st.logScale);
+          const on = isLogBtn === effectiveLog;
           el.classList.toggle('active', on);
           el.setAttribute('aria-pressed', on ? 'true' : 'false');
         });
+
+        const noticeEl = popEl.querySelector('[data-scale-notice]');
+        if (noticeEl instanceof HTMLElement) {
+          const fallbackMsg = st.logScale && !effectiveLog
+            ? (lastContext.logFallbackReason || '当前场数据不支持对数刻度，已回退为线性刻度')
+            : '';
+          if (noticeEl.textContent !== fallbackMsg) {
+            noticeEl.textContent = fallbackMsg;
+          }
+          const nextHidden = !fallbackMsg;
+          if (noticeEl.hidden !== nextHidden) {
+            noticeEl.hidden = nextHidden;
+          }
+        }
 
         const manualBox = popEl.querySelector('[data-scale-manual-box]');
         if (manualBox instanceof HTMLElement) {
@@ -461,7 +492,11 @@
       }
 
       function ensurePopover() {
-        if (popEl || typeof document === 'undefined' || !document.body) return popEl;
+        if (typeof document === 'undefined' || !document.body) return popEl;
+        if (popEl) {
+          if (!popEl.isConnected) document.body.appendChild(popEl);
+          return popEl;
+        }
         const popId = (opts.id || 'scale') + 'Popover';
         const existing = document.getElementById(popId);
         if (existing) existing.remove();
@@ -490,18 +525,18 @@
           '<div class="scale-pop-section">' +
             '<div class="scale-pop-label">范围</div>' +
             '<div class="scale-seg" role="group" aria-label="范围模式">' +
-              '<button type="button" class="scale-seg-btn" data-scale-range="auto" aria-pressed="true">Auto</button>' +
+              '<button type="button" class="scale-seg-btn" data-scale-range="auto" aria-pressed="true">自动</button>' +
               '<button type="button" class="scale-seg-btn" data-scale-range="p98" aria-pressed="false">P2-P98</button>' +
-              '<button type="button" class="scale-seg-btn" data-scale-range="manual" aria-pressed="false">Manual</button>' +
+              '<button type="button" class="scale-seg-btn" data-scale-range="manual" aria-pressed="false">手动</button>' +
             '</div>' +
             '<div class="scale-manual-box" data-scale-manual-box hidden>' +
               '<label class="scale-num-field">' +
-                '<span>Min</span>' +
+                '<span>下限</span>' +
                 '<input type="number" step="any" data-scale-min aria-label="色阶下限" />' +
                 '<em data-scale-unit></em>' +
               '</label>' +
               '<label class="scale-num-field">' +
-                '<span>Max</span>' +
+                '<span>上限</span>' +
                 '<input type="number" step="any" data-scale-max aria-label="色阶上限" />' +
                 '<em data-scale-unit></em>' +
               '</label>' +
@@ -511,9 +546,10 @@
           '<div class="scale-pop-section">' +
             '<div class="scale-pop-label">刻度</div>' +
             '<div class="scale-seg" role="group" aria-label="刻度类型">' +
-              '<button type="button" class="scale-seg-btn" data-scale-axis="linear" aria-pressed="true">Linear</button>' +
-              '<button type="button" class="scale-seg-btn" data-scale-axis="log" aria-pressed="false">Log</button>' +
+              '<button type="button" class="scale-seg-btn" data-scale-axis="linear" aria-pressed="true">线性</button>' +
+              '<button type="button" class="scale-seg-btn" data-scale-axis="log" aria-pressed="false">对数</button>' +
             '</div>' +
+            '<div class="scale-pop-notice" data-scale-notice role="status" hidden></div>' +
           '</div>' +
           '<div class="scale-pop-section">' +
             '<div class="scale-pop-row">' +
@@ -552,14 +588,37 @@
           const axisBtn = target.closest('[data-scale-axis]');
           if (axisBtn) {
             const nextLog = axisBtn.getAttribute('data-scale-axis') === 'log';
+            if (nextLog && st.rangeMode === 'manual') {
+              const minInput = /** @type {HTMLInputElement | null} */ (el.querySelector('[data-scale-min]'));
+              const maxInput = /** @type {HTMLInputElement | null} */ (el.querySelector('[data-scale-max]'));
+              const rawMin = minInput && minInput.value !== '' ? minInput.value : st.manualMin;
+              const rawMax = maxInput && maxInput.value !== '' ? maxInput.value : st.manualMax;
+              const check = validateManualBounds(rawMin, rawMax, true);
+              if (!check.ok) {
+                validationError = check.error;
+                syncPopoverUi(true);
+                return;
+              }
+              st.manualMin = check.min;
+              st.manualMax = check.max;
+            }
+            validationError = '';
             st.logScale = nextLog;
-            if (st.rangeMode === 'manual') {
-              const check = validateManualBounds(st.manualMin, st.manualMax, nextLog);
-              validationError = check.ok ? '' : check.error;
+            if (!nextLog) {
+              lastContext.logScale = false;
+              lastContext.logFallbackReason = '';
+            } else if (!lastContext.hasData) {
+              lastContext.logScale = false;
+              lastContext.logFallbackReason = '当前无有效场数据，已回退为线性刻度';
+            } else if (!(lastContext.vmax > 0)) {
+              lastContext.logScale = false;
+              lastContext.logFallbackReason = '当前场数据不含正值，已回退为线性刻度';
             } else {
-              validationError = '';
+              lastContext.logScale = true;
+              lastContext.logFallbackReason = '';
             }
             syncPopoverUi(false);
+            positionPopover();
             emitChange();
             return;
           }
@@ -640,6 +699,10 @@
         const key = String(mode || activeMode || 'default');
         modeStates.set(key, createDefaultModeState());
         validationError = '';
+        if (key === activeMode) {
+          lastContext.logScale = false;
+          lastContext.logFallbackReason = '';
+        }
         syncLegendGradient(DEFAULT_PALETTE_ID);
         syncPopoverUi(false);
         positionPopover();
@@ -679,6 +742,8 @@
           vmax: resolved.vmax,
           hasData: Boolean(ctx.hasData),
           defaultOpacity: defOp,
+          logScale: resolved.logScale,
+          logFallbackReason: resolved.logFallbackReason,
         };
 
         syncLegendGradient(resolved.paletteId, resolved.cssGradient);
@@ -710,6 +775,10 @@
           if ('paletteId' in patch) st.paletteId = getPaletteEntry(patch.paletteId).id;
         }
         validationError = '';
+        if (String(mode || activeMode || 'default') === activeMode && !st.logScale) {
+          lastContext.logScale = false;
+          lastContext.logFallbackReason = '';
+        }
         if (isOpen) syncPopoverUi(false);
         emitChange();
       }
