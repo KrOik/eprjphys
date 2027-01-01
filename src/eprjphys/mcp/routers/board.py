@@ -61,12 +61,6 @@ from eprjphys.services.board_selector import (
 from eprjphys.services.board_selector import (
     resolve_board_source as _resolve_board_source,
 )
-from eprjphys.services.board_selector import (
-    resolve_board_token_path as _resolve_board_token_path_impl,
-)
-from eprjphys.services.board_selector import (
-    resolve_live_panel_board_path as _resolve_live_panel_board_path_impl,
-)
 from eprjphys.services.board_service import (
     compute_board_snapshot_fingerprint,
     load_board_for_scope,
@@ -131,25 +125,6 @@ def resolve_board_handle_record(
         board_ref,
         field_prefix=field_prefix,
         verify_snapshot=False,
-    )
-
-
-def _resolve_board_token_path(
-    runtime: McpRuntimeContext, board_token: str, *, field_prefix: str = ""
-) -> Path:
-    return _resolve_board_token_path_impl(runtime, board_token, field_prefix=field_prefix)
-
-
-def _resolve_live_bound_board_path(
-    runtime: McpRuntimeContext,
-    *,
-    target_client_id: str | None,
-    target_document_uuid: str | None,
-) -> Path | None:
-    return _resolve_live_panel_board_path_impl(
-        runtime,
-        target_client_id=target_client_id,
-        target_document_uuid=target_document_uuid,
     )
 
 
