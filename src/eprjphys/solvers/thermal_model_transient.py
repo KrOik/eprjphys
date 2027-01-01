@@ -9,7 +9,7 @@ from typing import Any
 
 import numpy as np
 
-from eprjphys.core.units import mm_to_m
+from eprjphys.core.units import CU_ALPHA_20C, mm_to_m
 from eprjphys.solvers.parallel_linalg import _is_nested_pool_context
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.thermal_3d_voxel import RHO_CP_PACKAGE_J_PER_M3K
@@ -157,11 +157,20 @@ def build_node_heat_capacity(
             cap[junc.node_idx] = c_j
     elif junction_capacitance_j_per_k is None:
         for junc in self.junction_specs:
-            cap[junc.node_idx] = (
-                estimate_junction_capacitance_j_per_k(junc.package_family, junc.body_area_m2)
-                if use_default_junction_capacitance
-                else 0.0
-            )
+            if junc.package_capacitance_j_per_k is not None:
+                c_j = float(junc.package_capacitance_j_per_k)
+            elif junc.solid_attached and junc.body_area_m2 > 0.0:
+                pkg_h_m = min(1.5e-3, 0.35 * math.sqrt(max(junc.body_area_m2, 1.0e-6)))
+                c_j = RHO_CP_PACKAGE_J_PER_M3K * junc.body_area_m2 * pkg_h_m
+            elif use_default_junction_capacitance:
+                c_j = estimate_junction_capacitance_j_per_k(junc.package_family, junc.body_area_m2)
+            else:
+                c_j = 0.0
+            if not math.isfinite(c_j) or c_j < 0.0:
+                raise ValueError(
+                    f"Junction capacitance for {junc.refdes!r} must be non-negative finite."
+                )
+            cap[junc.node_idx] = c_j
     else:
         c_j_default = float(junction_capacitance_j_per_k)
         if not math.isfinite(c_j_default) or c_j_default < 0.0:
@@ -201,6 +210,8 @@ def solve_transient_model(
     ) = None,
     device_waveforms: Mapping[str, Mapping[str, Any]] | None = None,
     joule_power_scale: float | Callable[[float], float] | None = None,
+    joule_ref_temp_c: np.ndarray | float | None = None,
+    joule_temp_coeff_per_k: float = CU_ALPHA_20C,
     initial_temp_c: np.ndarray | float | None = None,
     initial_junction_temp_c: Mapping[str, float] | float | None = None,
     rho_cp_cu_j_per_m3k: float = RHO_CP_CU_J_PER_M3K,
@@ -266,9 +277,12 @@ def solve_transient_model(
 
     delta_t = np.zeros(self.n_total, dtype=np.float64)
     delta_t[: self.n_grid] = (t0_grid - self.ambient_temp_c).ravel()
-    if self.n_solid_voxels > 0 and initial_temp_c is not None and np.ndim(initial_temp_c) == 0:
+    if self.n_solid_voxels > 0 and initial_temp_c is not None:
+        t0_solid = (
+            float(initial_temp_c) if np.ndim(initial_temp_c) == 0 else float(np.mean(t0_grid))
+        )
         delta_t[self.solid_node_start : self.solid_node_start + self.n_solid_voxels] = (
-            float(initial_temp_c) - self.ambient_temp_c
+            t0_solid - self.ambient_temp_c
         )
     if len(self.sec_all_nodes):
         delta_t[self.sec_all_nodes] = (
@@ -357,9 +371,37 @@ def solve_transient_model(
                     np.mean(delta_t[vdev.voxel_nodes])
                 )
 
+    if isinstance(joule_temp_coeff_per_k, bool):
+        raise ValueError("joule_temp_coeff_per_k must be a finite non-negative number.")
+    alpha_cu = float(joule_temp_coeff_per_k)
+    if not math.isfinite(alpha_cu) or alpha_cu < 0.0:
+        raise ValueError("joule_temp_coeff_per_k must be a finite non-negative number.")
+
+    ref_temp_grid: np.ndarray | float | None = None
+    if joule_ref_temp_c is not None:
+        if isinstance(joule_ref_temp_c, bool):
+            raise ValueError("joule_ref_temp_c must be a finite temperature or array.")
+        if np.ndim(joule_ref_temp_c) == 0:
+            ref_val = float(joule_ref_temp_c)
+            if not math.isfinite(ref_val):
+                raise ValueError("joule_ref_temp_c must be finite.")
+            ref_temp_grid = ref_val
+        else:
+            ref_arr = np.asarray(joule_ref_temp_c, dtype=np.float64)
+            if ref_arr.shape != (self.n_layers, self.ny, self.nx):
+                raise ValueError(
+                    f"joule_ref_temp_c shape {ref_arr.shape} != {(self.n_layers, self.ny, self.nx)}."
+                )
+            if not np.all(np.isfinite(ref_arr)):
+                raise ValueError("joule_ref_temp_c array must contain only finite values.")
+            ref_temp_grid = ref_arr
+
     has_per_device_power = device_power_scale is not None or bool(device_waveforms)
 
-    def _eval_power_at(t_val: float) -> tuple[float, np.ndarray | None, np.ndarray | None]:
+    def _eval_power_at(
+        t_val: float,
+        step_temp_c: np.ndarray | None = None,
+    ) -> tuple[float, np.ndarray | None, np.ndarray | None]:
         sc = float(power_scale(t_val)) if callable(power_scale) else float(power_scale)
         if not math.isfinite(sc) or sc < 0.0:
             raise ValueError("power_scale must evaluate to a non-negative finite number.")
@@ -398,18 +440,38 @@ def solve_transient_model(
 
         if callable(joule_power_map_w):
             jm = joule_power_map_w(t_val)
-            j_eff = None if jm is None else np.asarray(jm, dtype=np.float64) * j_sc
+            j_base = None if jm is None else np.asarray(jm, dtype=np.float64)
         elif joule_power_map_w is not None:
-            j_eff = np.asarray(joule_power_map_w, dtype=np.float64) * j_sc
+            j_base = np.asarray(joule_power_map_w, dtype=np.float64)
+        else:
+            j_base = None
+
+        if j_base is not None:
+            if not np.all(np.isfinite(j_base)):
+                raise ValueError("joule_power_map_w must contain only finite values.")
+            if ref_temp_grid is not None and step_temp_c is not None and alpha_cu != 0.0:
+                rho_scale = np.maximum(0.1, 1.0 + alpha_cu * (step_temp_c - ref_temp_grid))
+                j_eff = (j_base * rho_scale) * j_sc
+            else:
+                j_eff = j_base * j_sc
         else:
             j_eff = None
         return sc, port_p, j_eff
 
-    sc0, port_p0, j0 = _eval_power_at(float(times_s[0]))
+    sc0, port_p0, j0 = _eval_power_at(float(times_s[0]), t0_grid)
+    solid_patch_p0 = (
+        float(np.sum(sc0 * self.solid_patch_rhs_w))
+        if self.solid_patch_rhs_w is not None
+        else 0.0
+    )
     if port_p0 is not None:
         for idx, ref in enumerate(self.port_refs):
             dev_power_traj[ref][0] = float(port_p0[idx])
-        power_traj[0] = float(np.sum(port_p0)) + (float(np.sum(j0)) if j0 is not None else 0.0)
+        power_traj[0] = (
+            float(np.sum(port_p0))
+            + solid_patch_p0
+            + (float(np.sum(j0)) if j0 is not None else 0.0)
+        )
     else:
         for idx, ref in enumerate(self.port_refs):
             dev_power_traj[ref][0] = float(self.port_power_w[idx]) * sc0
@@ -417,6 +479,7 @@ def solve_transient_model(
             float(np.sum(self.device_power_map_w)) * sc0
             + sum(j.power_w for j in self.junction_specs) * sc0
             + (sum(d.power_w for d in self.voxel_network.devices) * sc0 if self.voxel_network is not None else 0.0)
+            + solid_patch_p0
             + (float(np.sum(j0)) if j0 is not None else 0.0)
         )
 
@@ -474,7 +537,11 @@ def solve_transient_model(
             last_dt = dt_step
             prev_precond = (self._lu_factor, self._amg_hierarchy, self._schur_hierarchy)
             c_over_dt = cap_vec / dt_step
-            sc_k, port_p_k, j_k = _eval_power_at(t_next)
+            step_temp_c = (
+                self.ambient_temp_c
+                + delta_t[: self.n_grid].reshape((self.n_layers, self.ny, self.nx))
+            )
+            sc_k, port_p_k, j_k = _eval_power_at(t_next, step_temp_c)
             is_final = k == n_pts - 1
             keep_snap = snap_step_set is not None and k in snap_step_set
             step_res = self.solve_with_joule(
@@ -547,6 +614,18 @@ def solve_transient_model(
         else:
             worst_margin_map[surf.refdes] = None
             t_reach_map[surf.refdes] = None
+    if self.voxel_network is not None:
+        for vdev in self.voxel_network.devices:
+            if vdev.tj_max_c is not None:
+                worst_margin_map[vdev.refdes] = float(
+                    vdev.tj_max_c - peak_junc_map[vdev.refdes]
+                )
+                t_reach_map[vdev.refdes] = _first_crossing_time_s(
+                    times_s, dev_traj[vdev.refdes], vdev.tj_max_c
+                )
+            else:
+                worst_margin_map[vdev.refdes] = None
+                t_reach_map[vdev.refdes] = None
 
     return TransientThermal25DResult(
         times_s=times_s,

@@ -22,8 +22,9 @@ MAX_SPATIAL_SAMPLES = 512
 
 
 def _store_spatial_volume(
-    geometry_hash: str,
+    scenario_key: str,
     *,
+    geometry_hash: str = "",
     layer_names: tuple[str, ...],
     layer_z_mm: tuple[float, ...],
     origin_mm: tuple[float, float],
@@ -34,13 +35,16 @@ def _store_spatial_volume(
     board_mask: np.ndarray | None = None,
     ambient_temp_c: float = 25.0,
 ) -> None:
+    key = str(scenario_key or "").strip()
+    if not key:
+        return
     if temperature_c.ndim != 3 or temperature_c.size == 0 or nx <= 0 or ny <= 0 or dx_mm <= 0:
         return
     if int(temperature_c.size) > _MAX_CACHED_TRIAL_FIELD_SAMPLES * 4:
         return
-    key = geometry_hash or "__latest__"
     entry = {
-        "geometry_hash": geometry_hash,
+        "scenario_key": key,
+        "geometry_hash": str(geometry_hash or "").strip(),
         "layer_names": tuple(str(n) for n in layer_names),
         "layer_z_mm": tuple(float(z) for z in layer_z_mm),
         "origin_mm": (float(origin_mm[0]), float(origin_mm[1])),
@@ -105,7 +109,8 @@ def _volume_from_trial_payload(payload: Mapping[str, Any]) -> dict[str, Any] | N
     if not grids:
         return None
     return {
-        "geometry_hash": str(payload.get("geometry_hash") or ""),
+        "scenario_key": str(payload.get("scenario_key") or "").strip(),
+        "geometry_hash": str(payload.get("geometry_hash") or "").strip(),
         "layer_names": tuple(layer_names),
         "layer_z_mm": tuple(layer_z),
         "origin_mm": (float(origin[0]), float(origin[1])),
@@ -118,23 +123,52 @@ def _volume_from_trial_payload(payload: Mapping[str, Any]) -> dict[str, Any] | N
     }
 
 
-def resolve_cached_thermal_volume(geometry_hash: str | None = None) -> dict[str, Any] | None:
-    """Resolve the cached multilayer thermal volume from _THERMAL_SPATIAL_CACHE or _THERMAL_TRIAL_CACHE."""
-    with _THERMAL_CACHE_LOCK:
-        if geometry_hash:
-            hit = _THERMAL_SPATIAL_CACHE.get(geometry_hash)
-            if hit is not None:
-                _THERMAL_SPATIAL_CACHE.move_to_end(geometry_hash)
+def resolve_cached_thermal_volume(
+    geometry_hash: str | None = None,
+    *,
+    scenario_key: str | None = None,
+) -> dict[str, Any] | None:
+    """Resolve the cached multilayer thermal volume by exact scenario key or strict geometry hash."""
+    geom = str(geometry_hash or "").strip()
+    if scenario_key is not None:
+        scen = str(scenario_key or "").strip()
+        if not scen:
+            return None
+        with _THERMAL_CACHE_LOCK:
+            hit = _THERMAL_SPATIAL_CACHE.get(scen)
+            if hit is not None and (not geom or hit.get("geometry_hash") == geom):
+                _THERMAL_SPATIAL_CACHE.move_to_end(scen)
                 return hit
-        elif _THERMAL_SPATIAL_CACHE:
-            last_key = next(reversed(_THERMAL_SPATIAL_CACHE))
-            return _THERMAL_SPATIAL_CACHE[last_key]
-        # Fallback: inspect _THERMAL_TRIAL_CACHE (most recent first) for direct cache hits.
+            # Fallback: inspect _THERMAL_TRIAL_CACHE (most recent first) for exact scenario match.
+            for key in reversed(_THERMAL_TRIAL_CACHE):
+                vol = _volume_from_trial_payload(_THERMAL_TRIAL_CACHE[key])
+                if (
+                    vol is not None
+                    and vol["scenario_key"] == scen
+                    and bool(vol["geometry_hash"])
+                    and (not geom or vol["geometry_hash"] == geom)
+                ):
+                    return vol
+        return None
+
+    if not geom:
+        return None
+    with _THERMAL_CACHE_LOCK:
+        hit = _THERMAL_SPATIAL_CACHE.get(geom)
+        if hit is not None:
+            _THERMAL_SPATIAL_CACHE.move_to_end(geom)
+            return hit
+        for key in reversed(_THERMAL_SPATIAL_CACHE):
+            entry = _THERMAL_SPATIAL_CACHE[key]
+            if entry.get("geometry_hash") == geom:
+                _THERMAL_SPATIAL_CACHE.move_to_end(key)
+                return entry
+        # Fallback: inspect _THERMAL_TRIAL_CACHE (most recent first) for strict non-empty match.
         for key in reversed(_THERMAL_TRIAL_CACHE):
             vol = _volume_from_trial_payload(_THERMAL_TRIAL_CACHE[key])
-            if vol is not None and (
-                not geometry_hash or not vol["geometry_hash"] or vol["geometry_hash"] == geometry_hash
-            ):
+            if vol is None or not vol["geometry_hash"]:
+                continue
+            if vol["geometry_hash"] == geom or (vol["scenario_key"] and vol["scenario_key"] == geom):
                 return vol
     return None
 
@@ -374,3 +408,94 @@ def thermal_cross_section(
         "min_temp_c": _round_temp(min(finite_vals)) if finite_vals else None,
         "max_temp_c": _round_temp(max(finite_vals)) if finite_vals else None,
     }
+
+
+def _attach_trial_transient_payload(
+    out_payload: dict[str, Any],
+    *,
+    tr_res: Any,
+    tr_opts: Any,
+    board_area_frac: np.ndarray,
+    layer_names: list[str] | tuple[str, ...],
+    layer_indices: list[int],
+    ambient: float,
+    min_temp_c: float,
+    all_converged: bool,
+    all_balanced: bool,
+    max_bal_err: float,
+) -> None:
+    """Populate transient time-series and snapshot fields on a trial response payload."""
+    peak_over_time = float(np.max(tr_res.peak_temp_c))
+    snap_payloads = []
+    snap_min = float("inf")
+    snap_max = float("-inf")
+    for s_time, s_res in zip(tr_res.snapshot_times_s, tr_res.snapshots, strict=True):
+        s_disp = s_res.peak_map_c if s_res.peak_map_c is not None else s_res.temperature_c
+        if np.any(board_area_frac > 0.0):
+            s_min = float(s_res.temperature_c[:, board_area_frac > 0.0].min())
+        else:
+            s_min = float(s_res.temperature_c.min())
+        snap_min = min(snap_min, s_min)
+        snap_max = max(snap_max, float(s_res.peak_temp_c))
+        s_fields = [
+            dict(layer=layer_names[i], temp_c=np.round(s_disp[i].ravel(), 4).tolist())
+            for i in layer_indices
+        ]
+        snap_payloads.append(
+            dict(
+                time_s=float(s_time),
+                peak_temp_c=float(s_res.peak_temp_c),
+                min_temp_c=s_min,
+                mean_temp_c=float(s_res.mean_temp_c),
+                total_power_w=float(s_res.total_power_w),
+                fields=s_fields,
+            )
+        )
+    if not math.isfinite(snap_min):
+        snap_min = min_temp_c
+    if not math.isfinite(snap_max):
+        snap_max = peak_over_time
+    out_payload["mode"] = "transient"
+    out_payload["peak_temp_c"] = peak_over_time
+    out_payload["peak_rise_c"] = peak_over_time - ambient
+    out_payload["boundary_converged"] = all_converged
+    out_payload["heat_balance_error_w"] = max_bal_err
+    out_payload["heat_balance_ok"] = all_balanced
+    out_payload["transient"] = dict(
+        duration_s=float(tr_res.times_s[-1]),
+        n_steps=int(len(tr_res.times_s) - 1),
+        time_grid_mode=tr_opts.time_grid_mode if tr_opts is not None else "piecewise_uniform",
+        initial_state=tr_opts.initial_state if tr_opts is not None else "ambient",
+        times_s=[float(v) for v in tr_res.times_s],
+        peak_temp_c=[float(v) for v in tr_res.peak_temp_c],
+        peak_temp_rise_c=[float(v) for v in tr_res.peak_temp_rise_c],
+        mean_temp_c=[float(v) for v in tr_res.mean_temp_c],
+        total_power_w=[float(v) for v in tr_res.total_power_w],
+        storage_heat_w=[float(v) for v in tr_res.storage_heat_w],
+        heat_balance_error_w=[float(v) for v in tr_res.heat_balance_error_w],
+        boundary_converged=[bool(v) for v in tr_res.boundary_converged],
+        all_steps_converged=all_converged,
+        all_steps_balanced=all_balanced,
+        max_heat_balance_error_w=max_bal_err,
+        total_heat_capacity_j_per_k=float(tr_res.total_heat_capacity_j_per_k),
+        preconditioner_builds=int(tr_res.preconditioner_builds),
+        device_junction_temps_c={
+            ref: [float(v) for v in arr]
+            for ref, arr in tr_res.device_junction_temps_c.items()
+        },
+        device_board_temps_c={
+            ref: [float(v) for v in arr]
+            for ref, arr in tr_res.device_board_temps_c.items()
+        },
+        device_powers_w={
+            ref: [float(v) for v in arr]
+            for ref, arr in tr_res.device_powers_w.items()
+        },
+        device_peak_junction_temp_c=dict(tr_res.device_peak_junction_temp_c),
+        device_peak_board_temp_c=dict(tr_res.device_peak_board_temp_c),
+        device_worst_margin_c=dict(tr_res.device_worst_margin_c),
+        device_t_reach_tj_max_s=dict(tr_res.device_t_reach_tj_max_s),
+        snapshot_scale_min_c=float(snap_min),
+        snapshot_scale_max_c=float(snap_max),
+        snapshots=snap_payloads,
+    )

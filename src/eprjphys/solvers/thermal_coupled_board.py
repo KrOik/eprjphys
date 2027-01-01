@@ -36,6 +36,7 @@ from eprjphys.solvers.thermal_board_extract import (
     extract_stackup_layer_thermal_k,
     resolve_copper_fill_rasterizer,
 )
+from eprjphys.solvers.thermal_contact_overlap import _contact_region_cache_key
 from eprjphys.solvers.thermal_convection import _coerce_thermal_via
 from eprjphys.solvers.thermal_coupled import _report_iteration, solve_thermal_25d
 from eprjphys.solvers.thermal_model import CachedThermalModel
@@ -630,9 +631,22 @@ def solve_coupled_electro_thermal_from_board(
                     tuple(c.end_mm),
                     float(c.strip_width_mm),
                     float(c.temperature_c),
+                    tuple(c.layers) if c.layers is not None else None,
                 )
                 for c in eff_mats.edge_clamps
             ),
+        )
+        chassis_contacts_key = tuple(
+            (
+                str(c.name),
+                _contact_region_cache_key(c.region),
+                float(c.sink_temp_c),
+                c.layer,
+                tuple(c.layers) if c.layers is not None else None,
+                float(c.r_tim_m2k_per_w) if c.r_tim_m2k_per_w is not None else None,
+                float(c.conductance_w_per_k) if c.conductance_w_per_k is not None else None,
+            )
+            for c in chassis_contacts
         )
         # The cache belongs to the immutable board snapshot. Only share a
         # factorization on exactly matching axes, sources and Robin contacts.
@@ -651,6 +665,7 @@ def solve_coupled_electro_thermal_from_board(
             bool(eff_edge_cooling),
             bool(include_tht_vias),
             tuple(board_sinks),
+            chassis_contacts_key,
             mats_key,
             tuple(all_heat_sources),
             tuple(_coerce_thermal_via(v) for v in extra_thermal_vias),
@@ -865,6 +880,11 @@ def solve_coupled_electro_thermal_from_board(
                 and not len(th_model.sec_all_nodes)
                 and th_model.n_grid >= 50_000
                 and not eff_mats.edge_clamps
+                and not any(float(c.sink_temp_c) != float(ambient_temp_c) for c in chassis_contacts)
+                and (
+                    eff_mats.radiation_sink_temp_c is None
+                    or float(eff_mats.radiation_sink_temp_c) == float(ambient_temp_c)
+                )
                 # The raster power bound assumes source and Joule watts share a node.
                 and all(np.array_equal(s.cell_ids, s.contact_nodes) for s in th_model.surface_specs)
                 and last_th.peak_temp_rise_c >= 0.0

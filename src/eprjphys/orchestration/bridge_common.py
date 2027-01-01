@@ -39,9 +39,10 @@ from eprjphys.naming import PCB_MCP_PATH
 from eprjphys.orchestration.common import _q0 as _q0
 from eprjphys.orchestration.common import _round_pt as _round_pt
 from eprjphys.patching.models import PatchKind
-from eprjphys.services.output_paths import PROTECTED_METADATA_DIRS
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.worker_runner import current_cancel, current_deadline
+
+PROTECTED_METADATA_DIRS: frozenset[str] = frozenset({".git", ".eprjphys"})
 
 DEFAULT_HOST: str = "127.0.0.1"
 
@@ -736,7 +737,7 @@ def _solver_stack_status() -> dict[str, bool]:
 
 @lru_cache(maxsize=1)
 def _cached_solver_stack():
-    pkgs = ("numpy", "scipy", "shapely", "yaml", "pyamg", "skfem", "scikit_fem", "pyclipper")
+    pkgs = ("numpy", "scipy", "shapely", "yaml", "pyamg", "skfem", "scikit_fem")
     found = {name: importlib.util.find_spec(name) is not None for name in pkgs}
     return {
         "numpy": found["numpy"],
@@ -745,7 +746,6 @@ def _cached_solver_stack():
         "pyyaml": found["yaml"],
         "pyamg": found["pyamg"],
         "scikit_fem": found["skfem"] or found["scikit_fem"],
-        "pyclipper": found["pyclipper"],
     }
 
 
@@ -914,6 +914,16 @@ def _vcs_resolve_path(
             )
 
     return resolved
+
+
+def parse_pcb_index(data: Mapping[str, Any]) -> int | None:
+    """Parse optional 1-based `pcb_index` from a bridge JSON request body."""
+    raw = data.get("pcb_index")
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        raise BridgeValidationError("Invalid 'pcb_index': expected a positive integer (>= 1).")
+    return int(raw)
 
 
 def _dc_port_radius(req: Mapping[str, Any]) -> float | None:

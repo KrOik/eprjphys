@@ -191,6 +191,50 @@ def cached_thermal_catalog(
     return computed
 
 
+def compute_thermal_scenario_key(
+    board,
+    data: Mapping[str, Any] | None = None,
+    dc=None,
+    *,
+    geometry_hash: str,
+    pinout: Any = None,
+    intent: PowerIntent | None = None,
+) -> str:
+    """Compute one shared composite scenario digest for thermal trial and spatial caches."""
+    from eprjphys.core.vault_crypto import vault_key_fingerprint
+
+    raw_data = data if data is not None else {}
+    trial_params = {
+        k: v
+        for k, v in raw_data.items()
+        if k not in {
+            "stage", "include_thermal_resistance", "priority", "supersede_key",
+            "board_token", "force_refresh", "target_client_id", "target_document_uuid",
+            "response_detail",
+        }
+    }
+    if "airflow" not in trial_params and "airflow_m_per_s" in trial_params:
+        trial_params["airflow"] = trial_params.pop("airflow_m_per_s")
+    if isinstance(trial_params.get("devices"), list) and all(
+        isinstance(d, Mapping) for d in trial_params["devices"]
+    ):
+        trial_params["devices"] = sorted(
+            trial_params["devices"], key=lambda d: str(d.get("refdes") or "")
+        )
+    return _json_digest(
+        {
+            "v": vault_key_fingerprint(),
+            "g": geometry_hash,
+            "c": _components_digest(board),
+            "p": _pinout_digest(pinout),
+            "i": _intent_digest(intent),
+            "b": _active_grid_budget(),
+            "t": trial_params,
+            "dc": dc,
+        }
+    )
+
+
 def cached_thermal_trial(
     board,
     data: Mapping[str, Any],
@@ -209,38 +253,16 @@ def cached_thermal_trial(
     The keyword overrides data["stage"]. "resistance" and "full" populate
     the same complete entry. A preview defers any requested grid refinement.
     """
-    from eprjphys.core.vault_crypto import vault_key_fingerprint
-
     stage = _stage(data, stage, include_thermal_resistance)
-    trial_params = {
-        k: v
-        for k, v in data.items()
-        if k not in {
-            "stage", "include_thermal_resistance", "priority", "supersede_key",
-            "board_token", "force_refresh", "target_client_id", "target_document_uuid",
-        }
-    }
-    if "airflow" not in trial_params and "airflow_m_per_s" in trial_params:
-        trial_params["airflow"] = trial_params.pop("airflow_m_per_s")
-    if isinstance(trial_params.get("devices"), list) and all(
-        isinstance(d, Mapping) for d in trial_params["devices"]
-    ):
-        trial_params["devices"] = sorted(
-            trial_params["devices"], key=lambda d: str(d.get("refdes") or "")
-        )
-    key = _json_digest(
-        {
-            "v": vault_key_fingerprint(),
-            "g": geometry_hash,
-            "c": _components_digest(board),
-            "p": _pinout_digest(pinout),
-            "i": _intent_digest(intent),
-            "b": _active_grid_budget(),
-            "t": trial_params,
-            "dc": dc,
-        }
+    scenario_key = compute_thermal_scenario_key(
+        board,
+        data,
+        dc,
+        geometry_hash=geometry_hash,
+        pinout=pinout,
+        intent=intent,
     )
-    full_key = key
+    full_key = scenario_key
     preview_key = full_key + ":temperature"
     preview = stage == "temperature"
     key = preview_key if preview else full_key
@@ -261,6 +283,8 @@ def cached_thermal_trial(
         stage=stage,
         geometry_hash=geometry_hash,
         force_refresh=force_refresh,
+        intent=intent,
+        scenario_key=scenario_key,
     )
     field_samples = sum(len(f.get("temp_c") or ()) for f in computed.get("fields") or ())
     if isinstance(computed.get("transient"), Mapping):
@@ -285,3 +309,31 @@ def cached_thermal_trial(
             while len(_THERMAL_TRIAL_CACHE) > _MAX_TRIAL_CACHE:
                 _THERMAL_TRIAL_CACHE.popitem(last=False)
     return computed
+
+
+def _trial_copper_fill(board, grid, layer_names, xx, yy, dx):
+    """Only the same physical snapshot and lattice can share the coverage array."""
+    import numpy as np
+
+    from eprjphys.solvers.thermal_25d import compute_board_thermal_copper_fill
+
+    cached = getattr(grid, "board_copper_fill", None)
+    validate = getattr(grid, "check_board", None)
+    if (
+        callable(cached)
+        and callable(validate)
+        and getattr(grid, "_layer_names", None) == layer_names
+        and grid.dx_mm == dx
+        and getattr(grid, "dy_mm", dx) == dx
+        and np.array_equal(grid.x_coords_mm, xx)
+        and np.array_equal(grid.y_coords_mm, yy)
+    ):
+        try:
+            validate(board)
+        except ValueError:
+            pass  # A trial may have overridden the stackup.
+        else:
+            fill = cached()
+            if isinstance(fill, np.ndarray) and fill.shape == (len(layer_names), len(yy), len(xx)):
+                return fill
+    return compute_board_thermal_copper_fill(board, layer_names, xx, yy, dx, dx)

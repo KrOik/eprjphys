@@ -250,7 +250,7 @@ def solve_with_joule_model(
 ) -> Thermal25DResult:
     """Solve steady-state (or single Backward-Euler step) temperature field."""
     n_junc = len(self.junction_specs)
-    p_scale = float(_power_scale)
+    patch_scale = float(_power_scale)
     if _port_power_w is not None:
         port_p = np.asarray(_port_power_w, dtype=np.float64).ravel()
         if port_p.shape != (len(self.port_refs),):
@@ -264,9 +264,8 @@ def solve_with_joule_model(
         for s_idx, surf in enumerate(self.surface_specs):
             np.add.at(power_map_flat, surf.cell_ids, float(port_p[n_junc + s_idx]) * surf.cell_weights)
     else:
-        p_scale = float(_power_scale)
-        port_p = p_scale * self.port_power_w
-        power_map_w = self.device_power_map_w * p_scale
+        port_p = patch_scale * self.port_power_w
+        power_map_w = self.device_power_map_w * patch_scale
     if joule_power_map_w is not None:
         j_map = np.asarray(joule_power_map_w, dtype=np.float64)
         if j_map.shape != (self.n_layers, self.ny, self.nx):
@@ -286,17 +285,22 @@ def solve_with_joule_model(
             np.subtract.at(rhs, flat, _fragment_w)
             rhs[self.sec_all_nodes] += _fragment_w
     if self.solid_patch_rhs_w is not None:
-        rhs = rhs + p_scale * self.solid_patch_rhs_w
+        rhs = rhs + patch_scale * self.solid_patch_rhs_w
     solid_patch_power_w = (
-        float(np.sum(p_scale * self.solid_patch_rhs_w))
+        float(np.sum(patch_scale * self.solid_patch_rhs_w))
         if self.solid_patch_rhs_w is not None
         else 0.0
     )
     total_power_w = float(np.sum(power_map_w)) + sum(
         float(rhs[junc.node_idx]) for junc in self.junction_specs
     )
+    voxel_port_offset = n_junc + len(self.surface_specs)
     solid_3d_power_w = (
-        float(sum(d.power_w for d in self.voxel_network.devices)) * p_scale
+        float(
+            np.sum(
+                port_p[voxel_port_offset : voxel_port_offset + len(self.voxel_network.devices)]
+            )
+        )
         if self.voxel_network is not None
         else 0.0
     )
@@ -815,18 +819,18 @@ def solve_with_joule_model(
 
             # Vectorized surface film balance for all exposed 3D voxel faces.
             surf_s = u_s.copy()
-            lo_s = np.minimum(0.0, surf_s)
-            hi_s = np.maximum(0.0, surf_s)
+            lo_s = np.minimum(np.minimum(0.0, d_rad), surf_s)
+            hi_s = np.maximum(np.maximum(0.0, d_rad), surf_s)
             has_r_s = np.any(r_s > 0.0)
             for _ in range(60):
                 hc_s = _solid_hc(surf_s + amb)
                 ts_s = ta + surf_s
-                hr_s = eps_sig_s * (ts_s + ta) * (ts_s * ts_s + ta * ta)
+                hr_s = eps_sig_s * (ts_s + t_rad_k) * (ts_s * ts_s + t_rad_k * t_rad_k)
                 slope_s = hc_s + 4.0 * eps_sig_s * (ts_s ** 3)
                 if not has_r_s:
                     break
-                err_s = surf_s + r_s * (hc_s + hr_s) * surf_s - u_s
-                ok_s = np.abs(err_s) <= 2.0e-12 * (1.0 + np.abs(u_s))
+                err_s = surf_s + r_s * (hc_s * surf_s + hr_s * (surf_s - d_rad)) - u_s
+                ok_s = np.abs(err_s) <= 2.0e-12 * (1.0 + np.abs(u_s) + abs(d_rad))
                 if np.all(ok_s):
                     break
                 lo_s = np.where(err_s < 0.0, surf_s, lo_s)
@@ -837,14 +841,16 @@ def solve_with_joule_model(
                     surf_s,
                     np.where((step_s >= lo_s) & (step_s <= hi_s), step_s, 0.5 * (lo_s + hi_s)),
                 )
+            else:
+                raise RuntimeError("3D solid surface film balance did not converge")
             sec_s = (hc_s + hr_s) / (1.0 + r_s * (hc_s + hr_s))
             tan_s = slope_s / (1.0 + r_s * slope_s)
             np.add.at(sec, self.solid_ext_nodes, sec_s * area_s)
             np.add.at(jac, self.solid_ext_nodes, tan_s * area_s)
-            q_rad_f = hr_s * surf_s * area_s
-            q_tot_f = sec_s * area_s * u_s
+            q_conv_f = hc_s * surf_s * area_s
+            q_rad_f = hr_s * (surf_s - d_rad) * area_s
+            q_tot_f = q_conv_f + q_rad_f
             np.add.at(q_b, self.solid_ext_nodes, q_tot_f)
-            q_conv_f = q_tot_f - q_rad_f
             solid_conv_w = float(np.sum(q_conv_f))
             solid_rad_w = float(np.sum(q_rad_f))
             np.add.at(per_solid_conv, self.solid_ext_solid_idx, q_conv_f)
@@ -865,35 +871,62 @@ def solve_with_joule_model(
                 eemis = vnet.ext_emissivity[omask]
                 especs = vnet.ext_spec_idx[omask]
                 u_v = rises[enodes]
-                # Evaluate convection coefficient for this orientation
                 is_bot_face = o_code == 1
-                if o_code == 2 and temp_dep_conv:
-                    h_v = conv_fn(u_v, conv_len_m, o_name, ambient_temp_c=amb)
-                else:
-                    h_eval = _eval_face_h_conv(amb + u_v, not is_bot_face)
-                    h_v = (
-                        np.full_like(u_v, float(h_eval))
+                eps_sig_v = (
+                    eemis * STEFAN_BOLTZMANN
+                    if mats.include_radiation
+                    else np.zeros_like(eareas)
+                )
+
+                def _voxel_hc(
+                    t_surf: np.ndarray,
+                    *,
+                    _o_code: int = o_code,
+                    _o_name: str = o_name,
+                    _is_bot: bool = is_bot_face,
+                ) -> np.ndarray:
+                    if _o_code == 2 and temp_dep_conv:
+                        h_eval = conv_fn(t_surf - amb, conv_len_m, _o_name, ambient_temp_c=amb)
+                    else:
+                        h_eval = _eval_face_h_conv(t_surf, not _is_bot)
+                    return (
+                        np.full_like(t_surf, float(h_eval))
                         if np.isscalar(h_eval)
                         else np.asarray(h_eval, dtype=np.float64)
                     )
 
-                if mats.include_radiation:
-                    # Newton-linearized radiation + convection through half-voxel series resistance
-                    t_s = amb + u_v + CELSIUS_TO_KELVIN
-                    t_a = amb + CELSIUS_TO_KELVIN
-                    h_rad_sec = eemis * STEFAN_BOLTZMANN * (t_s + t_a) * (t_s * t_s + t_a * t_a)
-                    h_rad_tan = 4.0 * eemis * STEFAN_BOLTZMANN * (t_s ** 3)
-                    h_tot_sec = h_v + h_rad_sec
-                    h_tot_tan = h_v + h_rad_tan
-                    ks_v = h_tot_sec / (1.0 + h_tot_sec * ehres)
-                    kt_v = h_tot_tan / (1.0 + h_tot_tan * ehres)
-                    q_tot_v = ks_v * eareas * u_v
-                    q_rad_v = q_tot_v * (h_rad_sec / np.maximum(h_tot_sec, 1.0e-30))
+                # Vectorized half-voxel surface film balance matching film().
+                surf_v = u_v.copy()
+                lo_v = np.minimum(np.minimum(0.0, d_rad), surf_v)
+                hi_v = np.maximum(np.maximum(0.0, d_rad), surf_v)
+                has_r_v = np.any(ehres > 0.0)
+                for _ in range(60):
+                    hc_v = _voxel_hc(surf_v + amb)
+                    ts_v = ta + surf_v
+                    hr_v = eps_sig_v * (ts_v + t_rad_k) * (ts_v * ts_v + t_rad_k * t_rad_k)
+                    slope_v = hc_v + 4.0 * eps_sig_v * (ts_v ** 3)
+                    if not has_r_v:
+                        break
+                    err_v = surf_v + ehres * (hc_v * surf_v + hr_v * (surf_v - d_rad)) - u_v
+                    ok_v = np.abs(err_v) <= 2.0e-12 * (1.0 + np.abs(u_v) + abs(d_rad))
+                    if np.all(ok_v):
+                        break
+                    lo_v = np.where(err_v < 0.0, surf_v, lo_v)
+                    hi_v = np.where(err_v > 0.0, surf_v, hi_v)
+                    step_v = surf_v - err_v / (1.0 + ehres * slope_v)
+                    surf_v = np.where(
+                        ok_v,
+                        surf_v,
+                        np.where((step_v >= lo_v) & (step_v <= hi_v), step_v, 0.5 * (lo_v + hi_v)),
+                    )
                 else:
-                    ks_v = h_v / (1.0 + h_v * ehres)
-                    kt_v = ks_v
-                    q_tot_v = ks_v * eareas * u_v
-                    q_rad_v = np.zeros_like(q_tot_v)
+                    raise RuntimeError("3D voxel surface film balance did not converge")
+
+                ks_v = (hc_v + hr_v) / (1.0 + ehres * (hc_v + hr_v))
+                kt_v = slope_v / (1.0 + ehres * slope_v)
+                q_conv_v = hc_v * surf_v * eareas
+                q_rad_v = hr_v * (surf_v - d_rad) * eareas
+                q_tot_v = q_conv_v + q_rad_v
 
                 np.add.at(sec, enodes, ks_v * eareas)
                 np.add.at(jac, enodes, kt_v * eareas)
@@ -1063,7 +1096,7 @@ def solve_with_joule_model(
         delta_t_flat=delta_t_flat,
         temp_c=temp_c,
         port_p=port_p,
-        p_scale=p_scale,
+        p_scale=patch_scale,
         power_map_w=power_map_w,
         joule_power_map_w=joule_power_map_w,
         n_junc=n_junc,

@@ -11,6 +11,7 @@ import shapely
 from scipy.sparse import coo_matrix, csr_matrix
 
 from eprjphys.core.ir import Via
+from eprjphys.core.units import CU_ALPHA_20C
 from eprjphys.solvers.collision_3d import BoardSurface3D
 from eprjphys.solvers.dc_ir_25d import ViaSpec, _CachedSpdFactorSolver
 from eprjphys.solvers.parallel_linalg import _BuiltinSchurStencilHierarchy, _ModelStateLock
@@ -540,6 +541,8 @@ class CachedThermalModel:
         ) = None,
         device_waveforms: Mapping[str, Mapping[str, Any]] | None = None,
         joule_power_scale: float | Callable[[float], float] | None = None,
+        joule_ref_temp_c: np.ndarray | float | None = None,
+        joule_temp_coeff_per_k: float = CU_ALPHA_20C,
         initial_temp_c: np.ndarray | float | None = None,
         initial_junction_temp_c: Mapping[str, float] | float | None = None,
         rho_cp_cu_j_per_m3k: float = RHO_CP_CU_J_PER_M3K,
@@ -564,6 +567,8 @@ class CachedThermalModel:
             device_power_scale=device_power_scale,
             device_waveforms=device_waveforms,
             joule_power_scale=joule_power_scale,
+            joule_ref_temp_c=joule_ref_temp_c,
+            joule_temp_coeff_per_k=joule_temp_coeff_per_k,
             initial_temp_c=initial_temp_c,
             initial_junction_temp_c=initial_junction_temp_c,
             rho_cp_cu_j_per_m3k=rho_cp_cu_j_per_m3k,

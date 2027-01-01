@@ -1,8 +1,6 @@
 """Unassigned copper must never be treated as an electrical net."""
 
-import json
 import os
-import re
 from pathlib import Path
 
 import pytest
@@ -249,32 +247,19 @@ def test_true_signals_and_port_suffixes():
         assert classify_high_speed_net_name(n, board_net_names=names), n
 
 
+@pytest.mark.unit
+def test_synthetic_eval_manifest_impedance_scan(synthetic_eval_manifest: Path) -> None:
+    from helpers.corpus_invariants import assert_manifest_impedance_scan
+
+    assert_manifest_impedance_scan(synthetic_eval_manifest)
+
+
 @pytest.mark.private_corpus
 @pytest.mark.skipif(not os.getenv("EPRJPHYS_EVAL_MANIFEST"), reason="Optional board corpus")
 def test_eval_manifest():
-    path = Path(os.environ["EPRJPHYS_EVAL_MANIFEST"])
-    tiers = json.loads(path.read_text(encoding="utf-8-sig"))["tiers"]
-    files = {
-        r["id"]: path.parent / r["file"] for rows in tiers.values() for r in rows if r.get("file")
-    }
-    for key in ("C03", "C04", "A01", "A02"):
-        board = load_board_cached(files[key])
-        report = scan_board_impedance(board, top_n=10000)
-        assert set(report.scanned_nets).isdisjoint(SLOW)
-        assert not any(
-            re.search(r"LED|^P\d+_L_[GYRO]|(?:^|[_-])(?:SCL|SDA|CEC|HPDIN)(?:$|[_/-])", n)
-            for n in report.scanned_nets
-        )
-        positives = {p.pos_net for p in report.diff_pair_checks}
-        if key == "C04":
-            assert "AP_0" in positives
-        if key == "A02":
-            assert {"HDMI_TX0P", "MIPI_DPHY_DSI_TX_CLKP"} <= positives
-        if key == "C03":
-            assert "1230/1375" in report.note and not report.scanned_nets
-        else:
-            assert report.diff_pair_checks
-        if key == "A01":
-            hdmi = [p for p in report.diff_pair_checks if p.pos_net.startswith("HDMI")]
-            assert any(p.pos_net == "HDMI0_TX0P_PORT" for p in hdmi)
-            assert all(p.target_z_diff_ohm == 100 for p in hdmi)
+    from helpers.corpus_invariants import assert_manifest_impedance_scan
+
+    assert_manifest_impedance_scan(
+        Path(os.environ["EPRJPHYS_EVAL_MANIFEST"]),
+        c03_note_substring="1230/1375",
+    )

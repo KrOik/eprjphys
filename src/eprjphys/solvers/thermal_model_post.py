@@ -190,7 +190,8 @@ def assemble_thermal_result(
 
     solid_3d_results: list[MeshSolid3DThermalResult] = []
     if self.voxel_network is not None:
-        for vdev in self.voxel_network.devices:
+        voxel_port_offset = n_junc + len(self.surface_specs)
+        for v_idx, vdev in enumerate(self.voxel_network.devices):
             v_temps = self.ambient_temp_c + delta_t_flat[vdev.voxel_nodes]
             v_peak = float(np.max(v_temps))
             v_mean = float(np.mean(v_temps))
@@ -199,7 +200,7 @@ def assemble_thermal_result(
                 if vdev.die_nodes.size > 0
                 else None
             )
-            eff_v_p = vdev.power_w * p_scale
+            eff_v_p = float(port_p[voxel_port_offset + v_idx])
             if vdev.contact_pcb_nodes.size > 0:
                 pcb_t = self.ambient_temp_c + delta_t_flat[vdev.contact_pcb_nodes]
                 vox_t = self.ambient_temp_c + delta_t_flat[vdev.contact_vox_nodes]

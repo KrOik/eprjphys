@@ -494,6 +494,12 @@ def _coerce_contact_region(region: Any) -> Any:
     return region
 
 
+def _contact_region_cache_key(region: Any) -> Any:
+    """Return a hashable canonical cache key for a contact region."""
+    geom = _coerce_contact_region(region)
+    return geom.wkb if isinstance(geom, BaseGeometry) else geom
+
+
 def _region_overlap_areas_mm2(
     region: Any,
     x_coords_mm: np.ndarray,

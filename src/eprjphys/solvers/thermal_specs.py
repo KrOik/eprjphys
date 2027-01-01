@@ -16,13 +16,15 @@ from eprjphys.core.stackup_presets import (
     FR4_THERMAL_K_XY_W_PER_MK,
     FR4_THERMAL_K_Z_W_PER_MK,
 )
+from eprjphys.core.units import (
+    STEFAN_BOLTZMANN as STEFAN_BOLTZMANN,
+)
 from eprjphys.core.units import mm_to_m
 from eprjphys.solvers.dc_ir_25d import DcIr25DResult
 from eprjphys.solvers.thermal_3d_mesh_voxel import Solid3DThermalResult as MeshSolid3DThermalResult
 from eprjphys.solvers.thermal_3d_voxel import Solid3DThermalResult
 from eprjphys.solvers.via_check import ViaCheckReport
 
-STEFAN_BOLTZMANN: float = 5.670374419e-8  # W / (m^2 * K^4)
 CELSIUS_TO_KELVIN: float = 273.15
 GRAVITY_M_PER_S2: float = 9.80665
 RHO_CP_CU_J_PER_M3K: float = 3.45e6  # J / (m^3 * K)
@@ -668,6 +670,60 @@ class InterconnectConfig:
     r_j_to_leads_internal_c_per_w: float | None = None
 
 
+_INTERCONNECT_CONFIG_FIELDS: frozenset[str] = frozenset(
+    {
+        "solder_k_w_per_mk",
+        "solder_standoff_mm",
+        "stencil_coverage",
+        "void_fraction",
+        "via_wick_fraction",
+        "min_effective_solder_fraction",
+        "leadframe_alloy",
+        "leadframe_k_w_per_mk",
+        "lead_style",
+        "lead_length_mm",
+        "lead_width_mm",
+        "lead_thickness_mm",
+        "solder_fillet_rth_c_per_w",
+        "bga_ball_height_mm",
+        "bga_pad_radius_mm",
+        "bga_mid_radius_mm",
+        "bga_die_shadow_ratio",
+        "bga_substrate_r_spread_c_per_w",
+        "r_epad_branch_c_per_w",
+        "r_lead_per_pin_c_per_w",
+        "r_j_to_leads_internal_c_per_w",
+    }
+)
+
+
+def merge_interconnect_config(
+    base: InterconnectConfig | None,
+    override: InterconnectConfig | Mapping[str, Any] | None,
+) -> InterconnectConfig | None:
+    """Merge user interconnect overrides onto an auto-extracted base `InterconnectConfig`."""
+    if override is None:
+        return base
+    if isinstance(override, InterconnectConfig):
+        if base is None:
+            return override
+        updates = {
+            k: getattr(override, k)
+            for k in _INTERCONNECT_CONFIG_FIELDS
+            if getattr(override, k) != getattr(InterconnectConfig(), k)
+        }
+        return replace(base, **updates) if updates else base
+    if isinstance(override, Mapping):
+        unknown = set(override.keys()) - _INTERCONNECT_CONFIG_FIELDS
+        if unknown:
+            raise ValueError(f"Unknown InterconnectConfig field(s): {sorted(unknown)}")
+        updates = {k: v for k, v in override.items() if v is not None}
+        if not updates:
+            return base
+        return replace(base or InterconnectConfig(), **updates)
+    raise TypeError(f"Unsupported interconnect override type: {type(override).__name__}")
+
+
 @dataclass(frozen=True, slots=True)
 class PadContactGroups:
     """Typed mounting-face solder pad groups separating EPAD, peripheral leads, and BGA balls."""
@@ -807,6 +863,7 @@ class Thermal25DResult:
     # The primary node drives electrical feedback. On split foil the
     # hottest fragment in each cell is tracked separately for the heatmap.
     peak_map_c: np.ndarray | None = None
+    joule_power_map_w: np.ndarray | None = None
     ground_joule_power_w: float = 0.0
     return_net: str | None = None
     return_notes: tuple[str, ...] = ()

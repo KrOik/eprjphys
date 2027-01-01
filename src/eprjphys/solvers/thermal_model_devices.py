@@ -1054,12 +1054,13 @@ def assemble_solid_and_boundary_couplings(
                 target_layers = tuple(range(n_layers))
 
             geom = _coerce_contact_region(contact.region)
+            area_mm2 = _region_overlap_areas_mm2(
+                geom, x_arr, y_arr, dx_mm, dy_mm, a_board
+            )
+            covered_m2 = area_mm2 * 1.0e-6
             if contact.r_tim_m2k_per_w is not None:
                 h_contact = 1.0 / float(contact.r_tim_m2k_per_w)
-                area_mm2 = _region_overlap_areas_mm2(
-                    geom, x_arr, y_arr, dx_mm, dy_mm, a_board
-                )
-                g_cell_grid = h_contact * (area_mm2 * 1.0e-6)
+                g_cell_grid = h_contact * covered_m2
             else:
                 g_lumped = float(contact.conductance_w_per_k)  # type: ignore[arg-type]
                 w_c = _region_overlap_weights(geom, x_arr, y_arr, dx_mm, dy_mm, a_board)
@@ -1068,6 +1069,10 @@ def assemble_solid_and_boundary_couplings(
             cr, cc = np.nonzero(g_cell_grid > 0.0)
             if len(cr) == 0:
                 continue
+            if 0 in target_layers:
+                top_prim_area_m2 = np.maximum(0.0, top_prim_area_m2 - covered_m2)
+            if bot_li in target_layers:
+                bot_prim_area_m2 = np.maximum(0.0, bot_prim_area_m2 - covered_m2)
             g_cells_total = g_cell_grid[cr, cc] / float(len(target_layers))
             d_chassis = float(contact.sink_temp_c) - float(ambient_temp_c)
             if d_chassis != 0.0:

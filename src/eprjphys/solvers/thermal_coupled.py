@@ -10,6 +10,7 @@ import numpy as np
 
 from eprjphys.core.ir import ThermalEdgeClamp, Via
 from eprjphys.core.progressive import current_progressive_tracker
+from eprjphys.core.units import CU_ALPHA_20C
 from eprjphys.solvers.collision_3d import BoardSurface3D
 from eprjphys.solvers.dc_ir_25d import (
     CachedDCIRModel,
@@ -149,6 +150,8 @@ def solve_transient_thermal_25d(
     ) = None,
     device_waveforms: Mapping[str, Mapping[str, Any]] | None = None,
     joule_power_scale: float | Callable[[float], float] | None = None,
+    joule_ref_temp_c: np.ndarray | float | None = None,
+    joule_temp_coeff_per_k: float = CU_ALPHA_20C,
     heat_sources: Sequence[HeatSourceSpec] = (),
     thermal_vias: Sequence[ThermalViaSpec | ViaSpec | Via] = (),
     ambient_temp_c: float = 25.0,
@@ -226,6 +229,8 @@ def solve_transient_thermal_25d(
         device_power_scale=device_power_scale,
         device_waveforms=device_waveforms,
         joule_power_scale=joule_power_scale,
+        joule_ref_temp_c=joule_ref_temp_c,
+        joule_temp_coeff_per_k=joule_temp_coeff_per_k,
         initial_temp_c=initial_temp_c,
         initial_junction_temp_c=initial_junction_temp_c,
         rho_cp_cu_j_per_m3k=rho_cp_cu_j_per_m3k,

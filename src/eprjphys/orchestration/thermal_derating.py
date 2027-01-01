@@ -354,11 +354,34 @@ def _devices(board, raw):
             "theta_ja_c_per_w",
             "theta_jb_c_per_w",
             "theta_jc_c_per_w",
+            "theta_jc_bottom_c_per_w",
+            "psi_jt_c_per_w",
+            "psi_jb_c_per_w",
             "heatsink_rth_c_per_w",
             "tj_max_c",
         ):
             if item.get(key) is not None:
                 options[key] = _number(item[key], key, 0.001, 10000)
+        raw_ic_mode = item.get("interconnect_mode")
+        if raw_ic_mode is not None:
+            if raw_ic_mode not in ("auto", "legacy_2r"):
+                raise ValueError(f"{ref} interconnect_mode 仅支持 auto 或 legacy_2r")
+            options["interconnect_mode"] = raw_ic_mode
+        raw_ic = item.get("interconnect")
+        if raw_ic is not None:
+            if not isinstance(raw_ic, Mapping):
+                raise ValueError(f"{ref} interconnect 必须为对象")
+            from pydantic import ValidationError as _PydanticValidationError
+
+            from eprjphys.orchestration.thermal_schemas import InterconnectConfigInput
+
+            try:
+                ic_model = InterconnectConfigInput.model_validate(dict(raw_ic))
+            except _PydanticValidationError as exc:
+                raise ValueError(f"{ref} interconnect 参数无效: {exc}") from exc
+            ic_clean = ic_model.model_dump(mode="json", exclude_none=True)
+            if ic_clean:
+                options["interconnect"] = ic_clean
         has_amps = item.get("operating_current_a") is not None
         has_output = item.get("output_current_a") is not None
         if has_amps and has_output:
@@ -536,6 +559,16 @@ def _assess_device(row, info, raw, notes):
             junction_temp_c=None,
             margin_c=None,
             over_temp=False,
+            network_topology="surface",
+            case_top_temp_c=None,
+            heat_to_epad_w=None,
+            heat_to_leads_w=None,
+            heat_to_balls_inner_w=None,
+            heat_to_balls_outer_w=None,
+            psi_jt_implied_c_per_w=None,
+            psi_jb_implied_c_per_w=None,
+            psi_jt_spec_c_per_w=None,
+            psi_jb_spec_c_per_w=None,
         )
         # A prescribed pad heat flux does not determine a load current, but
         # the explicitly supplied operating current still has a rating.
@@ -551,6 +584,19 @@ def _assess_device(row, info, raw, notes):
         row["tj_max_c"] = None
         row["tj_operating_max_c"] = None
         row["tj_abs_max_c"] = None
+        row["network_topology"] = "surface"
+        for mn_key in (
+            "case_top_temp_c",
+            "heat_to_epad_w",
+            "heat_to_leads_w",
+            "heat_to_balls_inner_w",
+            "heat_to_balls_outer_w",
+            "psi_jt_implied_c_per_w",
+            "psi_jb_implied_c_per_w",
+            "psi_jt_spec_c_per_w",
+            "psi_jb_spec_c_per_w",
+        ):
+            row[mn_key] = None
     # Five-dimensional independent status on trial device row
     base_status = dict(info.get("status") or {})
     if power_source == "user_manual":
