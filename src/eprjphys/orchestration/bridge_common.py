@@ -880,6 +880,16 @@ def _vcs_resolve_path(raw_path: str, repo_root: Path | None = None) -> Path:
     return candidate
 
 
+def parse_pcb_index(data: Mapping[str, Any]) -> int | None:
+    """Parse optional 1-based `pcb_index` from a bridge JSON request body."""
+    raw = data.get("pcb_index")
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        raise BridgeValidationError("Invalid 'pcb_index': expected a positive integer (>= 1).")
+    return int(raw)
+
+
 def _dc_port_radius(req: Mapping[str, Any]) -> float | None:
     value = req.get("port_radius_mm")
     if value is None:

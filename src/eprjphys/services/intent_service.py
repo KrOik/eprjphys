@@ -16,7 +16,6 @@ from typing import Any
 
 from eprjphys import pipeline
 from eprjphys.adapters import load_board
-from eprjphys.adapters.jlc_eprj3 import load_jlc_board
 from eprjphys.core.envelope import canonical_json_fingerprint
 from eprjphys.core.intent import (
     DevicePowerIntent,
@@ -437,6 +436,7 @@ def run_intent_glance(
     board_path: str | Path | None = None,
     board_ref: str | None = None,
     board_token: str | None = None,
+    pcb_index: int | None = None,
     intent_path: str | Path | None = None,
     net: str | None = None,
     runtime: McpRuntimeContext | None = None,
@@ -447,6 +447,7 @@ def run_intent_glance(
         board_path=board_path,
         board_ref=board_ref,
         board_token=board_token,
+        pcb_index=pcb_index,
         required=False,
     )
     resolved_intent = (
@@ -461,7 +462,7 @@ def run_intent_glance(
             error_code="INVALID_ARGUMENT",
         )
 
-    board = load_jlc_board(resolved_board) if resolved_board is not None else None
+    board = load_board(resolved_board, pcb_index=pcb_idx) if resolved_board is not None else None
     if hasattr(pipeline, "load_or_draft_intent"):
         intent, source = pipeline.load_or_draft_intent(
             board=board,
@@ -510,6 +511,7 @@ def run_intent_amend(
     board_path: str | Path | None = None,
     board_ref: str | None = None,
     board_token: str | None = None,
+    pcb_index: int | None = None,
     include_notes: bool = False,
     runtime: McpRuntimeContext | None = None,
     allowed_output_roots: tuple[Path, ...] | None = None,
@@ -525,9 +527,10 @@ def run_intent_amend(
         board_path=board_path,
         board_ref=board_ref,
         board_token=board_token,
+        pcb_index=pcb_index,
         required=False,
     )
-    board = load_jlc_board(resolved_board) if resolved_board is not None else None
+    board = load_board(resolved_board, pcb_index=pcb_idx) if resolved_board is not None else None
     if hasattr(pipeline, "save_intent"):
         saved = pipeline.save_intent(
             dict(intent_data),

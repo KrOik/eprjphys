@@ -30,7 +30,13 @@ from eprjphys.services.gate_service import (
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 
 from .cache import CachedBoardEntry
-from .common import BridgeValidationError, _vcs_opt_dict, _vcs_opt_str, _vcs_resolve_path
+from .common import (
+    BridgeValidationError,
+    _vcs_opt_dict,
+    _vcs_opt_str,
+    _vcs_resolve_path,
+    parse_pcb_index,
+)
 from .context import DomainController
 
 if TYPE_CHECKING:
@@ -109,14 +115,7 @@ class GateController(DomainController):
 
     @staticmethod
     def _parse_pcb_index(data: Mapping[str, Any]) -> int | None:
-        raw = data.get("pcb_index")
-        if raw is None:
-            return None
-        if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
-            raise BridgeValidationError(
-                "Invalid 'pcb_index': expected a positive integer (>= 1)."
-            )
-        return raw
+        return parse_pcb_index(data)
 
     def _resolve_gate_board(
         self,
