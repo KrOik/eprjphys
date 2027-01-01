@@ -722,6 +722,9 @@
   const MAX_ERROR_DETAIL_CHARS = 800;
   const MAX_DIAGNOSTIC_DETAIL_CHARS = 4096;
 
+  const DIAGNOSTIC_ISSUE_URL = 'https://github.com/KrOik/eprjphys/issues/new';
+  const MAX_ISSUE_URL_CHARS = 1800;
+
   const TRANSIENT_RETRY_ERROR_CODES = new Set([
     'TIMEOUT',
     'ENGINE_BUSY',
@@ -733,12 +736,14 @@
     'ENGINE_BUSY',
     'CONNECTION_FAILED',
     'SERVER_ERROR',
+    'DAEMON_ABI_MISMATCH',
   ]);
   const ERROR_TROUBLESHOOTING_GUIDANCE = {
     TIMEOUT: '可点击「重试」或打开「引擎管理」查看计算任务队列与引擎状态。',
     ENGINE_BUSY: '当前引擎正忙，可打开「引擎管理」查看运行中的任务，或稍后点击「重试」。',
     CONNECTION_FAILED: '可打开「引擎管理」检查本机守护进程状态、端口配置或复制启动命令。',
     SERVER_ERROR: '可点击「复制诊断」反馈排查信息，或打开「引擎管理」检查连接排查与最近任务。',
+    DAEMON_ABI_MISMATCH: '可点击「导出诊断包」或「提交反馈」附带脱敏环境信息，或打开「引擎管理」查看连接排查。',
   };
 
   const DIAG_SECRET_HEADER_RE = /\b(?:x-eprjphys-vault-key|x-eprjphys-session-id|x-eprjphys-control|authorization)\s*[:=]\s*(?:bearer\s+)?[^\s,;'"}\]]+/gi;
@@ -852,6 +857,186 @@
       lines.push('detail:', detail);
     }
     return lines.join('\n');
+  }
+
+  function buildSanitizedDiagnosticBundle(meta) {
+    const m = meta && typeof meta === 'object' ? meta : {};
+    const timestamp = typeof m.timestamp === 'string' && m.timestamp.trim()
+      ? m.timestamp.trim()
+      : new Date().toISOString();
+    const errorCode = sanitizeDiagnosticText(m.errorCode || m.code || 'DIAGNOSTICS', 64) || 'DIAGNOSTICS';
+    const httpStatus = (m.httpStatus != null && m.httpStatus !== '')
+      ? String(m.httpStatus).replace(/[^\dA-Za-z_-]/g, '').slice(0, 16)
+      : 'none';
+    const extensionVersion = sanitizeDiagnosticText(
+      m.extensionVersion ||
+      (typeof EXT_EFFECTIVE_VERSION !== 'undefined' && EXT_EFFECTIVE_VERSION) ||
+      (typeof EXTENSION_BASE_VERSION !== 'undefined' && EXTENSION_BASE_VERSION) ||
+      'unknown',
+      64
+    ) || 'unknown';
+    const engineVersion = sanitizeDiagnosticText(
+      m.engineVersion ||
+      (typeof state !== 'undefined' && state && (state.engineDisplayVersion || state.engineVersion)) ||
+      'unknown',
+      64
+    ) || 'unknown';
+    const workspace = sanitizeDiagnosticText(
+      m.workspace ||
+      (typeof Router !== 'undefined' && Router && typeof Router.current === 'function' ? Router.current() : '') ||
+      'unknown',
+      64
+    ) || 'unknown';
+    const hostClass = sanitizeDiagnosticText(m.hostClass || resolveDiagnosticHostClass(), 32) || 'unknown';
+    const cleanTitle = m.title ? sanitizeDiagnosticText(m.title, MAX_ERROR_TITLE_CHARS) : '';
+    const cleanMessage = m.message ? sanitizeDiagnosticText(m.message, MAX_ERROR_MESSAGE_CHARS) : '';
+    const report = typeof m.reportText === 'string' && m.reportText.trim()
+      ? sanitizeDiagnosticText(m.reportText, MAX_DIAGNOSTIC_DETAIL_CHARS + 1024)
+      : buildSanitizedDiagnosticReport(Object.assign({}, m, {
+          timestamp,
+          errorCode,
+          httpStatus,
+          engineVersion,
+          workspace,
+          hostClass,
+          title: cleanTitle,
+          message: cleanMessage,
+        }));
+    /** @type {Record<string, any>} */
+    const payload = {
+      schema: 'eprjphys.diagnostics.v1',
+      timestamp,
+      extension_version: extensionVersion,
+      engine_version: engineVersion,
+      error_code: errorCode,
+      http_status: httpStatus,
+      workspace,
+      host_class: hostClass,
+      title: cleanTitle || undefined,
+      message: cleanMessage || undefined,
+      report,
+    };
+    if (m.engine && typeof m.engine === 'object') {
+      const eng = m.engine;
+      /** @type {Record<string, any>} */
+      const safeEng = {
+        phase: sanitizeDiagnosticText(eng.phase || 'UNKNOWN', 32) || 'UNKNOWN',
+        ownership: sanitizeDiagnosticText(eng.ownership || 'unknown', 32) || 'unknown',
+      };
+      if (eng.instance_id) safeEng.instance_id = sanitizeDiagnosticText(eng.instance_id, 64);
+      if (eng.pid != null) safeEng.pid = Number.isFinite(Number(eng.pid)) ? Number(eng.pid) : null;
+      if (eng.protocol_version != null) safeEng.protocol_version = Number(eng.protocol_version);
+      if (eng.abi_fingerprint) safeEng.abi_fingerprint = sanitizeDiagnosticText(eng.abi_fingerprint, 64);
+      if (eng.clients && typeof eng.clients === 'object') {
+        safeEng.clients = {
+          eda: Number(eng.clients.eda) || 0,
+          mcp: Number(eng.clients.mcp) || 0,
+          cli: Number(eng.clients.cli) || 0,
+        };
+      }
+      if (Array.isArray(eng.recent_jobs) && eng.recent_jobs.length > 0) {
+        safeEng.recent_jobs = eng.recent_jobs.slice(0, 10).map((job) => ({
+          label: sanitizeDiagnosticText(job?.label || '', 64),
+          state: sanitizeDiagnosticText(job?.state || '', 32),
+          error_code: sanitizeDiagnosticText(job?.error_code || '', 64),
+          error_summary: sanitizeDiagnosticText(job?.error_summary || '', 240),
+        }));
+      }
+      if (eng.log_hints && typeof eng.log_hints === 'object') {
+        safeEng.log_hints = {
+          daemon: sanitizeDiagnosticText(eng.log_hints.daemon || '', 240),
+          launcher: sanitizeDiagnosticText(eng.log_hints.launcher || '', 240),
+        };
+      }
+      payload.engine = safeEng;
+    }
+    return JSON.stringify(payload, null, 2);
+  }
+
+  function buildDiagnosticIssueUrl(meta) {
+    const m = meta && typeof meta === 'object' ? meta : {};
+    const errorCode = sanitizeDiagnosticText(m.errorCode || m.code || 'DIAGNOSTICS', 48) || 'DIAGNOSTICS';
+    const rawTitle = sanitizeDiagnosticText(m.title || m.message || '', 80);
+    const issueTitle = rawTitle
+      ? ('[Diagnostics] ' + errorCode + ': ' + rawTitle)
+      : ('[Diagnostics] ' + errorCode);
+    const fullReport = typeof m.reportText === 'string' && m.reportText.trim()
+      ? sanitizeDiagnosticText(m.reportText, MAX_DIAGNOSTIC_DETAIL_CHARS + 1024)
+      : buildSanitizedDiagnosticReport(m);
+    const header = '### EprjPhys 诊断报告\n\n```text\n';
+    const footer = '\n```\n';
+    const truncateNote = '\n\n> 诊断详情较长，已截断。请点击「导出诊断包」并将导出的 JSON 文件粘贴或附在此 Issue 中。';
+    const encodeUrl = (bodyText) =>
+      DIAGNOSTIC_ISSUE_URL +
+      '?title=' + encodeURIComponent(issueTitle) +
+      '&body=' + encodeURIComponent(bodyText);
+
+    const fullBody = header + fullReport + footer;
+    const fullUrl = encodeUrl(fullBody);
+    if (fullUrl.length <= MAX_ISSUE_URL_CHARS) return fullUrl;
+
+    let lo = 0;
+    let hi = fullReport.length;
+    let bestUrl = encodeUrl(header + '…' + footer + truncateNote);
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const snippet = fullReport.slice(0, mid).trimEnd() + '…';
+      const candidate = encodeUrl(header + snippet + footer + truncateNote);
+      if (candidate.length <= MAX_ISSUE_URL_CHARS) {
+        bestUrl = candidate;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    if (bestUrl.length > MAX_ISSUE_URL_CHARS) {
+      const minimalBody = 'EprjPhys Diagnostics (' + errorCode + ') - 请附带导出的诊断包 JSON 文件。';
+      return encodeUrl(minimalBody).slice(0, MAX_ISSUE_URL_CHARS);
+    }
+    return bestUrl;
+  }
+
+  function openExternalIssueUrl(url) {
+    const href = String(url || '').trim();
+    if (!href) return false;
+    try {
+      if (hasEda() && typeof eda !== 'undefined' && eda?.sys_Window && typeof eda.sys_Window.open === 'function') {
+        eda.sys_Window.open(href, '_blank');
+        return true;
+      }
+      if (typeof window !== 'undefined' && typeof window.open === 'function') {
+        window.open(href, '_blank', 'noopener,noreferrer');
+        return true;
+      }
+    } catch (_e) {
+      return false;
+    }
+    return false;
+  }
+
+  function exportDiagnosticBundle(meta) {
+    const m = meta && typeof meta === 'object' ? meta : {};
+    const jsonText = buildSanitizedDiagnosticBundle(m);
+    const safeCode = (sanitizeDiagnosticText(m.errorCode || m.code || 'report', 32) || 'report')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'report';
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const filename = 'eprjphys-diagnostics-' + safeCode + '-' + stamp + '.json';
+    if (typeof downloadTextBlob === 'function') {
+      downloadTextBlob(jsonText, filename, 'application/json;charset=utf-8');
+    } else if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof document !== 'undefined') {
+      const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
+    }
+    return { filename, content: jsonText };
   }
 
   const TECH_ERROR_NAME_RE = /^(?:Type|Reference|Syntax|Range|URI|Eval|Internal|Aggregate|Attribute|Key|Value|Runtime|Index|Assertion|ZeroDivision|Memory|Overflow|Recursion|OS|Import|ModuleNotFound|NotImplemented|InvalidState|InvalidArgument|NotSupported|Security|Network|Abort|DataClone|QuotaExceeded|HierarchyRequest)Error$|^DOMException$|^EnvelopeError$|^SolverWorkerError$|^CoordinatorError$|^LeaseRoutingError$/i;
@@ -968,17 +1153,19 @@
       ? o.hints.slice(0, 6).map((h) => truncateErrorText(h, MAX_ERROR_HINT_CHARS)).filter(Boolean)
       : [];
     const safeDetail = o.detail ? truncateErrorText(o.detail, MAX_ERROR_DETAIL_CHARS) : '';
+    const diagMeta = {
+      errorCode: o.errorCode || '',
+      httpStatus: o.httpStatus,
+      title: safeTitle,
+      message: safeMsg,
+      detail: o.diagnosticDetail || o.detail || safeDetail,
+    };
     const diagText = typeof o.diagnosticText === 'string' && o.diagnosticText.trim()
       ? o.diagnosticText.trim()
       : (safeDetail || o.diagnosticDetail
-          ? buildSanitizedDiagnosticReport({
-              errorCode: o.errorCode || '',
-              httpStatus: o.httpStatus,
-              title: safeTitle,
-              message: safeMsg,
-              detail: o.diagnosticDetail || o.detail || safeDetail,
-            })
+          ? buildSanitizedDiagnosticReport(diagMeta)
           : '');
+    if (diagText) diagMeta.reportText = diagText;
 
     let html = '<div class="banner-line">';
     if (safeTitle) {
@@ -1037,6 +1224,15 @@
         });
         actionsEl.appendChild(btnCopy);
       }
+      if (o.actionLabel && typeof o.onAction === 'function') {
+        const btnAct = document.createElement('button');
+        btnAct.type = 'button';
+        btnAct.className = typeof o.onRetry === 'function' ? 'btn btn-xs' : 'btn btn-xs btn-primary';
+        if (btnAct.dataset) btnAct.dataset.bannerAction = 'action';
+        btnAct.textContent = o.actionLabel;
+        btnAct.addEventListener('click', o.onAction);
+        actionsEl.appendChild(btnAct);
+      }
       if (diagText) {
         const btnDiag = document.createElement('button');
         btnDiag.type = 'button';
@@ -1049,15 +1245,29 @@
           setTimeout(() => { btnDiag.textContent = '复制诊断'; }, 1800);
         });
         actionsEl.appendChild(btnDiag);
-      }
-      if (o.actionLabel && typeof o.onAction === 'function') {
-        const btnAct = document.createElement('button');
-        btnAct.type = 'button';
-        btnAct.className = typeof o.onRetry === 'function' ? 'btn btn-xs' : 'btn btn-xs btn-primary';
-        if (btnAct.dataset) btnAct.dataset.bannerAction = 'action';
-        btnAct.textContent = o.actionLabel;
-        btnAct.addEventListener('click', o.onAction);
-        actionsEl.appendChild(btnAct);
+
+        const btnExport = document.createElement('button');
+        btnExport.type = 'button';
+        btnExport.className = 'btn btn-xs';
+        if (btnExport.dataset) btnExport.dataset.bannerAction = 'export-diagnostics';
+        btnExport.textContent = '导出诊断包';
+        btnExport.addEventListener('click', () => {
+          exportDiagnosticBundle(diagMeta);
+          btnExport.textContent = '已导出';
+          setTimeout(() => { btnExport.textContent = '导出诊断包'; }, 1800);
+        });
+        actionsEl.appendChild(btnExport);
+
+        const btnIssue = document.createElement('button');
+        btnIssue.type = 'button';
+        btnIssue.className = 'btn btn-xs';
+        if (btnIssue.dataset) btnIssue.dataset.bannerAction = 'report-issue';
+        btnIssue.textContent = '提交反馈';
+        btnIssue.addEventListener('click', () => {
+          const issueUrl = buildDiagnosticIssueUrl(diagMeta);
+          openExternalIssueUrl(issueUrl);
+        });
+        actionsEl.appendChild(btnIssue);
       }
       if (o.secondaryActionLabel && typeof o.onSecondaryAction === 'function') {
         const btnSec = document.createElement('button');
@@ -1219,19 +1429,37 @@
         level: err.level || 'warn',
       };
     }
-    if (
-      code === 'DAEMON_ABI_MISMATCH' ||
-      code === 'DAEMON_DRAINING' ||
-      code === 'DAEMON_INSTANCE_CHANGED' ||
-      low.includes('daemon_abi_mismatch')
-    ) {
+    if (code === 'DAEMON_DRAINING' || code === 'DAEMON_INSTANCE_CHANGED') {
       return {
         title: '引擎更新中',
         message: '请稍后重试。',
         hints: [],
         detail: '',
-        code: code || 'DAEMON_ABI_MISMATCH',
+        code,
         level: 'info',
+      };
+    }
+    if (code === 'DAEMON_ABI_MISMATCH' || low.includes('daemon_abi_mismatch')) {
+      const abiParts = [];
+      if (err?.expected_abi || err?.received_abi || err?.actual_abi) {
+        abiParts.push(
+          'Expected ABI: ' + (err.expected_abi || 'unknown') +
+          ' | Received ABI: ' + (err.received_abi || err.actual_abi || 'unknown')
+        );
+      }
+      const rawAbiDetail = err?.technical_detail || rawInfo.fullDetail || '';
+      if (rawAbiDetail) abiParts.push(rawAbiDetail);
+      const sanitizedAbiDetail = sanitizeDiagnosticText(abiParts.join('\n'), MAX_ERROR_DETAIL_CHARS);
+      return {
+        title: '引擎版本不兼容（ABI 不匹配）',
+        message: '当前端口上运行的计算引擎与插件版本不一致，手动启动的旧版守护进程无法自动升级。',
+        hints: [
+          '请在终端停止旧版手动守护进程后重启，或使用空闲端口（--port）启动新版引擎。',
+          '若为自动托管引擎，可打开「引擎管理」尝试重新连接或修复引擎。',
+        ],
+        detail: sanitizedAbiDetail,
+        code: 'DAEMON_ABI_MISMATCH',
+        level: 'warn',
       };
     }
     if (err && err.httpStatus === 409) {
@@ -2803,7 +3031,9 @@
       makeInvalidBridgeUrlError, adoptLoopbackOrigin, initBridgeUrl, getValidatedBridgeBase,
       needsRemoteBridgeConfirmation, confirmAndApplyBridgeUrl, probeBridgeHealth, copyTextToClipboard,
       prepareWatermarkedDownload, MAX_ERROR_MESSAGE_CHARS, MAX_ERROR_DETAIL_CHARS, MAX_DIAGNOSTIC_DETAIL_CHARS,
-      TRANSIENT_RETRY_ERROR_CODES, sanitizeDiagnosticText, buildSanitizedDiagnosticReport, truncateErrorText,
+      TRANSIENT_RETRY_ERROR_CODES, sanitizeDiagnosticText, buildSanitizedDiagnosticReport,
+      DIAGNOSTIC_ISSUE_URL, MAX_ISSUE_URL_CHARS, buildSanitizedDiagnosticBundle,
+      buildDiagnosticIssueUrl, openExternalIssueUrl, exportDiagnosticBundle, truncateErrorText,
       showBanner, clearRecoveredBanner, hideBanner, normalizeError, showErrorBanner,
       packJsonEnvelope, unpackJsonEnvelope, readEdaProjectContext, refreshDocumentUuid, invokeHostLocate,
       PROJECT_SCHEMATIC_CACHE_PREFIX, MAX_LOCAL_SCH_CACHE_CHARS, MAX_MEMORY_SCH_CACHE_ENTRIES,
@@ -2821,7 +3051,9 @@
     makeInvalidBridgeUrlError, adoptLoopbackOrigin, initBridgeUrl, getValidatedBridgeBase,
     needsRemoteBridgeConfirmation, confirmAndApplyBridgeUrl, probeBridgeHealth, copyTextToClipboard,
     prepareWatermarkedDownload, MAX_ERROR_MESSAGE_CHARS, MAX_ERROR_DETAIL_CHARS, MAX_DIAGNOSTIC_DETAIL_CHARS,
-    TRANSIENT_RETRY_ERROR_CODES, sanitizeDiagnosticText, buildSanitizedDiagnosticReport, truncateErrorText,
+    TRANSIENT_RETRY_ERROR_CODES, sanitizeDiagnosticText, buildSanitizedDiagnosticReport,
+    DIAGNOSTIC_ISSUE_URL, MAX_ISSUE_URL_CHARS, buildSanitizedDiagnosticBundle,
+    buildDiagnosticIssueUrl, openExternalIssueUrl, exportDiagnosticBundle, truncateErrorText,
     showBanner, clearRecoveredBanner, hideBanner, normalizeError, showErrorBanner,
     packJsonEnvelope, unpackJsonEnvelope, readEdaProjectContext, refreshDocumentUuid, invokeHostLocate,
     PROJECT_SCHEMATIC_CACHE_PREFIX, MAX_LOCAL_SCH_CACHE_CHARS, MAX_MEMORY_SCH_CACHE_ENTRIES,
