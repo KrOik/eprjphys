@@ -160,11 +160,11 @@ export default [
   { files: ['**/*.js'], languageOptions: { sourceType: 'script' } },
   ...iframeScriptConfigs,
   {
-    files: ['src/index.js'],
+    files: ['dist/index.js'],
     languageOptions: {
       globals: readonly([
         'AbortController', 'Blob', 'BoardLoadWorker', 'BridgeProtocol', 'File', 'FileReader',
-        'KeyboardEvent', 'TextDecoder', 'TextEncoder', 'URL', 'atob', 'btoa',
+        'KeyboardEvent', 'TextDecoder', 'TextEncoder', 'URL', 'Worker', 'atob', 'btoa',
         'clearInterval', 'clearTimeout', 'console', 'crypto', 'eda', 'fetch',
         'setInterval', 'setTimeout', 'window',
       ]),
@@ -172,10 +172,21 @@ export default [
     rules: scopedRules,
   },
   {
+    files: ['src/**/*.js'],
+    languageOptions: {
+      globals: readonly([
+        'AbortController', 'Blob', 'BridgeProtocol', 'Buffer', 'File', 'FileReader',
+        'KeyboardEvent', 'TextDecoder', 'TextEncoder', 'URL', 'atob', 'btoa',
+        'clearInterval', 'clearTimeout', 'console', 'crypto', 'eda', 'fetch',
+        'module', 'setInterval', 'setTimeout', 'window',
+      ]),
+    },
+  },
+  {
     files: ['task_module.js', 'hot_update.js'],
     languageOptions: {
       globals: readonly([
-        'AbortController', 'Blob', 'Buffer', 'TextDecoder', 'TextEncoder',
+        'AbortController', 'Blob', 'BridgeProtocol', 'Buffer', 'TextDecoder', 'TextEncoder',
         'atob', 'btoa', 'clearInterval', 'clearTimeout', 'console', 'crypto',
         'eda', 'fetch', 'module', 'setInterval', 'setTimeout',
       ]),

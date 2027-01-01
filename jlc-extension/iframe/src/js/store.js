@@ -75,12 +75,13 @@
       if (typeof vcsGetActiveLockState === 'function') lockInfo = vcsGetActiveLockState();
     } catch (_e) { /* ignore */ }
 
+    const getEl = (id) => (typeof document !== 'undefined' && document && typeof document.getElementById === 'function' ? document.getElementById(id) : null);
     const condFromInputs = {
-      voltage_v: edsNum($('inputVoltage') && $('inputVoltage').value),
-      current_a: edsNum($('inputCurrent') && $('inputCurrent').value),
+      voltage_v: edsNum(getEl('inputVoltage') && /** @type {HTMLInputElement} */ (getEl('inputVoltage')).value),
+      current_a: edsNum(getEl('inputCurrent') && /** @type {HTMLInputElement} */ (getEl('inputCurrent')).value),
       ambient_c: 25,
-      dx_mm: edsNum($('dxSelect') && $('dxSelect').value),
-      coupled: Boolean($('chkCoupled') && $('chkCoupled').checked),
+      dx_mm: edsNum(getEl('dxSelect') && /** @type {HTMLSelectElement} */ (getEl('dxSelect')).value),
+      coupled: Boolean(getEl('chkCoupled') && /** @type {HTMLInputElement} */ (getEl('chkCoupled')).checked),
     };
     const conditions = prov && prov.conditions && typeof prov.conditions === 'object'
       ? Object.assign({}, condFromInputs, prov.conditions)
@@ -88,7 +89,7 @@
     if (summary.ambient_temp_c != null && edsNum(summary.ambient_temp_c) != null) {
       conditions.ambient_c = edsNum(summary.ambient_temp_c);
     }
-    const net = summary.net || ($('railSelect') && $('railSelect').value) || '';
+    const net = summary.net || (getEl('railSelect') && /** @type {HTMLSelectElement} */ (getEl('railSelect')).value) || '';
     let source = null;
     if (prov && prov.source) source = prov.source;
     else if (state.lastCacheOrigin === 'client' || state.lastCacheOrigin === 'server_memory') source = 'cache_memory';
@@ -240,6 +241,18 @@
     patchEngine(patch, opts) {
       return this._applyStatePatch(patch, opts);
     },
+    /** @param {Partial<typeof state>} patch @param {{ silent?: boolean }} [opts] */
+    patchIntent(patch, opts) {
+      return this._applyStatePatch(patch, opts);
+    },
+    /** @param {Partial<typeof state>} patch @param {{ silent?: boolean }} [opts] */
+    patchReadiness(patch, opts) {
+      return this._applyStatePatch(patch, opts);
+    },
+    /** @param {Partial<typeof state>} patch @param {{ silent?: boolean }} [opts] */
+    patchUi(patch, opts) {
+      return this._applyStatePatch(patch, opts);
+    },
     /** @param {Partial<typeof state.vcs>} patch @param {{ silent?: boolean }} [opts] */
     patchVcs(patch, opts) {
       return this._applyVcsPatch(patch, opts);
@@ -248,15 +261,96 @@
     patchSignoff(patch, opts) {
       return this._applyVcsPatch(patch, opts);
     },
+    createFallbackStore(st) {
+      return createFallbackStore(st);
+    },
+    createDepsResolver(buildExtras) {
+      return createModuleDepsResolver(buildExtras);
+    },
     _refreshQueued: false,
     refresh() {
       if (this._refreshQueued) return;
       this._refreshQueued = true;
       const run = () => {
         this._refreshQueued = false;
-        Bus.emit('context', deriveAppContext());
+        let ctx;
+        try {
+          ctx = deriveAppContext();
+        } catch (_e) {
+          return;
+        }
+        Bus.emit('context', ctx);
       };
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
       else setTimeout(run, 0);
     },
   };
+
+  function createFallbackStore(st) {
+    const target = st && typeof st === 'object' ? st : { vcs: {} };
+    const applyRoot = (patch) => {
+      if (patch && typeof patch === 'object') Object.assign(target, patch);
+      return target;
+    };
+    const applyVcs = (patch) => {
+      if (patch && typeof patch === 'object') {
+        if (!target.vcs || typeof target.vcs !== 'object') target.vcs = {};
+        Object.assign(target.vcs, patch);
+      }
+      return target.vcs;
+    };
+    return {
+      selection: null,
+      get() {
+        return {};
+      },
+      select(sel) {
+        this.selection = sel || null;
+      },
+      clearSelection(ws) {
+        if (!this.selection) return;
+        if (ws && this.selection.ws !== ws) return;
+        this.selection = null;
+      },
+      patchBoard: applyRoot,
+      patchAnalysis: applyRoot,
+      patchCanvas: applyRoot,
+      patchEngine: applyRoot,
+      patchIntent: applyRoot,
+      patchReadiness: applyRoot,
+      patchUi: applyRoot,
+      patchVcs: applyVcs,
+      patchSignoff: applyVcs,
+      refresh() {},
+    };
+  }
+
+  function createModuleDepsResolver(buildExtras) {
+    let activeDeps = null;
+
+    function buildDefaultDeps(overrides) {
+      const o = overrides && typeof overrides === 'object' ? overrides : null;
+      const hasStateOverride = Boolean(o && o.state !== undefined);
+      const st = hasStateOverride ? o.state : (typeof state !== 'undefined' ? state : { vcs: {} });
+      const store = (o && o.AppStore)
+        || (!hasStateOverride ? AppStore : createFallbackStore(st));
+      const extras = typeof buildExtras === 'function' ? buildExtras(o, st, store) : null;
+      const base = Object.assign({ state: st, AppStore: store }, extras || {});
+      return o ? Object.assign(base, o) : base;
+    }
+
+    function resolveDeps(overrides) {
+      if (overrides && typeof overrides === 'object') {
+        activeDeps = buildDefaultDeps(overrides);
+        return activeDeps;
+      }
+      if (activeDeps) return activeDeps;
+      return buildDefaultDeps();
+    }
+
+    function resetDeps() {
+      activeDeps = null;
+    }
+
+    return { resolveDeps, resetDeps };
+  }

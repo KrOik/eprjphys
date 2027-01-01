@@ -6,9 +6,8 @@ or MCP/bridge/daemon servers (``integration``) declares the required tier
 marker via module-level ``pytestmark``, class/function ``@pytest.mark.<tier>``,
 or ``pytest.param(..., marks=pytest.mark.<tier>)``.
 
-Also exposes lightweight AST helpers reused by ``tests/conftest.py`` so
-unmarked tests are auto-tagged as ``unit`` only when statically verified to
-have no heavy or external-runtime dependencies.
+Also exposes ``NON_UNIT_AUTO_EXCLUDE_MARKERS`` reused by ``tests/conftest.py`` so
+unmarked tests are auto-tagged as ``unit`` without re-parsing ASTs at collection time.
 """
 
 from __future__ import annotations
@@ -23,7 +22,9 @@ from typing import Any
 TIER_MARKERS: frozenset[str] = frozenset(
     {"unit", "integration", "node", "browser", "private_corpus"}
 )
-NON_UNIT_AUTO_EXCLUDE_MARKERS: frozenset[str] = TIER_MARKERS | frozenset({"e2e", "benchmark"})
+NON_UNIT_AUTO_EXCLUDE_MARKERS: frozenset[str] = TIER_MARKERS | frozenset(
+    {"e2e", "benchmark", "numerical"}
+)
 HEAVY_TIERS: tuple[str, ...] = ("browser", "private_corpus", "node", "integration")
 IGNORE_COMMENT_MARKER = "tier-guard: ignore"
 

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -296,7 +296,7 @@ const groups = {
     exports: ['PcbCanvasEngine', 'GndField'],
   },
   'panel:silkscreen-audit': {
-    files: ['core_state', 'canvas_write', 'physics_board', 'silkscreen_catalog', 'silkscreen_renderer', 'silkscreen_workbench'],
+    files: ['core_state', 'components', 'canvas_write', 'physics_board', 'silkscreen_catalog', 'silkscreen_renderer', 'silkscreen_workbench'],
     host: ['task_module.js', 'hot_update.js'],
     exports: ['state', 'eprjphysTaskModule', 'SilkscreenRenderer', 'SilkscreenWorkbench', 'beginCanvasWrite', 'markCanvasDirty', 'sameCanvas'],
   },
@@ -556,10 +556,24 @@ export default defineConfig({
         this.addWatchFile(filePath);
         return read(path).replaceAll('__EPRJPHYS_VERSION__', version);
       };
+      const watchDir = relDir => {
+        const dirUrl = new URL(relDir, import.meta.url);
+        for (const name of readdirSync(dirUrl)) {
+          if (name.endsWith('.js')) {
+            const fp = resolve(fileURLToPath(new URL(name, dirUrl)));
+            watchedFiles.add(fp);
+            this.addWatchFile(fp);
+          }
+        }
+      };
       let output;
       if (id === '\0panel:host') {
+        watchDir('src/host/');
+        watchDir('src/shared/');
         output = source('dist/index.js') + '\nexport default edaEsbuildExportName;';
       } else if (id === '\0panel:host-encoding') {
+        watchDir('src/host/');
+        watchDir('src/shared/');
         output = instrument(source('dist/index.js'), { private: ['sanitizeHostExportBaseName'] }) +
           '\nexport default edaEsbuildExportName;';
       } else {
@@ -579,13 +593,20 @@ export default defineConfig({
           const missing = [...wanted].filter(name => !files.includes(name));
           throw Error('Missing panel scripts for ' + id + ': ' + missing.join(', '));
         }
+        const autoStore = files.includes('store') && !group.files.includes('store');
+        if ((group.host || []).includes('task_module.js')) watchDir('src/task/');
         const privateByFile = group.privateByFile || null;
         const scripts = [
           ...(group.host || []).map(path => ({ key: path, path })),
           ...files.map(name => ({ key: name, path: 'iframe/src/js/' + name + '.js' })),
         ];
         const code = scripts.map(({ key, path }) => {
-          const raw = source(path);
+          let raw = source(path);
+          if (autoStore && key === 'store') {
+            raw = 'const { AppStore, createFallbackStore, createModuleDepsResolver } = (() => {\n' +
+              raw +
+              '\nreturn { AppStore, createFallbackStore, createModuleDepsResolver };\n})();';
+          }
           const filePrivate = privateByFile && privateByFile[key];
           return filePrivate ? instrument(raw, { private: filePrivate, emitHeader: false }) : raw;
         }).join('\n');

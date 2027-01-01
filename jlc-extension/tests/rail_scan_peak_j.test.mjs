@@ -42,7 +42,15 @@ function setupRailScanEnv() {
     setInterval: () => 1,
     clearInterval() {},
     Bus: { emit() {}, on() {} },
-    AppStore: { refresh() {}, getRuleSpec() { return null; }, select() {} },
+    AppStore: {
+      refresh() {},
+      getRuleSpec() { return null; },
+      select() {},
+      patchAnalysis(patch) {
+        if (patch && typeof patch === 'object') Object.assign(env.state, patch);
+        return env.state;
+      },
+    },
     Router: { current: () => 'physics', register() {}, refreshActive() {}, updateBadges() {}, updateToolbar() {} },
     PerformanceGuard: {
       confirmBeforeSolve: async () => ({ allowed: true, performanceMode: false }),

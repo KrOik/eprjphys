@@ -294,15 +294,14 @@ describe('Review diffError persistence and invalidation', () => {
       code: 'CONNECTION_FAILED',
       level: 'warn',
     }));
+    const storeSrc = readJs('store.js');
     const vcs = new Function(
-      'state', 'AppStore', 'Bus', 'bridgeRequest', 'normalizeError', 'showBanner', 'showErrorBanner',
+      'state', 'bridgeRequest', 'normalizeError', 'showBanner', 'showErrorBanner',
       'ensureFreshBoardSyncedForVcs', 'vcsRequireRepoRoot', 'vcsDiffAnalysisOptions', 'vcsBuildDiffRequestBody',
       'Router', 'window', 'VCS_OVERRIDE_STORAGE_PREFIX',
-      vcsSrc + '\nreturn { vcsRunDiff, vcsCurrentDiffError, vcsSyncDiffState, vcsDiffKey };'
+      storeSrc + '\n' + vcsSrc + '\nreturn { vcsRunDiff, vcsCurrentDiffError, vcsSyncDiffState, vcsDiffKey };'
     )(
       state,
-      { selection: null, refresh: vi.fn() },
-      { emit: vi.fn() },
       bridgeRequest,
       normalizeError,
       vi.fn(),

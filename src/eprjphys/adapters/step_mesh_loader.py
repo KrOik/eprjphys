@@ -243,9 +243,13 @@ def _load_step_with_ocp(
 
     def _label_color(label: Any) -> tuple[float, float, float] | None:
         col = quantity_mod.Quantity_Color()
+        get_color_fn = getattr(color_tool, "GetColor_s", None) or color_tool.GetColor
         for ctype in (xcaf_doc.XCAFDoc_ColorSurf, xcaf_doc.XCAFDoc_ColorGen, xcaf_doc.XCAFDoc_ColorCurv):
-            if color_tool.GetColor(label, ctype, col):
-                return (float(col.Red()), float(col.Green()), float(col.Blue()))
+            try:
+                if get_color_fn(label, ctype, col):
+                    return (float(col.Red()), float(col.Green()), float(col.Blue()))
+            except TypeError:
+                continue
         return None
 
     def _tessellate_shape(shape: Any) -> tuple[np.ndarray, np.ndarray]:
@@ -255,8 +259,9 @@ def _load_step_with_ocp(
         verts_out: list[tuple[float, float, float]] = []
         faces_out: list[tuple[int, int, int]] = []
         exp = top_exp.TopExp_Explorer(shape, top_abs.TopAbs_FACE)
+        face_cast = getattr(topo_ds.TopoDS, "Face_s", None) or topo_ds.TopoDS.Face
         while exp.More():
-            face = topo_ds.TopoDS.Face_s(exp.Current())
+            face = face_cast(exp.Current())
             loc = top_loc.TopLoc_Location()
             tri = brep_mod.BRep_Tool.Triangulation_s(face, loc)
             if tri is not None:
@@ -301,7 +306,7 @@ def _load_step_with_ocp(
             return
 
         if shape_tool.IsAssembly_s(label):
-            children = tdf_mod.TDF_LabelSequence()
+            children = label_seq_cls()
             shape_tool.GetComponents_s(label, children)
             for i in range(1, children.Length() + 1):
                 _visit_label(children.Value(i), loc, name, color)
@@ -347,7 +352,16 @@ def _load_step_with_ocp(
             if built is not None:
                 solids.append(built)
 
-    free_shapes = tdf_mod.TDF_LabelSequence()
+    label_seq_cls = getattr(tdf_mod, "TDF_LabelSequence", None)
+    if label_seq_cls is None:
+        ocp_collections = (
+            getattr(ocp_pkg, "collections", None)
+            if ocp_pkg is not None
+            else importlib.import_module("OCP.collections")
+        )
+        label_seq_cls = ocp_collections.Sequence_TDF_Label
+
+    free_shapes = label_seq_cls()
     shape_tool.GetFreeShapes(free_shapes)
     identity_loc = top_loc.TopLoc_Location()
     for i in range(1, free_shapes.Length() + 1):

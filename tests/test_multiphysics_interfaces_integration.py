@@ -561,6 +561,7 @@ def test_bridge_multiphysics_voxel_recompute_and_cancellation(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 @pytest.mark.integration
 async def test_mcp_power_multiphysics_solve_and_recompute() -> None:

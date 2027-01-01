@@ -1,74 +1,24 @@
   // The bundled task module is also the host's DRC implementation. Resolve
   // at call time so both paths use the active module after a task update.
   const PhysicsPatching = (() => {
-    let activeDeps = null;
-
-    function createFallbackStore(st) {
-      const target = st && typeof st === 'object' ? st : {};
-      const applyRoot = (patch) => {
-        if (patch && typeof patch === 'object') Object.assign(target, patch);
-        return target;
-      };
-      const applyVcs = (patch) => {
-        if (patch && typeof patch === 'object') {
-          if (!target.vcs || typeof target.vcs !== 'object') target.vcs = {};
-          Object.assign(target.vcs, patch);
-        }
-        return target.vcs;
-      };
-      return {
-        patchBoard: applyRoot,
-        patchAnalysis: applyRoot,
-        patchCanvas: applyRoot,
-        patchEngine: applyRoot,
-        patchVcs: applyVcs,
-        patchSignoff: applyVcs,
-        refresh() {},
-      };
-    }
-
-    function buildDefaultDeps(overrides) {
-      const o = overrides && typeof overrides === 'object' ? overrides : null;
-      const st = o && o.state !== undefined ? o.state : (typeof state !== 'undefined' ? state : { vcs: {} });
-      const store = (o && o.AppStore)
-        || (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.patchAnalysis === 'function' && (!o || o.state === undefined)
-          ? AppStore
-          : createFallbackStore(st));
-      const base = {
-        state: st,
-        AppStore: store,
-        $: typeof $ === 'function' ? $ : (id) => (typeof document !== 'undefined' ? document.getElementById(id) : null),
-        PhysicsComparison: typeof PhysicsComparison !== 'undefined' ? PhysicsComparison : null,
-        PhysicsPanel: typeof PhysicsPanel !== 'undefined' ? PhysicsPanel : null,
-        EpTelemetry: typeof EpTelemetry !== 'undefined' ? EpTelemetry : null,
-        EpConfigBus: typeof EpConfigBus !== 'undefined' ? EpConfigBus : null,
-        buildRuleOverridesPayload: typeof buildRuleOverridesPayload === 'function' ? buildRuleOverridesPayload : null,
-        buildIntentPayloadForSave: typeof buildIntentPayloadForSave === 'function' ? buildIntentPayloadForSave : null,
-        renderIntentDrawer: typeof renderIntentDrawer === 'function' ? renderIntentDrawer : null,
-        setPhyIssuesFolded: typeof setPhyIssuesFolded === 'function' ? setPhyIssuesFolded : null,
-        nativeStitchPatch: typeof nativeStitchPatch === 'function' ? nativeStitchPatch : nativeStitchPatchImpl,
-        runPostPatchAutoRecheck: typeof runPostPatchAutoRecheck === 'function' ? runPostPatchAutoRecheck : runPostPatchAutoRecheckImpl,
-        invalidateStitchPreview: typeof invalidateStitchPreview === 'function' ? invalidateStitchPreview : invalidateStitchPreviewImpl,
-        syncStitchActions: typeof syncStitchActions === 'function' ? syncStitchActions : syncStitchActionsImpl,
-        getSelectedCandidatePatches: typeof getSelectedCandidatePatches === 'function' ? getSelectedCandidatePatches : getSelectedCandidatePatchesImpl,
-        formatLinePatchSpec: typeof formatLinePatchSpec === 'function' ? formatLinePatchSpec : formatLinePatchSpecImpl,
-        computeStitchFreqHint: typeof computeStitchFreqHint === 'function' ? computeStitchFreqHint : computeStitchFreqHintImpl,
-      };
-      return o ? Object.assign(base, o) : base;
-    }
-
-    function resolveDeps(deps) {
-      if (deps && typeof deps === 'object') {
-        activeDeps = buildDefaultDeps(deps);
-        return activeDeps;
-      }
-      if (activeDeps) return activeDeps;
-      return buildDefaultDeps();
-    }
-
-    function resetDeps() {
-      activeDeps = null;
-    }
+    const { resolveDeps, resetDeps } = AppStore.createDepsResolver(() => ({
+      $: typeof $ === 'function' ? $ : (id) => (typeof document !== 'undefined' ? document.getElementById(id) : null),
+      PhysicsComparison: typeof PhysicsComparison !== 'undefined' ? PhysicsComparison : null,
+      PhysicsPanel: typeof PhysicsPanel !== 'undefined' ? PhysicsPanel : null,
+      EpTelemetry: typeof EpTelemetry !== 'undefined' ? EpTelemetry : null,
+      EpConfigBus: typeof EpConfigBus !== 'undefined' ? EpConfigBus : null,
+      buildRuleOverridesPayload: typeof buildRuleOverridesPayload === 'function' ? buildRuleOverridesPayload : null,
+      buildIntentPayloadForSave: typeof buildIntentPayloadForSave === 'function' ? buildIntentPayloadForSave : null,
+      renderIntentDrawer: typeof renderIntentDrawer === 'function' ? renderIntentDrawer : null,
+      setPhyIssuesFolded: typeof setPhyIssuesFolded === 'function' ? setPhyIssuesFolded : null,
+      nativeStitchPatch: typeof nativeStitchPatch === 'function' ? nativeStitchPatch : nativeStitchPatchImpl,
+      runPostPatchAutoRecheck: typeof runPostPatchAutoRecheck === 'function' ? runPostPatchAutoRecheck : runPostPatchAutoRecheckImpl,
+      invalidateStitchPreview: typeof invalidateStitchPreview === 'function' ? invalidateStitchPreview : invalidateStitchPreviewImpl,
+      syncStitchActions: typeof syncStitchActions === 'function' ? syncStitchActions : syncStitchActionsImpl,
+      getSelectedCandidatePatches: typeof getSelectedCandidatePatches === 'function' ? getSelectedCandidatePatches : getSelectedCandidatePatchesImpl,
+      formatLinePatchSpec: typeof formatLinePatchSpec === 'function' ? formatLinePatchSpec : formatLinePatchSpecImpl,
+      computeStitchFreqHint: typeof computeStitchFreqHint === 'function' ? computeStitchFreqHint : computeStitchFreqHintImpl,
+    }));
 
   function extractDrcInfo(raw) {
     return eprjphysTaskModule.extractDrcInfo(raw);

@@ -96,7 +96,7 @@
       // Host API optional; falls back to .epcb2 color or JLC EDA defaults
     }
     const result = { byName, byId };
-    state.edaLayerColors = result;
+    AppStore.patchCanvas({ edaLayerColors: result }, { silent: true });
     const engine = getPcbCanvasEngine();
     if (engine && typeof engine.setLayerColors === 'function') {
       engine.setLayerColors(result);
@@ -136,8 +136,7 @@
       );
       if (boardSceneKey(state.boardToken) !== key) return null;
       if (res && res.ok && res.scene && typeof res.scene === 'object') {
-        state.pcbScene = res.scene;
-        state.pcbSceneToken = key;
+        AppStore.patchCanvas({ pcbScene: res.scene, pcbSceneToken: key }, { silent: true });
         const engine = getPcbCanvasEngine();
         if (engine) {
           setViewportScene(engine, res.scene);

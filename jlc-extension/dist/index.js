@@ -20,7 +20,7 @@ var edaEsbuildExportName = (() => {
 
     const LARGE_CANONICAL_LIMIT_BYTES = 2 * 1024 * 1024;
     const BASE64_CHUNK_BYTES = 12288;
-    const EXPORT_EXT_RE = /\.(?:epro2|epcb2|epru|eprj3|kicad_pcb|kicad_pro|kicad_sch|zip)$/i;
+    const EXPORT_EXT_RE = /\.(?:epro2|epcb2|epru|eprj3|kicad_pcb|kicad_pro|kicad_sch|xml|cvg|tgz|tar\.gz|zip)$/i;
     const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:49620';
     const OFFICIAL_RELEASE_KEY_ID = '0de81f3d7120800d';
     const LOOPBACK_ORIGIN_RE = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?\/?$/i;
@@ -325,25 +325,25 @@ var edaEsbuildExportName = (() => {
       return null;
     }
 
-    function sameEditorSourceStreamingStep(a, b, state, maxChars) {
-      let ca = state.ca;
-      let cb = state.cb;
-      let compared = state.compared;
+    function sameEditorSourceStreamingStep(a, b, cursorState, maxChars) {
+      let ca = cursorState.ca;
+      let cb = cursorState.cb;
+      let compared = cursorState.compared;
       const startCa = ca;
       const startCb = cb;
       while (true) {
         const ra = nextNonVolatileLine(a, ca);
         const rb = nextNonVolatileLine(b, cb);
         if (!ra && !rb) {
-          state.ca = ca;
-          state.cb = cb;
-          state.compared = compared;
+          cursorState.ca = ca;
+          cursorState.cb = cb;
+          cursorState.compared = compared;
           return { done: true, result: compared > 0 };
         }
         if (!ra || !rb) {
-          state.ca = ca;
-          state.cb = cb;
-          state.compared = compared;
+          cursorState.ca = ca;
+          cursorState.cb = cb;
+          cursorState.compared = compared;
           return { done: true, result: false };
         }
         ca = ra.next;
@@ -361,9 +361,9 @@ var edaEsbuildExportName = (() => {
           }
         }
         if (maxChars > 0 && ((ca - startCa) >= maxChars || (cb - startCb) >= maxChars)) {
-          state.ca = ca;
-          state.cb = cb;
-          state.compared = compared;
+          cursorState.ca = ca;
+          cursorState.cb = cb;
+          cursorState.compared = compared;
           return { done: false, result: null };
         }
       }
@@ -1388,8 +1388,8 @@ var edaEsbuildExportName = (() => {
           window.localStorage.removeItem(BRIDGE_URL_REMEMBER_REMOTE_KEY);
         }
       }
-    } catch (_e) {
-      // Ignore storage access errors in sandboxed host environments
+    } catch (err) {
+      recordHostDiagnostic('storage', 'getSavedBridgeUrl', err);
     }
     return DEFAULT_BRIDGE_URL;
   }
@@ -1579,7 +1579,56 @@ var edaEsbuildExportName = (() => {
     }
     throw new Error('缺少 eda.sys_ClientUrl.request API');
   }
+  const HOST_DIAGNOSTIC_MAX_ENTRIES = 64;
+  /** @type {Array<{ ts: number, category: string, context: string, message: string }>} */
+  const hostDiagnosticRing = [];
 
+  /**
+   * Record a non-fatal host/panel runtime error in a bounded in-memory ring buffer
+   * and emit a dev-only debug log without breaking store-mode DOM isolation.
+   *
+   * @param {string} category
+   * @param {string} context
+   * @param {unknown} err
+   */
+  function recordHostDiagnostic(category, context, err) {
+    let message = '';
+    try {
+      if (err && typeof err === 'object' && 'message' in err && typeof err.message === 'string') {
+        message = err.message;
+      } else if (err !== undefined && err !== null) {
+        message = String(err);
+      }
+    } catch (_fmtErr) {
+      message = 'unformattable-error';
+    }
+    const entry = {
+      ts: Date.now(),
+      category: String(category || 'host'),
+      context: String(context || 'unknown'),
+      message,
+    };
+    if (hostDiagnosticRing.length >= HOST_DIAGNOSTIC_MAX_ENTRIES) {
+      hostDiagnosticRing.shift();
+    }
+    hostDiagnosticRing.push(entry);
+
+    if (!IS_STORE_BUILD && typeof console !== 'undefined' && console && typeof console.debug === 'function') {
+      try {
+        console.debug('[EprjPhys:' + entry.category + ']', entry.context, entry.message);
+      } catch (_logErr) {
+        // Console logging is best-effort and must never throw back into host callers.
+      }
+    }
+  }
+
+  function getHostDiagnostics() {
+    return hostDiagnosticRing.slice();
+  }
+
+  function clearHostDiagnostics() {
+    hostDiagnosticRing.length = 0;
+  }
   // The host stays alive without an iframe. Only expose read-only review commands
   // on the local endpoint; the visible workbench owns interactive transactions.
   const HOST_CLEANUP_KEY = '__eprjphysHostCleanup';
@@ -1669,7 +1718,9 @@ var edaEsbuildExportName = (() => {
         globalThis[HOST_CLEANUP_KEY] = null;
         prior();
       }
-    } catch (_) {}
+    } catch (err) {
+      recordHostDiagnostic('lifecycle', 'runPriorHostCleanup', err);
+    }
   }
 
   function hostEndpoint() {
@@ -1763,7 +1814,9 @@ var edaEsbuildExportName = (() => {
               editor_source = rawSrc;
             }
           }
-        } catch (_) {}
+        } catch (err) {
+          recordHostDiagnostic('eda', 'review.getDocumentSource', err);
+        }
         const file = await eda.sys_FileManager.getDocumentFile(exportBase, undefined, 'epro2');
         const rawName = (file && file.name && file.name !== 'eprjphys_current.epro2')
           ? String(file.name).trim()
@@ -1922,11 +1975,11 @@ var edaEsbuildExportName = (() => {
     }
     timer = undefined;
     onWindowButton('close');
-    try { subscription?.unsubscribe?.(); } catch (_) {}
-    try { /** @type {any} */ (subscription)?.cancel?.(); } catch (_) {}
+    try { subscription?.unsubscribe?.(); } catch (err) { recordHostDiagnostic('lifecycle', 'stopLocalHost.unsubscribe', err); }
+    try { /** @type {any} */ (subscription)?.cancel?.(); } catch (err) { recordHostDiagnostic('lifecycle', 'stopLocalHost.cancel', err); }
     subscription = undefined;
-    try { bridgeTokenSubscription?.unsubscribe?.(); } catch (_) {}
-    try { /** @type {any} */ (bridgeTokenSubscription)?.cancel?.(); } catch (_) {}
+    try { bridgeTokenSubscription?.unsubscribe?.(); } catch (err) { recordHostDiagnostic('lifecycle', 'stopLocalHost.tokenUnsubscribe', err); }
+    try { /** @type {any} */ (bridgeTokenSubscription)?.cancel?.(); } catch (err) { recordHostDiagnostic('lifecycle', 'stopLocalHost.tokenCancel', err); }
     bridgeTokenSubscription = undefined;
     bridgeSessionTokens.clear();
     bridgeTokenFetches.clear();
@@ -1935,15 +1988,19 @@ var edaEsbuildExportName = (() => {
       if (typeof globalThis !== 'undefined' && globalThis[HOST_CLEANUP_KEY] === hostCleanup) {
         globalThis[HOST_CLEANUP_KEY] = null;
       }
-    } catch (_) {}
+    } catch (err) {
+      recordHostDiagnostic('lifecycle', 'stopLocalHost.clearCleanupSlot', err);
+    }
   }
 
   function hostCleanup() {
     stopLocalHost();
     try {
       const pending = disconnectHost();
-      if (pending && typeof pending.catch === 'function') pending.catch(() => {});
-    } catch (_) {}
+      if (pending && typeof pending.catch === 'function') pending.catch((err) => { recordHostDiagnostic('lifecycle', 'hostCleanup.disconnect', err); });
+    } catch (err) {
+      recordHostDiagnostic('lifecycle', 'hostCleanup.disconnectSync', err);
+    }
   }
 
   function activate() {
@@ -1956,12 +2013,16 @@ var edaEsbuildExportName = (() => {
     if (panelOpenedOnce) hostLease.notePanelOpened();
     try {
       if (typeof globalThis !== 'undefined') globalThis[HOST_CLEANUP_KEY] = hostCleanup;
-    } catch (_) {}
+    } catch (err) {
+      recordHostDiagnostic('lifecycle', 'activate.registerCleanup', err);
+    }
     try {
       subscription = eda.sys_MessageBus?.subscribe(BridgeProtocol.PANEL_PRESENCE_TOPIC, state => {
         hostLease.receive(state);
       });
-    } catch (_) {}
+    } catch (err) {
+      recordHostDiagnostic('lifecycle', 'activate.subscribePresence', err);
+    }
     try {
       bridgeTokenSubscription = eda.sys_MessageBus?.subscribe(BridgeProtocol.BRIDGE_TOKEN_TOPIC, raw => {
         let msg = null;
@@ -1978,9 +2039,11 @@ var edaEsbuildExportName = (() => {
           publishBridgeSessionToken(reqOrigin, cached.token, cached.instanceId);
           return;
         }
-        fetchBridgeSessionToken(reqOrigin).catch(() => {});
+        fetchBridgeSessionToken(reqOrigin).catch((err) => { recordHostDiagnostic('bridge', 'activate.fetchSessionToken', err); });
       });
-    } catch (_) {}
+    } catch (err) {
+      recordHostDiagnostic('lifecycle', 'activate.subscribeTokenRequest', err);
+    }
     timer = setTimeout(pollHost, 0);
   }
 
@@ -1992,12 +2055,7 @@ var edaEsbuildExportName = (() => {
   // Stop any stale host polling loop left over from hot-upgrade/re-import.
   runPriorHostCleanup();
 
-  const PANEL_ID = 'eprjphys_main_panel';
-  let panelOpenedOnce = false;
-  let revealInFlight = null;
-
   const layoutFrame = null;
-  // BEGIN shared panel focus
   // Older DOM hosts can expose the same-origin workbench directly. SDK-only
   // and origin-isolated hosts never need access to another document.
   function isStoreHostDomDisabled() {
@@ -2113,11 +2171,13 @@ var edaEsbuildExportName = (() => {
         };
         // The physical keyup will land on the newly focused canvas.
         const synthetic = new KeyEvt('keydown', init);
-        try { synthetic.__eprjphysForwarded = true; } catch (_) {}
+        try { synthetic.__eprjphysForwarded = true; } catch (err) { recordHostDiagnostic('focus', 'dispatchEscape.tagSynthetic', err); }
         try {
           Object.defineProperty(synthetic, 'keyCode', { value: 27 });
           Object.defineProperty(synthetic, 'which', { value: 27 });
-        } catch (_) {}
+        } catch (err) {
+          recordHostDiagnostic('focus', 'dispatchEscape.defineKeyCode', err);
+        }
         dispatchTarget.dispatchEvent(synthetic);
         dispatched = true;
       }
@@ -2130,7 +2190,9 @@ var edaEsbuildExportName = (() => {
     if (isStoreHostDomDisabled()) {
       try {
         localDoc?.activeElement?.blur?.();
-      } catch (_) {}
+      } catch (err) {
+        recordHostDiagnostic('focus', 'returnPanelFocus.blurLocal', err);
+      }
       return false;
     }
     let returned = false;
@@ -2160,7 +2222,7 @@ var edaEsbuildExportName = (() => {
               focusPanelCanvas(target);
             } catch (_) { /* The board may have been removed during close. */ }
             if (doc.activeElement === target || !hostIsEditing()) {
-              try { hostWin.focus?.(); } catch (_) {}
+              try { hostWin.focus?.(); } catch (err) { recordHostDiagnostic('focus', 'returnPanelFocus.focusHostWin', err); }
               forwardEscape?.(hostWin, doc, target);
               returned = true;
             }
@@ -2171,9 +2233,6 @@ var edaEsbuildExportName = (() => {
     /* @@END_DEV_HOST_DOM */
     return returned;
   }
-  // END shared panel focus
-
-  // BEGIN shared panel layout
   const PANEL_STATE = Object.freeze({
     CLOSED: 'CLOSED',
     EXPANDED: 'EXPANDED',
@@ -2738,7 +2797,9 @@ var edaEsbuildExportName = (() => {
       if (panelId && typeof hostDoc.querySelector === 'function') {
         try {
           iframe = hostDoc.querySelector('iframe[data-eprjphys-panel-id="' + panelId + '"]');
-        } catch (_eTagSel) {}
+        } catch (err) {
+          recordHostDiagnostic('dom', 'findHostPanelIframe.tagSelector', err);
+        }
       }
       if (!iframe && panelId && typeof hostDoc.getElementById === 'function') {
         const byId = hostDoc.getElementById(panelId) || hostDoc.getElementById(panelId + '_dialog_box');
@@ -2928,7 +2989,9 @@ var edaEsbuildExportName = (() => {
             if (cs && (cs.position === 'fixed' || cs.position === 'absolute')) {
               isPositioned = true;
             }
-          } catch (_eCs) {}
+          } catch (err) {
+            recordHostDiagnostic('dom', 'resolveHostDialogParts.computedStyle', err);
+          }
           const hasExplicitWidth = Boolean(cur.style && cur.style.width);
           if (isPositioned || hasExplicitWidth) {
             bestPositioned = cur;
@@ -3114,7 +3177,9 @@ var edaEsbuildExportName = (() => {
     if (!el || typeof el.setAttribute !== 'function') return;
     try {
       el.setAttribute(name, val);
-    } catch (_e) {}
+    } catch (err) {
+      recordHostDiagnostic('dom', 'setAttrSafe:' + name, err);
+    }
   }
 
   function removeAttrSafe(el, name) {
@@ -3122,7 +3187,9 @@ var edaEsbuildExportName = (() => {
     if (!el || typeof el.removeAttribute !== 'function') return;
     try {
       el.removeAttribute(name);
-    } catch (_e) {}
+    } catch (err) {
+      recordHostDiagnostic('dom', 'removeAttrSafe:' + name, err);
+    }
   }
 
   function setStyleImportant(el, cssProp, jsProp, val) {
@@ -3134,10 +3201,14 @@ var edaEsbuildExportName = (() => {
         el.style.setProperty(cssProp, val, 'important');
         return;
       }
-    } catch (_eProp) {}
+    } catch (err) {
+      recordHostDiagnostic('dom', 'setStyleImportant.setProperty:' + cssProp, err);
+    }
     try {
       el.style[jsProp] = val;
-    } catch (_eAssign) {}
+    } catch (err) {
+      recordHostDiagnostic('dom', 'setStyleImportant.assign:' + jsProp, err);
+    }
     /* @@END_DEV_HOST_DOM */
   }
 
@@ -3151,10 +3222,14 @@ var edaEsbuildExportName = (() => {
         else el.style.removeProperty(cssProp);
         return;
       }
-    } catch (_eProp) {}
+    } catch (err) {
+      recordHostDiagnostic('dom', 'setStyleNormal.setProperty:' + cssProp, err);
+    }
     try {
       el.style[jsProp] = val || '';
-    } catch (_eAssign) {}
+    } catch (err) {
+      recordHostDiagnostic('dom', 'setStyleNormal.assign:' + jsProp, err);
+    }
     /* @@END_DEV_HOST_DOM */
   }
 
@@ -3182,7 +3257,9 @@ var edaEsbuildExportName = (() => {
       if (typeof el.style.removeProperty === 'function') {
         el.style.removeProperty('--eprjphys-collapsed-w');
       }
-    } catch (_eVar) {}
+    } catch (err) {
+      recordHostDiagnostic('dom', 'restoreElementStyles.removeCollapsedVar', err);
+    }
     for (let i = 0; i < DIALOG_STYLE_PROPS.length; i += 1) {
       const [cssProp, jsProp] = DIALOG_STYLE_PROPS[i];
       const curPrio = typeof el.style.getPropertyPriority === 'function'
@@ -3210,7 +3287,9 @@ var edaEsbuildExportName = (() => {
         } else {
           el.style[jsProp] = val;
         }
-      } catch (_e) {}
+      } catch (err) {
+        recordHostDiagnostic('dom', 'restoreElementStyles:' + cssProp, err);
+      }
     }
   }
 
@@ -3249,7 +3328,9 @@ var edaEsbuildExportName = (() => {
         if (typeof dialog.style.setProperty === 'function') {
           dialog.style.setProperty('--eprjphys-collapsed-w', cssWidth + 'px');
         }
-      } catch (_eVar) {}
+      } catch (err) {
+        recordHostDiagnostic('dom', 'applyDialogPosition.setCollapsedVar', err);
+      }
       // Native EDA persists inline dimensions across window lifetimes. Its
       // compact width comes solely from the scoped stylesheet and variable.
       if (!panelCollapseState.nativeDialog) {
@@ -3291,7 +3372,9 @@ var edaEsbuildExportName = (() => {
         if (typeof clearTimeout === 'function') {
           clearTimeout(list[i]);
         }
-      } catch (_eClr) {}
+      } catch (err) {
+        recordHostDiagnostic('timer', 'clearTimerList', err);
+      }
     }
     return [];
   }
@@ -3409,7 +3492,7 @@ var edaEsbuildExportName = (() => {
           setStyleNormal(dialog, cssProp, jsProp, '');
         }
       }
-      try { dialog.style.removeProperty?.('--eprjphys-collapsed-w'); } catch (_) {}
+      try { dialog.style.removeProperty?.('--eprjphys-collapsed-w'); } catch (err) { recordHostDiagnostic('dom', 'healExpandedDialog.removeCollapsedVar', err); }
     }
 
     if (isMax) {
@@ -3550,19 +3633,25 @@ var edaEsbuildExportName = (() => {
     if (panelCollapseState.resizeHandler && win && typeof win.removeEventListener === 'function') {
       try {
         win.removeEventListener('resize', panelCollapseState.resizeHandler);
-      } catch (_e) {}
+      } catch (err) {
+        recordHostDiagnostic('dom', 'detachCollapsedWatchers.resize', err);
+      }
     }
     panelCollapseState.resizeHandler = null;
     if (panelCollapseState.collapsedFocusHandler && dlg && typeof dlg.removeEventListener === 'function') {
       try {
         dlg.removeEventListener('focusin', panelCollapseState.collapsedFocusHandler, true);
-      } catch (_e) {}
+      } catch (err) {
+        recordHostDiagnostic('dom', 'detachCollapsedWatchers.focusin', err);
+      }
     }
     panelCollapseState.collapsedFocusHandler = null;
     if (panelCollapseState.collapsedKeyHandler) {
       try {
         panelCollapseState.collapsedKeyTarget?.removeEventListener('keydown', panelCollapseState.collapsedKeyHandler, true);
-      } catch (_e) {}
+      } catch (err) {
+        recordHostDiagnostic('dom', 'detachCollapsedWatchers.keydown', err);
+      }
     }
     panelCollapseState.collapsedKeyTarget = null;
     panelCollapseState.collapsedKeyHandler = null;
@@ -3571,7 +3660,9 @@ var edaEsbuildExportName = (() => {
         if (typeof panelCollapseState.mutationObserver.disconnect === 'function') {
           panelCollapseState.mutationObserver.disconnect();
         }
-      } catch (_e) {}
+      } catch (err) {
+        recordHostDiagnostic('dom', 'detachCollapsedWatchers.mutationObserver', err);
+      }
     }
     panelCollapseState.mutationObserver = null;
   }
@@ -3589,7 +3680,9 @@ var edaEsbuildExportName = (() => {
     if (panelCollapseState.expandedResizeHandler && panelCollapseState.hostWin?.removeEventListener) {
       try {
         panelCollapseState.hostWin.removeEventListener('resize', panelCollapseState.expandedResizeHandler);
-      } catch (_e) {}
+      } catch (err) {
+        recordHostDiagnostic('dom', 'detachHeaderPointerTracker.expandedResize', err);
+      }
     }
     panelCollapseState.expandedResizeHandler = null;
     panelCollapseState.pointerTarget = null;
@@ -3677,9 +3770,11 @@ var edaEsbuildExportName = (() => {
       hostWin.removeEventListener('blur', stop);
       try {
         if (target.hasPointerCapture?.(id)) target.releasePointerCapture(id);
-      } catch (_) {}
+      } catch (err) {
+        recordHostDiagnostic('dom', 'startCollapsedDrag.releasePointerCapture', err);
+      }
       if (frame !== null) {
-        try { hostWin.cancelAnimationFrame?.(frame); } catch (_) {}
+        try { hostWin.cancelAnimationFrame?.(frame); } catch (err) { recordHostDiagnostic('dom', 'startCollapsedDrag.cancelAnimationFrame', err); }
         frame = null;
         if (event) paint();
       }
@@ -3702,7 +3797,7 @@ var edaEsbuildExportName = (() => {
     hostDoc.addEventListener('visibilitychange', onVisChange);
     target.addEventListener('lostpointercapture', stop, true);
     hostWin.addEventListener('blur', stop);
-    try { target.setPointerCapture?.(id); } catch (_) {}
+    try { target.setPointerCapture?.(id); } catch (err) { recordHostDiagnostic('dom', 'startCollapsedDrag.setPointerCapture', err); }
   }
 
   function registerSharedController(hostWin, panelId) {
@@ -3764,7 +3859,7 @@ var edaEsbuildExportName = (() => {
     if (shared && shared !== myCtrl) {
       const sharedDlg = shared.getDialog();
       if (!myDialog || sharedDlg === myDialog || !shared.isAlive()) {
-        try { shared.destroy({ ...o, fromPagehide: false }); } catch (_) {}
+        try { shared.destroy({ ...o, fromPagehide: false }); } catch (err) { recordHostDiagnostic('lifecycle', 'handlePanelCloseCleanup.destroyShared', err); }
       }
     }
 
@@ -3790,7 +3885,9 @@ var edaEsbuildExportName = (() => {
     try {
       const storage = (hostWin || (typeof window !== 'undefined' ? window : null))?.localStorage;
       storage?.removeItem?.(PANEL_FOLDED_STORAGE_KEY);
-    } catch (_eClr) {}
+    } catch (err) {
+      recordHostDiagnostic('storage', 'handlePanelCloseCleanup.removeFoldedKey', err);
+    }
 
     if (!keepTrackerForHiddenReuse) {
       detachHeaderPointerTracker();
@@ -3876,7 +3973,7 @@ var edaEsbuildExportName = (() => {
         existingShared.revealHeal?.();
         return true;
       }
-      try { existingShared.detachOnly?.(); } catch (_) {}
+      try { existingShared.detachOnly?.(); } catch (err) { recordHostDiagnostic('lifecycle', 'attachHeaderPointerTracker.detachExisting', err); }
     }
     if (panelCollapseState.pointerTarget === target && panelCollapseState.trackedDialog === dialog) {
       if (panelCollapseState.state === PANEL_STATE.CLOSED && hostWin.getComputedStyle?.(dialog)?.display !== 'none') {
@@ -4116,7 +4213,9 @@ var edaEsbuildExportName = (() => {
       };
       try {
         hostWin.addEventListener('resize', panelCollapseState.expandedResizeHandler);
-      } catch (_eExpResize) {}
+      } catch (err) {
+        recordHostDiagnostic('dom', 'attachHeaderPointerTracker.expandedResize', err);
+      }
     }
 
     const sync = () => {
@@ -4239,7 +4338,7 @@ var edaEsbuildExportName = (() => {
     }
     const frm = panelCollapseState.iframe;
     if (frm && panelCollapseState.savedIframeInert !== undefined) {
-      try { frm.inert = Boolean(panelCollapseState.savedIframeInert); } catch (_) {}
+      try { frm.inert = Boolean(panelCollapseState.savedIframeInert); } catch (err) { recordHostDiagnostic('dom', 'restoreExpandedPanelLayout.restoreInert', err); }
       panelCollapseState.savedIframeInert = undefined;
     }
     tagCollapsedHeader(null);
@@ -4516,7 +4615,9 @@ var edaEsbuildExportName = (() => {
           panelCollapseState.savedIframeInert = Boolean(iframe.inert);
         }
         iframe.inert = true;
-      } catch (_) {}
+      } catch (err) {
+        recordHostDiagnostic('dom', 'syncCollapsedPanelLayout.setInert', err);
+      }
     }
 
     detachCollapsedWatchers();
@@ -4524,7 +4625,9 @@ var edaEsbuildExportName = (() => {
       panelCollapseState.resizeHandler = () => reclampCollapsedPanel();
       try {
         hostWin.addEventListener('resize', panelCollapseState.resizeHandler);
-      } catch (_eResize) {}
+      } catch (err) {
+        recordHostDiagnostic('dom', 'syncCollapsedPanelLayout.addResize', err);
+      }
     }
     if (typeof dialog.addEventListener === 'function') {
       panelCollapseState.collapsedFocusHandler = () => {
@@ -4541,7 +4644,9 @@ var edaEsbuildExportName = (() => {
       };
       try {
         dialog.addEventListener('focusin', panelCollapseState.collapsedFocusHandler, true);
-      } catch (_eFocus) {}
+      } catch (err) {
+        recordHostDiagnostic('dom', 'syncCollapsedPanelLayout.addFocusin', err);
+      }
     }
     /* @@BEGIN_DEV_HOST_DOM */
     const keyTarget = typeof hostWin.addEventListener === 'function' ? hostWin : hostDoc;
@@ -4572,7 +4677,9 @@ var edaEsbuildExportName = (() => {
       try {
         keyTarget.addEventListener('keydown', panelCollapseState.collapsedKeyHandler, true);
         panelCollapseState.collapsedKeyTarget = keyTarget;
-      } catch (_eKey) {}
+      } catch (err) {
+        recordHostDiagnostic('dom', 'syncCollapsedPanelLayout.addKeydown', err);
+      }
     }
     /* @@END_DEV_HOST_DOM */
     if (typeof hostWin.MutationObserver === 'function') {
@@ -4595,7 +4702,9 @@ var edaEsbuildExportName = (() => {
         });
         mo.observe(dialog, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
         panelCollapseState.mutationObserver = mo;
-      } catch (_eMo) {}
+      } catch (err) {
+        recordHostDiagnostic('dom', 'syncCollapsedPanelLayout.mutationObserver', err);
+      }
     }
     // Including iframe-only operation: a display:none child may never receive
     // its own resize event or a button callback from the extension worker.
@@ -4634,7 +4743,9 @@ var edaEsbuildExportName = (() => {
     return returnPanelFocus(hostWin, iframe, root);
   }
 
-  // END shared panel layout
+  const PANEL_ID = 'eprjphys_main_panel';
+  let panelOpenedOnce = false;
+  let revealInFlight = null;
 
   function onWindowButton(button) {
     if (typeof window !== 'undefined') {
@@ -4656,7 +4767,7 @@ var edaEsbuildExportName = (() => {
 
   async function revealWorkbench() {
     let frames;
-    try { frames = typeof eda !== 'undefined' && eda?.sys_IFrame; } catch (_) {}
+    try { frames = typeof eda !== 'undefined' && eda?.sys_IFrame; } catch (err) { recordHostDiagnostic('eda', 'revealWorkbench.sys_IFrame', err); }
     if (!frames) {
       showInfo('当前环境不支持工作台窗口，请在 EDA 专业版 4.1+ 中运行。', 'EprjPhys');
       return false;
@@ -4707,7 +4818,7 @@ var edaEsbuildExportName = (() => {
           const { iframe } = findHostPanelIframe(window.document, PANEL_ID);
           if (iframe) {
             if (act === show) {
-              try { iframe.contentWindow?.EprjPhysShell?.markPanelExpanded?.(); } catch (_) {}
+              try { iframe.contentWindow?.EprjPhysShell?.markPanelExpanded?.(); } catch (err) { recordHostDiagnostic('dom', 'revealWorkbench.markPanelExpanded', err); }
               getSharedController(window, PANEL_ID)?.onButtonCallback('restore');
             }
             scheduleAttachHeaderPointerTracker(PANEL_ID);
@@ -4769,5 +4880,7 @@ var edaEsbuildExportName = (() => {
     restoreExpandedPanelLayout,
     COLLAPSED_BAR_CSS,
     PANEL_STATE,
+    getHostDiagnostics,
+    clearHostDiagnostics,
   };
 })();

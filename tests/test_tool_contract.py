@@ -59,6 +59,7 @@ def test_doc_update_preserves_handwritten_rules(tmp_path, monkeypatch):
     assert review.update_document(generated)
 
 
+@pytest.mark.integration
 def test_review_fields_enforces_path_metadata_and_allows_non_filesystem_exemptions():
     from types import SimpleNamespace
 

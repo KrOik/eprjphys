@@ -2097,8 +2097,10 @@
           const saveBtn = /** @type {HTMLButtonElement} */ (dialog.querySelector('[data-save]'));
           try {
             const {intent={},...analysis}=config({ forSave: true });
-            state.intentData={...state.intentData,...intent,schema_version:'0.2',analysis};
-            state.intentDirty=true;
+            AppStore.patchIntent({
+              intentData: { ...state.intentData, ...intent, schema_version: '0.2', analysis },
+              intentDirty: true,
+            });
             if (saveBtn) saveBtn.disabled = true;
             await saveIntentToBridge();
             if (saveBtn) {

@@ -261,27 +261,37 @@ var eprjphysTaskModule = (() => {
     return report;
   }
 
-  function packEnvelope(key, payload, statusOnly) {
+  function packEnvelope(key, payload, statusOnly = false) {
+    if (typeof BridgeProtocol !== 'undefined' && BridgeProtocol && typeof BridgeProtocol.packJsonEnvelope === 'function') {
+      return BridgeProtocol.packJsonEnvelope(key, payload, statusOnly);
+    }
     const serialized = JSON.stringify(payload);
     if (statusOnly) {
-      const out = {};
-      out[key] = serialized;
-      return out;
+      const wrapped = {};
+      wrapped[key] = serialized;
+      return wrapped;
     }
-    const base =
+    const out =
       payload && typeof payload === 'object' && !Array.isArray(payload)
         ? Object.assign({}, payload)
         : { value: payload };
-    base[key] = serialized;
-    return base;
+    out[key] = serialized;
+    return out;
   }
 
-  function unpackEnvelope(raw) {
+  /**
+   * @param {any} raw
+   * @param {...string} keys
+   */
+  function unpackEnvelope(raw, ...keys) {
+    if (typeof BridgeProtocol !== 'undefined' && BridgeProtocol && typeof BridgeProtocol.unpackJsonEnvelope === 'function') {
+      return BridgeProtocol.unpackJsonEnvelope(raw, ...keys);
+    }
     if (!raw || typeof raw !== 'object') {
       return raw;
     }
-    for (let i = 1; i < arguments.length; i += 1) {
-      const key = arguments[i];
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i];
       if (Object.prototype.hasOwnProperty.call(raw, key) && typeof raw[key] === 'string') {
         try {
           return JSON.parse(raw[key]);
@@ -305,8 +315,8 @@ var eprjphysTaskModule = (() => {
   const SPLIT_ESD_BYPASS_KIND = 'split_esd_bypass';
   const ADD_TEARDROP_POUR_KIND = 'add_teardrop_pour';
   const ROUTE_ANCHOR_SPAN_KIND = 'route_anchor_span';
-  const MM_TO_MIL = 1 / 0.0254;
   const MIL_TO_MM = 0.0254;
+  const MM_TO_MIL = 1 / MIL_TO_MM;
   const DEFAULT_TRACE_MATCH_TOL_MIL = 2.0;
   const DEFAULT_VIA_MATCH_TOL_MIL = 4.0;
   const DEFAULT_ESD_BOX_MARGIN_MIL = 45.0;
@@ -314,7 +324,6 @@ var eprjphysTaskModule = (() => {
   const DRC_COORD_ROUND_MIL = 1;
   const MAX_NEW_ERROR_SAMPLES = 5;
   const MAX_PATCHES_PER_GROUP = 256;
-
   function extractDrcErrorCount(drcResult) {
     const info = extractDrcInfo(drcResult);
     return { count: info.count, incomplete: info.incomplete };
@@ -1197,7 +1206,7 @@ var eprjphysTaskModule = (() => {
         if (res.status !== 'applied' || !VIA_PATCH_KINDS.includes(res.kind)) continue;
         const p = patches[res.index];
         let d = Math.hypot(p.x_mil-pt.x,p.y_mil-pt.y);
-        if (d <= (thermal ? 2.5/0.0254 : p.diameter_mil/2+0.5/0.0254) && d < best) {
+        if (d <= (thermal ? 2.5 * MM_TO_MIL : p.diameter_mil / 2 + 0.5 * MM_TO_MIL) && d < best) {
           best = d; victim = res.index;
         }
         const points = p.stub_points_mil || [];
@@ -1207,7 +1216,7 @@ var eprjphysTaskModule = (() => {
           const t = Math.min(1, Math.max(0,
             ((pt.x-a.x)*dx+(pt.y-a.y)*dy)/(dx*dx+dy*dy)));
           d = Math.hypot(a.x+t*dx-pt.x,a.y+t*dy-pt.y);
-          if (d <= p.stub_width_mil/2+0.5/0.0254 && d < best) {
+          if (d <= p.stub_width_mil / 2 + 0.5 * MM_TO_MIL && d < best) {
             best = d; victim = res.index;
           }
         }
@@ -4465,1442 +4474,1452 @@ var eprjphysTaskModule = (() => {
     return null;
   }
 
-  const handlers = {
-    '/bridge/eprjphys/ping': async function handlePing(params) {
-      return await runGuarded(async () => {
-        const res = {
-          ok: true,
-          abi: ABI_VERSION,
-          idle: activeTasks <= 1,
-          echo: params && typeof params === 'object' && params.echo !== undefined ? params.echo : null,
-          timestampMs: Date.now(),
-        };
-        return packEnvelope('eprjphysPingJson', res, false);
-      });
-    },
+  async function handlePing(params) {
+    return await runGuarded(async () => {
+      const res = {
+        ok: true,
+        abi: ABI_VERSION,
+        idle: activeTasks <= 1,
+        echo: params && typeof params === 'object' && params.echo !== undefined ? params.echo : null,
+        timestampMs: Date.now(),
+      };
+      return packEnvelope('eprjphysPingJson', res, false);
+    });
+  }
 
-    '/bridge/eprjphys/context': async function handleContext() {
-      return await runGuarded(async () => {
-        const hasEdaHost = typeof eda !== 'undefined' && eda !== null;
-        const documentUuid = hasEdaHost ? await readDocumentUuidSafe() : null;
-        assertCanExecute();
-        const hostTheme = hasEdaHost ? await readHostThemeSafe() : null;
-        assertCanExecute();
-        const capabilities = {
-          hasEda: hasEdaHost,
-          canReadTheme: hostTheme !== null,
-          canExportDocument: Boolean(
-            hasEdaHost &&
-              eda.sys_FileManager &&
-              typeof eda.sys_FileManager.getDocumentFile === 'function',
-          ),
-          canZoom: Boolean(
-            hasEdaHost &&
-              eda.dmt_EditorControl &&
-              typeof eda.dmt_EditorControl.zoomToRegion === 'function',
-          ),
-          canApplyPatches: Boolean(
-            hasEdaHost &&
-              eda.pcb_Drc &&
-              eda.pcb_Document &&
-              eda.pcb_PrimitiveVia &&
-              eda.pcb_PrimitivePour,
-          ),
-        };
-        return packEnvelope(
-          'eprjphysContextJson',
-          { ok: true, abi: ABI_VERSION, documentUuid, hostTheme, capabilities },
-          false,
-        );
-      });
-    },
+  async function handleContext() {
+    return await runGuarded(async () => {
+      const hasEdaHost = typeof eda !== 'undefined' && eda !== null;
+      const documentUuid = hasEdaHost ? await readDocumentUuidSafe() : null;
+      assertCanExecute();
+      const hostTheme = hasEdaHost ? await readHostThemeSafe() : null;
+      assertCanExecute();
+      const capabilities = {
+        hasEda: hasEdaHost,
+        canReadTheme: hostTheme !== null,
+        canExportDocument: Boolean(
+          hasEdaHost &&
+            eda.sys_FileManager &&
+            typeof eda.sys_FileManager.getDocumentFile === 'function',
+        ),
+        canZoom: Boolean(
+          hasEdaHost &&
+            eda.dmt_EditorControl &&
+            typeof eda.dmt_EditorControl.zoomToRegion === 'function',
+        ),
+        canApplyPatches: Boolean(
+          hasEdaHost &&
+            eda.pcb_Drc &&
+            eda.pcb_Document &&
+            eda.pcb_PrimitiveVia &&
+            eda.pcb_PrimitivePour,
+        ),
+      };
+      return packEnvelope(
+        'eprjphysContextJson',
+        { ok: true, abi: ABI_VERSION, documentUuid, hostTheme, capabilities },
+        false,
+      );
+    });
+  }
 
-    '/bridge/eprjphys/locate': async function handleLocate(params) {
-      return await runGuarded(async () => {
-        const req = params && typeof params === 'object' ? params : {};
-        const net = typeof req.net === 'string' ? req.net.trim() : '';
-        const vp = normalizeLocateViewport(req);
-        const box = vp.box;
+  async function handleLocate(params) {
+    return await runGuarded(async () => {
+      const req = params && typeof params === 'object' ? params : {};
+      const net = typeof req.net === 'string' ? req.net.trim() : '';
+      const vp = normalizeLocateViewport(req);
+      const box = vp.box;
 
-        const hasEdaHost = typeof eda !== 'undefined' && eda !== null;
-        if (!hasEdaHost) {
-          return packEnvelope(
-            'eprjphysLocateJson',
-            { ok: false, error: 'EDA_HOST_UNAVAILABLE', box, net },
-            false,
-          );
-        }
-
-        // Clear residual whole-net highlights, selections, and markers unless caller already cleared them.
-        if (req.clear_previous !== false) {
-          try {
-            if (eda.pcb_Net && typeof eda.pcb_Net.unhighlightAllNets === 'function') {
-              await eda.pcb_Net.unhighlightAllNets();
-            }
-          } catch (_e1) {
-            // Best-effort clear
-          }
-          try {
-            if (eda.pcb_SelectControl && typeof eda.pcb_SelectControl.clearSelected === 'function') {
-              await eda.pcb_SelectControl.clearSelected();
-            }
-          } catch (_e2) {
-            // Best-effort clear
-          }
-          try {
-            if (eda.pcb_Net && typeof eda.pcb_Net.unselectAllNets === 'function') {
-              await eda.pcb_Net.unselectAllNets();
-            }
-          } catch (_e3) {
-            // Best-effort clear
-          }
-          try {
-            if (eda.dmt_EditorControl && typeof eda.dmt_EditorControl.removeIndicatorMarkers === 'function') {
-              await eda.dmt_EditorControl.removeIndicatorMarkers();
-            }
-          } catch (_e4) {
-            // Best-effort clear
-          }
-        }
-
-        const rawNetList = Array.isArray(req.net_list)
-          ? req.net_list
-          : (Array.isArray(req.netList) ? req.netList : (net ? [net] : []));
-        const probeNets = [];
-        for (let i = 0; i < rawNetList.length; i += 1) {
-          const n = typeof rawNetList[i] === 'string' ? rawNetList[i].trim() : '';
-          if (n && !isGroundPourNetName(n) && probeNets.indexOf(n) < 0) probeNets.push(n);
-        }
-        const rawRefdes = Array.isArray(req.refdes_list)
-          ? req.refdes_list
-          : (Array.isArray(req.refdesList) ? req.refdesList : (req.refdes ? [req.refdes] : []));
-        const refdesList = rawRefdes
-          .map((r) => String(r || '').trim())
-          .filter(Boolean);
-        const targetLayerIds = resolveTargetLayerIds(
-          req.layer !== undefined ? req.layer : (req.layer_id !== undefined ? req.layer_id : req.layerId),
-        );
-
-        let selectedPrimitiveIds = [];
-        let totalNetPrimitives = 0;
-        let selectionMode = 'none';
-
-        if (vp.hasLocalRoi) {
-          // Localized ROI / gap / hotspot jump: NEVER select or highlight every primitive of the whole net!
-          if (probeNets.length > 0) {
-            const localMatch = await collectLocalPcbPrimitivesForLocate(
-              probeNets,
-              targetLayerIds,
-              vp.xMil,
-              vp.yMil,
-              vp.startPt,
-              vp.endPt,
-              box,
-            );
-            selectedPrimitiveIds = localMatch.selectedIds;
-            totalNetPrimitives = localMatch.totalNetPrimitives;
-            selectionMode = localMatch.selectionMode;
-            assertCanExecute();
-            if (
-              selectedPrimitiveIds.length > 0 &&
-              eda.pcb_SelectControl &&
-              typeof eda.pcb_SelectControl.doSelectPrimitives === 'function'
-            ) {
-              try {
-                await eda.pcb_SelectControl.doSelectPrimitives(selectedPrimitiveIds);
-              } catch (_eSel) {
-                // Keep selection non-fatal; viewport zoom still focuses the exact ROI.
-              }
-            }
-          }
-
-          if (selectedPrimitiveIds.length === 0 && refdesList.length > 0) {
-            const refSet = new Set(refdesList.map((r) => r.toUpperCase()));
-            if (eda.pcb_PrimitiveComponent && typeof eda.pcb_PrimitiveComponent.getAll === 'function') {
-              try {
-                const comps = await eda.pcb_PrimitiveComponent.getAll();
-                assertCanExecute();
-                const compIds = [];
-                if (Array.isArray(comps)) {
-                  for (let i = 0; i < comps.length; i += 1) {
-                    const c = comps[i];
-                    const des = String(
-                      firstDefined(callState(c, 'getState_Designator', ['designator', 'refdes']), ''),
-                    ).trim().toUpperCase();
-                    if (!des || !refSet.has(des)) continue;
-                    const cid = callState(c, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
-                    if (cid !== undefined && cid !== null && cid !== '') compIds.push(cid);
-                  }
-                }
-                if (
-                  compIds.length > 0 &&
-                  eda.pcb_SelectControl &&
-                  typeof eda.pcb_SelectControl.doSelectPrimitives === 'function'
-                ) {
-                  await eda.pcb_SelectControl.doSelectPrimitives(compIds);
-                  selectedPrimitiveIds = compIds;
-                  selectionMode = 'component_primitives';
-                }
-              } catch (_eComp) {
-                // Fallback below
-              }
-            }
-            if (
-              selectedPrimitiveIds.length === 0 &&
-              eda.pcb_SelectControl &&
-              typeof eda.pcb_SelectControl.doCrossProbeSelect === 'function'
-            ) {
-              try {
-                await eda.pcb_SelectControl.doCrossProbeSelect(refdesList, [], [], true, false);
-                selectionMode = 'component_cross_probe_no_zoom';
-              } catch (_eCp) {
-                // Ignore
-              }
-            }
-          }
-        } else {
-          // Non-localized net jump (no coordinates and no zoomBox given): legacy net highlight allowed.
-          if (net && !isGroundPourNetName(net) && eda.pcb_Net && typeof eda.pcb_Net.highlightNet === 'function') {
-            await eda.pcb_Net.highlightNet(net);
-            selectionMode = 'whole_net_highlight';
-          }
-        }
-
-        assertCanExecute();
-        // Explicitly pan & zoom EasyEDA PCB viewport to the tight defect zoomBox AFTER selection
-        // so EasyEDA never stays zoomed out to the whole board.
-        // Skip zoomToRegion on pure net highlights without coordinates (!vp.hasLocalRoi) so the
-        // viewport never zooms to (0, 0).
-        let zoomed = false;
-        if (
-          vp.hasLocalRoi &&
-          box &&
-          eda.dmt_EditorControl &&
-          typeof eda.dmt_EditorControl.zoomToRegion === 'function'
-        ) {
-          try {
-            const zRes = await eda.dmt_EditorControl.zoomToRegion(box[0], box[1], box[2], box[3]);
-            zoomed = zRes !== false;
-          } catch (_eZoomReg) {
-            zoomed = false;
-          }
-        }
-        if (
-          !zoomed &&
-          vp.hasCoords &&
-          eda.dmt_EditorControl &&
-          typeof eda.dmt_EditorControl.zoomTo === 'function'
-        ) {
-          try {
-            const zRes2 = await eda.dmt_EditorControl.zoomTo(vp.xMil, vp.yMil, 8);
-            zoomed = zRes2 !== false;
-          } catch (_eZoomPt) {
-            zoomed = false;
-          }
-        }
-
-        let markerPlaced = false;
-        if (
-          vp.hasLocalRoi &&
-          vp.hasCoords &&
-          eda.dmt_EditorControl &&
-          typeof eda.dmt_EditorControl.generateIndicatorMarkers === 'function'
-        ) {
-          try {
-            const markerPt = [{ x: vp.xMil, y: vp.yMil }];
-            const mRes = await eda.dmt_EditorControl.generateIndicatorMarkers(markerPt);
-            markerPlaced = mRes !== false;
-          } catch (_eMarker1) {
-            try {
-              const mRes2 = await eda.dmt_EditorControl.generateIndicatorMarkers(vp.xMil, vp.yMil);
-              markerPlaced = mRes2 !== false;
-            } catch (_eMarker2) {
-              markerPlaced = false;
-            }
-          }
-        }
-
-        let toastShown = false;
-        if (
-          req.show_toast &&
-          vp.hasCoords &&
-          vp.xMm !== null &&
-          vp.yMm !== null &&
-          eda.sys_Message &&
-          typeof eda.sys_Message.showToastMessage === 'function'
-        ) {
-          try {
-            const layerText = typeof req.layer === 'string' && req.layer.trim() ? ' [' + req.layer.trim() + ']' : '';
-            const netText = net ? net : (probeNets[0] || (typeof req.label === 'string' ? req.label : '缺陷位置'));
-            const countText = selectedPrimitiveIds.length > 0 && totalNetPrimitives > selectedPrimitiveIds.length
-              ? ' · 局部图元 ' + selectedPrimitiveIds.length + '/' + totalNetPrimitives
-              : '';
-            const msg =
-              'EprjPhys 定位: ' +
-              netText +
-              layerText +
-              ' (' +
-              vp.xMm.toFixed(2) +
-              ', ' +
-              vp.yMm.toFixed(2) +
-              ' mm)' +
-              countText;
-            eda.sys_Message.showToastMessage(msg, 'info', 4);
-            toastShown = true;
-          } catch (_eToast) {
-            toastShown = false;
-          }
-        }
-
+      const hasEdaHost = typeof eda !== 'undefined' && eda !== null;
+      if (!hasEdaHost) {
         return packEnvelope(
           'eprjphysLocateJson',
-          {
-            ok: true,
-            net,
-            box,
-            xMil: vp.xMil,
-            yMil: vp.yMil,
-            xMm: vp.xMm,
-            yMm: vp.yMm,
-            selectedPrimitiveIds,
-            selectedCount: selectedPrimitiveIds.length,
-            totalNetPrimitives,
-            selectionMode,
-            zoomed,
-            markerPlaced,
-            toastShown,
-          },
+          { ok: false, error: 'EDA_HOST_UNAVAILABLE', box, net },
           false,
         );
-      });
-    },
+      }
 
-    '/bridge/eprjphys/export-document': async function handleExportDocument(params) {
-      return await runGuarded(async () => {
-        const req = params && typeof params === 'object' ? params : {};
-        const name = typeof req.name === 'string' && req.name ? req.name : 'eprjphys_current';
-        const format = typeof req.format === 'string' && req.format ? req.format : 'epro2';
-        if (
-          typeof eda === 'undefined' ||
-          !eda ||
-          !eda.sys_FileManager ||
-          typeof eda.sys_FileManager.getDocumentFile !== 'function'
-        ) {
-          return packEnvelope(
-            'eprjphysExportJson',
-            { ok: false, error: 'EDA_FILE_MANAGER_UNAVAILABLE' },
-            false,
-          );
+      // Clear residual whole-net highlights, selections, and markers unless caller already cleared them.
+      if (req.clear_previous !== false) {
+        try {
+          if (eda.pcb_Net && typeof eda.pcb_Net.unhighlightAllNets === 'function') {
+            await eda.pcb_Net.unhighlightAllNets();
+          }
+        } catch (_e1) {
+          // Best-effort clear
         }
-        const docFile = await eda.sys_FileManager.getDocumentFile(name, undefined, format);
-        assertCanExecute();
-        if (!docFile) {
-          return packEnvelope(
-            'eprjphysExportJson',
-            { ok: false, error: 'DOCUMENT_EXPORT_EMPTY' },
-            false,
-          );
+        try {
+          if (eda.pcb_SelectControl && typeof eda.pcb_SelectControl.clearSelected === 'function') {
+            await eda.pcb_SelectControl.clearSelected();
+          }
+        } catch (_e2) {
+          // Best-effort clear
         }
+        try {
+          if (eda.pcb_Net && typeof eda.pcb_Net.unselectAllNets === 'function') {
+            await eda.pcb_Net.unselectAllNets();
+          }
+        } catch (_e3) {
+          // Best-effort clear
+        }
+        try {
+          if (eda.dmt_EditorControl && typeof eda.dmt_EditorControl.removeIndicatorMarkers === 'function') {
+            await eda.dmt_EditorControl.removeIndicatorMarkers();
+          }
+        } catch (_e4) {
+          // Best-effort clear
+        }
+      }
+
+      const rawNetList = Array.isArray(req.net_list)
+        ? req.net_list
+        : (Array.isArray(req.netList) ? req.netList : (net ? [net] : []));
+      const probeNets = [];
+      for (let i = 0; i < rawNetList.length; i += 1) {
+        const n = typeof rawNetList[i] === 'string' ? rawNetList[i].trim() : '';
+        if (n && !isGroundPourNetName(n) && probeNets.indexOf(n) < 0) probeNets.push(n);
+      }
+      const rawRefdes = Array.isArray(req.refdes_list)
+        ? req.refdes_list
+        : (Array.isArray(req.refdesList) ? req.refdesList : (req.refdes ? [req.refdes] : []));
+      const refdesList = rawRefdes
+        .map((r) => String(r || '').trim())
+        .filter(Boolean);
+      const targetLayerIds = resolveTargetLayerIds(
+        req.layer !== undefined ? req.layer : (req.layer_id !== undefined ? req.layer_id : req.layerId),
+      );
+
+      let selectedPrimitiveIds = [];
+      let totalNetPrimitives = 0;
+      let selectionMode = 'none';
+
+      if (vp.hasLocalRoi) {
+        // Localized ROI / gap / hotspot jump: NEVER select or highlight every primitive of the whole net!
+        if (probeNets.length > 0) {
+          const localMatch = await collectLocalPcbPrimitivesForLocate(
+            probeNets,
+            targetLayerIds,
+            vp.xMil,
+            vp.yMil,
+            vp.startPt,
+            vp.endPt,
+            box,
+          );
+          selectedPrimitiveIds = localMatch.selectedIds;
+          totalNetPrimitives = localMatch.totalNetPrimitives;
+          selectionMode = localMatch.selectionMode;
+          assertCanExecute();
+          if (
+            selectedPrimitiveIds.length > 0 &&
+            eda.pcb_SelectControl &&
+            typeof eda.pcb_SelectControl.doSelectPrimitives === 'function'
+          ) {
+            try {
+              await eda.pcb_SelectControl.doSelectPrimitives(selectedPrimitiveIds);
+            } catch (_eSel) {
+              // Keep selection non-fatal; viewport zoom still focuses the exact ROI.
+            }
+          }
+        }
+
+        if (selectedPrimitiveIds.length === 0 && refdesList.length > 0) {
+          const refSet = new Set(refdesList.map((r) => r.toUpperCase()));
+          if (eda.pcb_PrimitiveComponent && typeof eda.pcb_PrimitiveComponent.getAll === 'function') {
+            try {
+              const comps = await eda.pcb_PrimitiveComponent.getAll();
+              assertCanExecute();
+              const compIds = [];
+              if (Array.isArray(comps)) {
+                for (let i = 0; i < comps.length; i += 1) {
+                  const c = comps[i];
+                  const des = String(
+                    firstDefined(callState(c, 'getState_Designator', ['designator', 'refdes']), ''),
+                  ).trim().toUpperCase();
+                  if (!des || !refSet.has(des)) continue;
+                  const cid = callState(c, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+                  if (cid !== undefined && cid !== null && cid !== '') compIds.push(cid);
+                }
+              }
+              if (
+                compIds.length > 0 &&
+                eda.pcb_SelectControl &&
+                typeof eda.pcb_SelectControl.doSelectPrimitives === 'function'
+              ) {
+                await eda.pcb_SelectControl.doSelectPrimitives(compIds);
+                selectedPrimitiveIds = compIds;
+                selectionMode = 'component_primitives';
+              }
+            } catch (_eComp) {
+              // Fallback below
+            }
+          }
+          if (
+            selectedPrimitiveIds.length === 0 &&
+            eda.pcb_SelectControl &&
+            typeof eda.pcb_SelectControl.doCrossProbeSelect === 'function'
+          ) {
+            try {
+              await eda.pcb_SelectControl.doCrossProbeSelect(refdesList, [], [], true, false);
+              selectionMode = 'component_cross_probe_no_zoom';
+            } catch (_eCp) {
+              // Ignore
+            }
+          }
+        }
+      } else {
+        // Non-localized net jump (no coordinates and no zoomBox given): legacy net highlight allowed.
+        if (net && !isGroundPourNetName(net) && eda.pcb_Net && typeof eda.pcb_Net.highlightNet === 'function') {
+          await eda.pcb_Net.highlightNet(net);
+          selectionMode = 'whole_net_highlight';
+        }
+      }
+
+      assertCanExecute();
+      // Explicitly pan & zoom EasyEDA PCB viewport to the tight defect zoomBox AFTER selection
+      // so EasyEDA never stays zoomed out to the whole board.
+      // Skip zoomToRegion on pure net highlights without coordinates (!vp.hasLocalRoi) so the
+      // viewport never zooms to (0, 0).
+      let zoomed = false;
+      if (
+        vp.hasLocalRoi &&
+        box &&
+        eda.dmt_EditorControl &&
+        typeof eda.dmt_EditorControl.zoomToRegion === 'function'
+      ) {
+        try {
+          const zRes = await eda.dmt_EditorControl.zoomToRegion(box[0], box[1], box[2], box[3]);
+          zoomed = zRes !== false;
+        } catch (_eZoomReg) {
+          zoomed = false;
+        }
+      }
+      if (
+        !zoomed &&
+        vp.hasCoords &&
+        eda.dmt_EditorControl &&
+        typeof eda.dmt_EditorControl.zoomTo === 'function'
+      ) {
+        try {
+          const zRes2 = await eda.dmt_EditorControl.zoomTo(vp.xMil, vp.yMil, 8);
+          zoomed = zRes2 !== false;
+        } catch (_eZoomPt) {
+          zoomed = false;
+        }
+      }
+
+      let markerPlaced = false;
+      if (
+        vp.hasLocalRoi &&
+        vp.hasCoords &&
+        eda.dmt_EditorControl &&
+        typeof eda.dmt_EditorControl.generateIndicatorMarkers === 'function'
+      ) {
+        try {
+          const markerPt = [{ x: vp.xMil, y: vp.yMil }];
+          const mRes = await eda.dmt_EditorControl.generateIndicatorMarkers(markerPt);
+          markerPlaced = mRes !== false;
+        } catch (_eMarker1) {
+          try {
+            const mRes2 = await eda.dmt_EditorControl.generateIndicatorMarkers(vp.xMil, vp.yMil);
+            markerPlaced = mRes2 !== false;
+          } catch (_eMarker2) {
+            markerPlaced = false;
+          }
+        }
+      }
+
+      let toastShown = false;
+      if (
+        req.show_toast &&
+        vp.hasCoords &&
+        vp.xMm !== null &&
+        vp.yMm !== null &&
+        eda.sys_Message &&
+        typeof eda.sys_Message.showToastMessage === 'function'
+      ) {
+        try {
+          const layerText = typeof req.layer === 'string' && req.layer.trim() ? ' [' + req.layer.trim() + ']' : '';
+          const netText = net ? net : (probeNets[0] || (typeof req.label === 'string' ? req.label : '缺陷位置'));
+          const countText = selectedPrimitiveIds.length > 0 && totalNetPrimitives > selectedPrimitiveIds.length
+            ? ' · 局部图元 ' + selectedPrimitiveIds.length + '/' + totalNetPrimitives
+            : '';
+          const msg =
+            'EprjPhys 定位: ' +
+            netText +
+            layerText +
+            ' (' +
+            vp.xMm.toFixed(2) +
+            ', ' +
+            vp.yMm.toFixed(2) +
+            ' mm)' +
+            countText;
+          eda.sys_Message.showToastMessage(msg, 'info', 4);
+          toastShown = true;
+        } catch (_eToast) {
+          toastShown = false;
+        }
+      }
+
+      return packEnvelope(
+        'eprjphysLocateJson',
+        {
+          ok: true,
+          net,
+          box,
+          xMil: vp.xMil,
+          yMil: vp.yMil,
+          xMm: vp.xMm,
+          yMm: vp.yMm,
+          selectedPrimitiveIds,
+          selectedCount: selectedPrimitiveIds.length,
+          totalNetPrimitives,
+          selectionMode,
+          zoomed,
+          markerPlaced,
+          toastShown,
+        },
+        false,
+      );
+    });
+  }
+
+  async function handleExportDocument(params) {
+    return await runGuarded(async () => {
+      const req = params && typeof params === 'object' ? params : {};
+      const name = typeof req.name === 'string' && req.name ? req.name : 'eprjphys_current';
+      const format = typeof req.format === 'string' && req.format ? req.format : 'epro2';
+      if (
+        typeof eda === 'undefined' ||
+        !eda ||
+        !eda.sys_FileManager ||
+        typeof eda.sys_FileManager.getDocumentFile !== 'function'
+      ) {
         return packEnvelope(
           'eprjphysExportJson',
+          { ok: false, error: 'EDA_FILE_MANAGER_UNAVAILABLE' },
+          false,
+        );
+      }
+      const docFile = await eda.sys_FileManager.getDocumentFile(name, undefined, format);
+      assertCanExecute();
+      if (!docFile) {
+        return packEnvelope(
+          'eprjphysExportJson',
+          { ok: false, error: 'DOCUMENT_EXPORT_EMPTY' },
+          false,
+        );
+      }
+      return packEnvelope(
+        'eprjphysExportJson',
+        {
+          ok: true,
+          filename: docFile.name || name + '.' + format,
+          hasFile: true,
+        },
+        false,
+      );
+    });
+  }
+
+  async function handleApplyPatches(params) {
+    return await runWrite(async () => {
+      const req = params && typeof params === 'object' ? params : {};
+      const patches = Array.isArray(req.patches) ? req.patches : [];
+      if (patches.length === 0) {
+        return packEnvelope(
+          'eprjphysPatchJson',
+          { ok: false, committed: false, error: 'NO_PATCHES_PROVIDED' },
+          false,
+        );
+      }
+      if (patches.length > MAX_PATCHES_PER_GROUP) {
+        return packEnvelope(
+          'eprjphysPatchJson',
           {
-            ok: true,
-            filename: docFile.name || name + '.' + format,
-            hasFile: true,
+            ok: false,
+            committed: false,
+            error: 'TOO_MANY_PATCHES',
+            maxPatches: MAX_PATCHES_PER_GROUP,
           },
           false,
         );
-      });
-    },
+      }
+      const kinds = patches.map((p) => normalizePatchKind(p));
+      const atomic = kinds.some(k => k === ROUTE_ANCHOR_SPAN_KIND || k === MEANDER_TRACE_KIND);
+      if (!TRACE_WIDENING_ENABLED && kinds.some(k => k === WIDEN_TRACE_KIND || k === SHOVE_TRACE_KIND)) {
+        return packEnvelope('eprjphysPatchJson', { ok: false, committed: false, error: 'UNSUPPORTED_PATCH_KIND' }, false);
+      }
+      const needsVia = kinds.some((k) => VIA_PATCH_KINDS.indexOf(k) >= 0);
+      if (
+        typeof eda === 'undefined' ||
+        !eda ||
+        !eda.pcb_Drc ||
+        !eda.pcb_Document ||
+        (atomic && (typeof eda.pcb_Document.rollbackCommandGroup !== 'function' ||
+          typeof eda.pcb_Document.commitCommandGroup !== 'function')) ||
+        (needsVia && !eda.pcb_PrimitiveVia) ||
+        !eda.pcb_PrimitivePour
+      ) {
+        return packEnvelope(
+          'eprjphysPatchJson',
+          { ok: false, committed: false, error: 'EDA_NATIVE_PCB_API_UNAVAILABLE' },
+          false,
+        );
+      }
 
-    '/bridge/eprjphys/apply-patches': async function handleApplyPatches(params) {
-      return await runWrite(async () => {
-        const req = params && typeof params === 'object' ? params : {};
-        const patches = Array.isArray(req.patches) ? req.patches : [];
-        if (patches.length === 0) {
-          return packEnvelope(
-            'eprjphysPatchJson',
-            { ok: false, committed: false, error: 'NO_PATCHES_PROVIDED' },
-            false,
-          );
-        }
-        if (patches.length > MAX_PATCHES_PER_GROUP) {
-          return packEnvelope(
-            'eprjphysPatchJson',
-            {
-              ok: false,
-              committed: false,
-              error: 'TOO_MANY_PATCHES',
-              maxPatches: MAX_PATCHES_PER_GROUP,
-            },
-            false,
-          );
-        }
-        const kinds = patches.map((p) => normalizePatchKind(p));
-        const atomic = kinds.some(k => k === ROUTE_ANCHOR_SPAN_KIND || k === MEANDER_TRACE_KIND);
-        if (!TRACE_WIDENING_ENABLED && kinds.some(k => k === WIDEN_TRACE_KIND || k === SHOVE_TRACE_KIND)) {
-          return packEnvelope('eprjphysPatchJson', { ok: false, committed: false, error: 'UNSUPPORTED_PATCH_KIND' }, false);
-        }
-        const needsVia = kinds.some((k) => VIA_PATCH_KINDS.indexOf(k) >= 0);
-        if (
-          typeof eda === 'undefined' ||
-          !eda ||
-          !eda.pcb_Drc ||
-          !eda.pcb_Document ||
-          (atomic && (typeof eda.pcb_Document.rollbackCommandGroup !== 'function' ||
-            typeof eda.pcb_Document.commitCommandGroup !== 'function')) ||
-          (needsVia && !eda.pcb_PrimitiveVia) ||
-          !eda.pcb_PrimitivePour
-        ) {
-          return packEnvelope(
-            'eprjphysPatchJson',
-            { ok: false, committed: false, error: 'EDA_NATIVE_PCB_API_UNAVAILABLE' },
-            false,
-          );
-        }
-
-        let groupId = null;
-        let groupStarted = false;
-        let ownershipLost = false;
-        const roundUndoLog = [];
-        async function canAttemptCompensatingRollback() {
-          if (ownershipLost) return false;
-          try {
-            if (!checkOwnershipGuardSync()) return false;
-            if (executionGuard) {
-              return (await executionGuard()) === true;
-            }
-            return true;
-          } catch (_eOwn) {
-            return false;
-          }
-        }
-        async function rollbackGroup() {
-          // A failed host reply does not establish that a second undo is safe.
-          const id = groupId;
-          groupId = null;
-          let groupRollbackOk = false;
-          let groupErr = null;
-          try {
-            if (typeof eda.pcb_Document.rollbackCommandGroup !== 'function') {
-              throw new Error('ROLLBACK_FAILED');
-            }
-            const rbRes = await eda.pcb_Document.rollbackCommandGroup(id);
-            if (atomic ? rbRes !== true : rbRes === false) {
-              throw new Error('ROLLBACK_FAILED');
-            }
-            groupRollbackOk = true;
-          } catch (rbErr) {
-            groupErr = rbErr;
-          }
-          if (groupRollbackOk) {
-            roundUndoLog.length = 0;
-            return;
-          }
-          let compReport = null;
-          // A lost rollback acknowledgement may mean the host already restored
-          // the original tracks. Recreating them again could duplicate copper.
-          if (!atomic && roundUndoLog.length > 0 && (await canAttemptCompensatingRollback())) {
-            compReport = await rollbackPrimitives(roundUndoLog, canAttemptCompensatingRollback);
-          }
-          roundUndoLog.length = 0;
-          const failErr = makeCodedError('ROLLBACK_FAILED', 'ROLLBACK_FAILED');
-          if (groupErr && groupErr.message && groupErr.message !== 'ROLLBACK_FAILED') {
-            failErr.cause = groupErr;
-          }
-          if (compReport) {
-            Object.assign(failErr, { compensation: compReport });
-          }
-          throw failErr;
-        }
-        const results = [];
+      let groupId = null;
+      let groupStarted = false;
+      let ownershipLost = false;
+      const roundUndoLog = [];
+      async function canAttemptCompensatingRollback() {
+        if (ownershipLost) return false;
         try {
+          if (!checkOwnershipGuardSync()) return false;
+          if (executionGuard) {
+            return (await executionGuard()) === true;
+          }
+          return true;
+        } catch (_eOwn) {
+          return false;
+        }
+      }
+      async function rollbackGroup() {
+        // A failed host reply does not establish that a second undo is safe.
+        const id = groupId;
+        groupId = null;
+        let groupRollbackOk = false;
+        let groupErr = null;
+        try {
+          if (typeof eda.pcb_Document.rollbackCommandGroup !== 'function') {
+            throw new Error('ROLLBACK_FAILED');
+          }
+          const rbRes = await eda.pcb_Document.rollbackCommandGroup(id);
+          if (atomic ? rbRes !== true : rbRes === false) {
+            throw new Error('ROLLBACK_FAILED');
+          }
+          groupRollbackOk = true;
+        } catch (rbErr) {
+          groupErr = rbErr;
+        }
+        if (groupRollbackOk) {
+          roundUndoLog.length = 0;
+          return;
+        }
+        let compReport = null;
+        // A lost rollback acknowledgement may mean the host already restored
+        // the original tracks. Recreating them again could duplicate copper.
+        if (!atomic && roundUndoLog.length > 0 && (await canAttemptCompensatingRollback())) {
+          compReport = await rollbackPrimitives(roundUndoLog, canAttemptCompensatingRollback);
+        }
+        roundUndoLog.length = 0;
+        const failErr = makeCodedError('ROLLBACK_FAILED', 'ROLLBACK_FAILED');
+        if (groupErr && groupErr.message && groupErr.message !== 'ROLLBACK_FAILED') {
+          failErr.cause = groupErr;
+        }
+        if (compReport) {
+          Object.assign(failErr, { compensation: compReport });
+        }
+        throw failErr;
+      }
+      const results = [];
+      try {
+        await assertWriteAllowed();
+        const beforeDrc = await eda.pcb_Drc.checkDetailed();
+        assertCanExecute();
+        const beforeInfo = extractDrcInfo(beforeDrc);
+        const stitch = kinds.some(k => k === ADD_PAD_VIA_KIND || k === 'add_stitching_via');
+        const prune = !atomic && (req.pruneOnDrcError === true || (stitch && req.pruneOnDrcError !== false));
+        const waiveEsdUnrouted =
+          !atomic && req.waiveEsdUnrouted !== false && req.waive_esd_unrouted !== false;
+        const esdBoxes = waiveEsdUnrouted ? parseEsdPinPairBoxesMil(req, patches) : [];
+        const excluded = new Set();
+        const missingStubs = new Set();
+        const incomplete = (raw, info) =>
+          !info ||
+          info.incomplete ||
+          !info.hasCount ||
+          raw == null ||
+          (typeof raw === 'object' &&
+            !Array.isArray(raw) &&
+            ((raw.state === 'failed' && !info.count) ||
+              Number(raw.errorCount || 0) > info.count ||
+              Number(raw.totalCount || 0) > info.count)) ||
+          // A count alone cannot distinguish a resolved violation from a new one.
+          (!info.fingerprints && (info.count > 0 || ((atomic || stitch) && raw.state !== 'passed'))) ||
+          (atomic && !completeRoutingDrc(raw));
+        if (incomplete(beforeDrc, beforeInfo)) {
+          return packEnvelope(
+            'eprjphysPatchJson',
+            { ok: false, committed: false, drcIncomplete: true, error: 'BASELINE_DRC_INCOMPLETE' },
+            false,
+          );
+        }
+        for (let round = 0; ; round++) {
+          results.length = 0;
+          roundUndoLog.length = 0;
           await assertWriteAllowed();
-          const beforeDrc = await eda.pcb_Drc.checkDetailed();
+          const groupRes = await eda.pcb_Document.beginCommandGroup('EprjPhys Additive Via Patch');
+          groupId = typeof groupRes === 'object' ? groupRes?.groupId : groupRes;
+          if (groupId == null || groupId === false || groupId === '' ||
+              (atomic && (typeof groupId !== 'string' || !groupId.trim()))) {
+            groupId = null;
+            throw new Error('COMMAND_GROUP_UNAVAILABLE');
+          }
+          groupStarted = true;
           assertCanExecute();
-          const beforeInfo = extractDrcInfo(beforeDrc);
-          const stitch = kinds.some(k => k === ADD_PAD_VIA_KIND || k === 'add_stitching_via');
-          const prune = !atomic && (req.pruneOnDrcError === true || (stitch && req.pruneOnDrcError !== false));
-          const waiveEsdUnrouted =
-            !atomic && req.waiveEsdUnrouted !== false && req.waive_esd_unrouted !== false;
-          const esdBoxes = waiveEsdUnrouted ? parseEsdPinPairBoxesMil(req, patches) : [];
-          const excluded = new Set();
-          const missingStubs = new Set();
-          const incomplete = (raw, info) =>
-            !info ||
-            info.incomplete ||
-            !info.hasCount ||
-            raw == null ||
-            (typeof raw === 'object' &&
-              !Array.isArray(raw) &&
-              ((raw.state === 'failed' && !info.count) ||
-                Number(raw.errorCount || 0) > info.count ||
-                Number(raw.totalCount || 0) > info.count)) ||
-            // A count alone cannot distinguish a resolved violation from a new one.
-            (!info.fingerprints && (info.count > 0 || ((atomic || stitch) && raw.state !== 'passed'))) ||
-            (atomic && !completeRoutingDrc(raw));
-          if (incomplete(beforeDrc, beforeInfo)) {
+
+          for (let i = 0; i < patches.length; i += 1) {
+            assertCanExecute();
+            const p = patches[i] && typeof patches[i] === 'object' ? patches[i] : {};
+            const kind = kinds[i];
+            /** @type {{ status: string, kind: string, reason?: string, index?: number, patchId?: string, net?: string, nets?: string[] }} */
+            let res;
+            if (excluded.has(i)) {
+              res = { status: 'skipped', kind,
+                reason: missingStubs.has(i) ? 'STUB_READBACK_FAILED' : 'PRUNED_DRC' };
+            } else if (kind === ADD_PAD_VIA_KIND) {
+              try {
+                res = await applyPadViaPatch(p, roundUndoLog);
+              } catch (err) {
+                if (!prune || round >= 3 || err.message !== 'STUB_READBACK_FAILED') throw err;
+                missingStubs.add(i);
+                res = { status: 'skipped', kind, reason: err.message };
+              }
+            } else if (VIA_PATCH_KINDS.indexOf(kind) >= 0) {
+              res = await applyViaPatch(p, kind, roundUndoLog);
+            } else if (kind === WIDEN_TRACE_KIND) {
+              res = await applyWidenTracePatch(p, roundUndoLog);
+            } else if (kind === SHOVE_TRACE_KIND) {
+              res = await applyShoveTracePatch(p, roundUndoLog);
+            } else if (kind === ADD_COPPER_STRAP_KIND) {
+              res = await applyCopperStrapPatch(p, roundUndoLog);
+            } else if (kind === MEANDER_TRACE_KIND) {
+              res = await applyMeanderTracePatch(p, roundUndoLog);
+            } else if (kind === MOVE_STITCHING_VIA_KIND) {
+              res = await applyMoveStitchingViaPatch(p, roundUndoLog);
+            } else if (kind === ADD_KEEPOUT_REGION_KIND) {
+              res = await applyKeepoutRegionPatch(p, roundUndoLog);
+            } else if (kind === SPLIT_ESD_BYPASS_KIND) {
+              res = await applySplitEsdBypassPatch(p, roundUndoLog);
+            } else if (kind === ADD_TEARDROP_POUR_KIND) {
+              res = await applyTeardropPourPatch(p, roundUndoLog);
+            } else if (kind === ROUTE_ANCHOR_SPAN_KIND) {
+              res = await applyRouteAnchorSpanPatch(p, roundUndoLog);
+            } else {
+              res = { status: 'skipped', kind, reason: 'UNSUPPORTED_PATCH_KIND' };
+            }
+            res.index = i;
+            if (typeof p.patch_id === 'string' && p.patch_id) res.patchId = p.patch_id;
+            results.push(res);
+            if (atomic && res.status !== 'applied') {
+              throw new Error(res.reason || 'INCOMPLETE_PATCH_BATCH');
+            }
+          }
+
+          if ([...missingStubs].some(i => !excluded.has(i))) {
+            await rollbackGroup();
+            missingStubs.forEach(i => excluded.add(i));
+            continue;
+          }
+          const appliedCount = results.filter((r) => r.status === 'applied').length;
+          const skippedCount = results.length - appliedCount;
+          if (appliedCount === 0) {
+            await rollbackGroup();
             return packEnvelope(
               'eprjphysPatchJson',
-              { ok: false, committed: false, drcIncomplete: true, error: 'BASELINE_DRC_INCOMPLETE' },
+              {
+                ok: false,
+                committed: false,
+                rolledBack: true,
+                error: 'NO_PATCHES_APPLIED',
+                appliedCount: 0,
+                skippedCount,
+                results,
+              },
               false,
             );
           }
-          for (let round = 0; ; round++) {
-            results.length = 0;
-            roundUndoLog.length = 0;
-            await assertWriteAllowed();
-            const groupRes = await eda.pcb_Document.beginCommandGroup('EprjPhys Additive Via Patch');
-            groupId = typeof groupRes === 'object' ? groupRes?.groupId : groupRes;
-            if (groupId == null || groupId === false || groupId === '' ||
-                (atomic && (typeof groupId !== 'string' || !groupId.trim()))) {
-              groupId = null;
-              throw new Error('COMMAND_GROUP_UNAVAILABLE');
-            }
-            groupStarted = true;
-            assertCanExecute();
 
-            for (let i = 0; i < patches.length; i += 1) {
-              assertCanExecute();
-              const p = patches[i] && typeof patches[i] === 'object' ? patches[i] : {};
-              const kind = kinds[i];
-              /** @type {{ status: string, kind: string, reason?: string, index?: number, patchId?: string, net?: string, nets?: string[] }} */
-              let res;
-              if (excluded.has(i)) {
-                res = { status: 'skipped', kind,
-                  reason: missingStubs.has(i) ? 'STUB_READBACK_FAILED' : 'PRUNED_DRC' };
-              } else if (kind === ADD_PAD_VIA_KIND) {
-                try {
-                  res = await applyPadViaPatch(p, roundUndoLog);
-                } catch (err) {
-                  if (!prune || round >= 3 || err.message !== 'STUB_READBACK_FAILED') throw err;
-                  missingStubs.add(i);
-                  res = { status: 'skipped', kind, reason: err.message };
-                }
-              } else if (VIA_PATCH_KINDS.indexOf(kind) >= 0) {
-                res = await applyViaPatch(p, kind, roundUndoLog);
-              } else if (kind === WIDEN_TRACE_KIND) {
-                res = await applyWidenTracePatch(p, roundUndoLog);
-              } else if (kind === SHOVE_TRACE_KIND) {
-                res = await applyShoveTracePatch(p, roundUndoLog);
-              } else if (kind === ADD_COPPER_STRAP_KIND) {
-                res = await applyCopperStrapPatch(p, roundUndoLog);
-              } else if (kind === MEANDER_TRACE_KIND) {
-                res = await applyMeanderTracePatch(p, roundUndoLog);
-              } else if (kind === MOVE_STITCHING_VIA_KIND) {
-                res = await applyMoveStitchingViaPatch(p, roundUndoLog);
-              } else if (kind === ADD_KEEPOUT_REGION_KIND) {
-                res = await applyKeepoutRegionPatch(p, roundUndoLog);
-              } else if (kind === SPLIT_ESD_BYPASS_KIND) {
-                res = await applySplitEsdBypassPatch(p, roundUndoLog);
-              } else if (kind === ADD_TEARDROP_POUR_KIND) {
-                res = await applyTeardropPourPatch(p, roundUndoLog);
-              } else if (kind === ROUTE_ANCHOR_SPAN_KIND) {
-                res = await applyRouteAnchorSpanPatch(p, roundUndoLog);
-              } else {
-                res = { status: 'skipped', kind, reason: 'UNSUPPORTED_PATCH_KIND' };
-              }
-              res.index = i;
-              if (typeof p.patch_id === 'string' && p.patch_id) res.patchId = p.patch_id;
-              results.push(res);
-              if (atomic && res.status !== 'applied') {
-                throw new Error(res.reason || 'INCOMPLETE_PATCH_BATCH');
+          await assertWriteAllowed();
+          const poured = await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
+          if (atomic ? poured !== true : poured === false) {
+            throw new Error('REPOUR_FAILED');
+          }
+          assertCanExecute();
+          await assertWriteAllowed();
+          const afterDrc = await eda.pcb_Drc.checkDetailed();
+          assertCanExecute();
+          const afterInfo = extractDrcInfo(afterDrc);
+          const diff = diffDrcInfo(beforeInfo, afterInfo, {
+            waiveEsdUnrouted,
+            esdBoxes,
+          });
+
+          const invalid = incomplete(afterDrc, afterInfo);
+          if (invalid || diff.newErrors > 0) {
+            await rollbackGroup();
+            if (!invalid && prune && round < 3 && diff.mode === 'fingerprint') {
+              const bad = attributeNewErrors(beforeInfo, afterInfo.items, patches, results, diff.newErrors);
+              if (bad && bad.size && bad.size < appliedCount) {
+                bad.forEach(i => excluded.add(i));
+                continue;
               }
             }
+            return packEnvelope(
+              'eprjphysPatchJson',
+              {
+                ok: false,
+                committed: false,
+                rolledBack: true,
+                beforeErrors: beforeInfo.count,
+                afterErrors: afterInfo.count,
+                newErrors: diff.newErrors,
+                resolvedErrors: diff.resolvedErrors,
+                waivedEsdErrors: diff.waivedEsdErrors || 0,
+                drcDiffMode: diff.mode,
+                newErrorSamples: diff.samples,
+                drcIncomplete: invalid,
+                drcComplete: !invalid,
+                appliedCount: 0,
+                skippedCount,
+                results,
+              },
+              false,
+            );
+          }
 
-            if ([...missingStubs].some(i => !excluded.has(i))) {
-              await rollbackGroup();
-              missingStubs.forEach(i => excluded.add(i));
+          await assertWriteAllowed();
+          const committed = await eda.pcb_Document.commitCommandGroup(groupId);
+          if (atomic ? committed !== true : committed === false) {
+            throw new Error('COMMIT_FAILED');
+          }
+          groupId = null;
+          roundUndoLog.length = 0;
+
+          const netsToMeasure = new Set();
+          for (let i = 0; i < results.length; i += 1) {
+            const r = results[i];
+            if (
+              !r ||
+              r.status !== 'applied' ||
+              (r.kind !== MEANDER_TRACE_KIND && r.kind !== ROUTE_ANCHOR_SPAN_KIND)
+            ) {
               continue;
             }
-            const appliedCount = results.filter((r) => r.status === 'applied').length;
-            const skippedCount = results.length - appliedCount;
-            if (appliedCount === 0) {
-              await rollbackGroup();
-              return packEnvelope(
-                'eprjphysPatchJson',
-                {
-                  ok: false,
-                  committed: false,
-                  rolledBack: true,
-                  error: 'NO_PATCHES_APPLIED',
-                  appliedCount: 0,
-                  skippedCount,
-                  results,
-                },
-                false,
-              );
-            }
-
-            await assertWriteAllowed();
-            const poured = await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
-            if (atomic ? poured !== true : poured === false) {
-              throw new Error('REPOUR_FAILED');
-            }
-            assertCanExecute();
-            await assertWriteAllowed();
-            const afterDrc = await eda.pcb_Drc.checkDetailed();
-            assertCanExecute();
-            const afterInfo = extractDrcInfo(afterDrc);
-            const diff = diffDrcInfo(beforeInfo, afterInfo, {
-              waiveEsdUnrouted,
-              esdBoxes,
-            });
-
-            const invalid = incomplete(afterDrc, afterInfo);
-            if (invalid || diff.newErrors > 0) {
-              await rollbackGroup();
-              if (!invalid && prune && round < 3 && diff.mode === 'fingerprint') {
-                const bad = attributeNewErrors(beforeInfo, afterInfo.items, patches, results, diff.newErrors);
-                if (bad && bad.size && bad.size < appliedCount) {
-                  bad.forEach(i => excluded.add(i));
-                  continue;
-                }
+            if (Array.isArray(r.nets)) {
+              for (let j = 0; j < r.nets.length; j += 1) {
+                if (r.nets[j]) netsToMeasure.add(r.nets[j]);
               }
-              return packEnvelope(
-                'eprjphysPatchJson',
-                {
-                  ok: false,
-                  committed: false,
-                  rolledBack: true,
-                  beforeErrors: beforeInfo.count,
-                  afterErrors: afterInfo.count,
-                  newErrors: diff.newErrors,
-                  resolvedErrors: diff.resolvedErrors,
-                  waivedEsdErrors: diff.waivedEsdErrors || 0,
-                  drcDiffMode: diff.mode,
-                  newErrorSamples: diff.samples,
-                  drcIncomplete: invalid,
-                  drcComplete: !invalid,
-                  appliedCount: 0,
-                  skippedCount,
-                  results,
-                },
-                false,
-              );
-            }
-
-            await assertWriteAllowed();
-            const committed = await eda.pcb_Document.commitCommandGroup(groupId);
-            if (atomic ? committed !== true : committed === false) {
-              throw new Error('COMMIT_FAILED');
-            }
-            groupId = null;
-            roundUndoLog.length = 0;
-
-            const netsToMeasure = new Set();
-            for (let i = 0; i < results.length; i += 1) {
-              const r = results[i];
-              if (
-                !r ||
-                r.status !== 'applied' ||
-                (r.kind !== MEANDER_TRACE_KIND && r.kind !== ROUTE_ANCHOR_SPAN_KIND)
-              ) {
-                continue;
-              }
-              if (Array.isArray(r.nets)) {
-                for (let j = 0; j < r.nets.length; j += 1) {
-                  if (r.nets[j]) netsToMeasure.add(r.nets[j]);
-                }
-              } else if (r.net) {
-                netsToMeasure.add(r.net);
-              }
-            }
-            const measuredLengthsMm = {};
-            if (
-              netsToMeasure.size > 0 &&
-              eda.pcb_Net &&
-              typeof eda.pcb_Net.getNetLength === 'function'
-            ) {
-              for (const netName of netsToMeasure) {
-                try {
-                  assertCanExecute();
-                  const rawLen = await eda.pcb_Net.getNetLength(netName);
-                  const lenMil = toFiniteNum(
-                    rawLen && typeof rawLen === 'object'
-                      ? firstDefined(rawLen.length, rawLen.totalLength, rawLen.value)
-                      : rawLen,
-                  );
-                  if (isFiniteNum(lenMil)) {
-                    measuredLengthsMm[netName] = Number((lenMil * MIL_TO_MM).toFixed(4));
-                  }
-                } catch (_lenErr) {
-                  // Best-effort readback after commit
-                }
-              }
-            }
-
-            const committedPayload = {
-              ok: true,
-              committed: true,
-              drcComplete: atomic ? true : undefined,
-              prunedCount: excluded.size,
-              rounds: round + 1,
-              appliedCount,
-              skippedCount,
-              beforeErrors: beforeInfo.count,
-              afterErrors: afterInfo.count,
-              newErrors: 0,
-              resolvedErrors: diff.resolvedErrors,
-              waivedEsdErrors: diff.waivedEsdErrors || 0,
-              drcDiffMode: diff.mode,
-              results,
-            };
-            if (diff.waivedEsdSamples && diff.waivedEsdSamples.length > 0) {
-              committedPayload.waivedEsdSamples = diff.waivedEsdSamples;
-            }
-            if (
-              kinds.indexOf(MEANDER_TRACE_KIND) >= 0 ||
-              kinds.indexOf(ROUTE_ANCHOR_SPAN_KIND) >= 0 ||
-              Object.keys(measuredLengthsMm).length > 0
-            ) {
-              committedPayload.measuredLengthsMm = measuredLengthsMm;
-            }
-            return packEnvelope('eprjphysPatchJson', committedPayload, false);
-          }
-        } catch (err) {
-          if (err && (err.code === 'BRIDGE_OWNERSHIP_LOST' || err.message === 'BRIDGE_OWNERSHIP_LOST')) {
-            ownershipLost = true;
-          }
-          let rolledBack = false;
-          let rollbackCompensation = err && err.compensation ? err.compensation : null;
-          if (groupId != null) {
-            try {
-              await rollbackGroup();
-              rolledBack = true;
-            } catch (rbErr) {
-              rolledBack = false;
-              if (rbErr && rbErr.compensation) rollbackCompensation = rbErr.compensation;
+            } else if (r.net) {
+              netsToMeasure.add(r.net);
             }
           }
-          const errPayload = {
-            ok: false,
-            committed: false,
-            rolledBack,
-            error: err && err.message ? err.message : String(err),
+          const measuredLengthsMm = {};
+          if (
+            netsToMeasure.size > 0 &&
+            eda.pcb_Net &&
+            typeof eda.pcb_Net.getNetLength === 'function'
+          ) {
+            for (const netName of netsToMeasure) {
+              try {
+                assertCanExecute();
+                const rawLen = await eda.pcb_Net.getNetLength(netName);
+                const lenMil = toFiniteNum(
+                  rawLen && typeof rawLen === 'object'
+                    ? firstDefined(rawLen.length, rawLen.totalLength, rawLen.value)
+                    : rawLen,
+                );
+                if (isFiniteNum(lenMil)) {
+                  measuredLengthsMm[netName] = Number((lenMil * MIL_TO_MM).toFixed(4));
+                }
+              } catch (_lenErr) {
+                // Best-effort readback after commit
+              }
+            }
+          }
+
+          const committedPayload = {
+            ok: true,
+            committed: true,
+            drcComplete: atomic ? true : undefined,
+            prunedCount: excluded.size,
+            rounds: round + 1,
+            appliedCount,
+            skippedCount,
+            beforeErrors: beforeInfo.count,
+            afterErrors: afterInfo.count,
+            newErrors: 0,
+            resolvedErrors: diff.resolvedErrors,
+            waivedEsdErrors: diff.waivedEsdErrors || 0,
+            drcDiffMode: diff.mode,
             results,
           };
-          if (err && typeof err.code === 'string' && err.code) {
-            errPayload.errorCode = err.code;
+          if (diff.waivedEsdSamples && diff.waivedEsdSamples.length > 0) {
+            committedPayload.waivedEsdSamples = diff.waivedEsdSamples;
           }
-          if (groupStarted && !rolledBack) errPayload.uncertain = true;
-          if (atomic && groupStarted) {
-            if (rolledBack) errPayload.appliedCount = 0;
-            errPayload.skippedCount = results.filter(r => r.status === 'skipped').length;
+          if (
+            kinds.indexOf(MEANDER_TRACE_KIND) >= 0 ||
+            kinds.indexOf(ROUTE_ANCHOR_SPAN_KIND) >= 0 ||
+            Object.keys(measuredLengthsMm).length > 0
+          ) {
+            committedPayload.measuredLengthsMm = measuredLengthsMm;
           }
-          if (rollbackCompensation) {
-            errPayload.rollbackCompensation = rollbackCompensation;
-          }
-          return packEnvelope('eprjphysPatchJson', errPayload, false);
+          return packEnvelope('eprjphysPatchJson', committedPayload, false);
         }
-      });
-    },
-
-    '/bridge/eprjphys/read-project-pinout': async function handleReadProjectPinout(params) {
-      return await runGuarded(async () => {
-        const req = params && typeof params === 'object' ? params : {};
-        const hasEdaHost = typeof eda !== 'undefined' && eda !== null;
-        if (!hasEdaHost) {
-          return packEnvelope(
-            'eprjphysPinoutJson',
-            {
-              ok: false,
-              error: 'EDA_HOST_UNAVAILABLE',
-              diag: {
-                reason_code: 'eda_host_unavailable',
-                reason_zh: '当前未连接到嘉立创 EDA 宿主环境。',
-                attempts: [],
-              },
-            },
-            false,
-          );
+      } catch (err) {
+        if (err && (err.code === 'BRIDGE_OWNERSHIP_LOST' || err.message === 'BRIDGE_OWNERSHIP_LOST')) {
+          ownershipLost = true;
         }
-
-        const tree = await probeSchematicProjectTree();
-        assertCanExecute();
-        const projectName = tree.projectName || (typeof req.projectName === 'string' ? req.projectName.trim() : '');
-        const projectUuid = tree.projectUuid || (typeof req.projectUuid === 'string' ? req.projectUuid.trim() : '');
-        const projectKey = projectUuid || projectName || 'default_project';
-        const sheetNames = tree.pages.map((p) => p.name);
-        const sheetUuids = tree.pages.map((p) => p.uuid);
-        const attempts = [];
-        const diag = {
-          project_uuid: projectUuid || null,
-          project_name: projectName || null,
-          active_doc_uuid: tree.activeDocUuid || null,
-          active_doc_type: tree.activeDocType || null,
-          active_is_pcb: Boolean(tree.activeIsPcb),
-          active_is_schematic: Boolean(tree.activeIsSchematic),
-          schematic_count: tree.schematicCount,
-          sheet_count: tree.pages.length,
-          sheet_names: sheetNames,
-          sheet_uuids: sheetUuids,
-          attempts,
-        };
-
-        const finalizeSuccess = async (source, edaNetlist, sheetsByUuidPatch) => {
-          await saveSchematicCacheRecord(projectKey, {
-            projectUuid,
-            projectName,
-            source,
-            sheetNames,
-            eda_netlist: edaNetlist,
-            sheetsByUuid: sheetsByUuidPatch || undefined,
-          });
-          diag.source = source;
-          diag.reason_code = 'ok';
-          return packEnvelope(
-            'eprjphysPinoutJson',
-            {
-              ok: true,
-              source,
-              projectName,
-              projectUuid,
-              sheet_names: sheetNames,
-              eda_netlist: edaNetlist,
-              diag,
-            },
-            false,
-          );
-        };
-
-        // Path 1: Authoritative EasyEDA schematic netlist APIs (sch_Netlist / sch_ManufactureData)
-        const directNetlist = await tryReadAuthoritativeNetlist(sheetNames, attempts);
-        if (directNetlist) {
-          return await finalizeSuccess(directNetlist.source, directNetlist.eda_netlist);
-        }
-
-        // Path 2: Project / Schematic Archive Export (.epro2 / .esch2) via sys_FileManager.
-        // Crucial when PCB tab is active: getDocumentFile() only exports the active PCB, whereas
-        // getSchematicFile / getProjectFile / getProjectFileByProjectUuid exports ALL schematic sheets!
-        if (req.allowProjectExport !== false && eda.sys_FileManager && typeof eda.sys_FileManager === 'object') {
-          const fm = eda.sys_FileManager;
-          const baseName = projectName ? projectName.replace(/[^\w.-]+/g, '_') : 'eprjphys_project';
-          const exportCandidates = [];
-          if (typeof fm.getSchematicFile === 'function') {
-            exportCandidates.push({
-              label: 'sys_FileManager.getSchematicFile',
-              filename: baseName + '.esch2',
-              call: () => fm.getSchematicFile(baseName, undefined, 'esch2'),
-              fallbackCall: () => fm.getSchematicFile(baseName),
-            });
-          }
-          if (typeof fm.getProjectFile === 'function') {
-            exportCandidates.push({
-              label: 'sys_FileManager.getProjectFile',
-              filename: baseName + '.epro2',
-              call: () => fm.getProjectFile(baseName, undefined, 'epro2'),
-              fallbackCall: () => fm.getProjectFile(baseName),
-            });
-          }
-          if (projectUuid && typeof fm.getProjectFileByProjectUuid === 'function') {
-            exportCandidates.push({
-              label: 'sys_FileManager.getProjectFileByProjectUuid',
-              filename: baseName + '.epro2',
-              call: () => fm.getProjectFileByProjectUuid(projectUuid, baseName),
-              fallbackCall: () => fm.getProjectFileByProjectUuid(projectUuid),
-            });
-          }
-
-          for (let i = 0; i < exportCandidates.length; i += 1) {
-            assertCanExecute();
-            const cand = exportCandidates[i];
-            try {
-              let exported = await cand.call();
-              if (!exported && typeof cand.fallbackCall === 'function') {
-                exported = await cand.fallbackCall();
-              }
-              assertCanExecute();
-              const bytes = await readExportedBytesSafe(exported);
-              assertCanExecute();
-              if (bytes && bytes.length > 0 && bytesContainSchematicPayload(bytes)) {
-                const archiveB64 = uint8ToBase64Safe(bytes);
-                attempts.push({ step: cand.label, status: 'ok', bytes: bytes.length });
-                return await finalizeSuccess('sys_project_archive', {
-                  archive_base64: archiveB64,
-                  archive_filename: (exported && exported.name) ? String(exported.name) : cand.filename,
-                  sheet_names: sheetNames,
-                });
-              }
-              attempts.push({
-                step: cand.label,
-                status: bytes && bytes.length > 0 ? 'pcb_only_no_schematic_entries' : 'empty',
-              });
-            } catch (err) {
-              if (isGuardFailureError(err)) throw err;
-              attempts.push({
-                step: cand.label,
-                status: 'error',
-                detail: err && err.message ? String(err.message).slice(0, 160) : String(err).slice(0, 160),
-              });
-            }
-          }
-        }
-
-        // Path 3: Live schematic component + pin scan on current context (allPages=true)
-        let primitiveReadError = null;
-        try {
-          assertCanExecute();
-          const activePageEntry = tree.activeDocUuid
-            ? tree.pages.find((p) => p.uuid === tree.activeDocUuid)
-            : null;
-          const activePageHint = activePageEntry ? activePageEntry.name : (tree.activeIsSchematic ? tree.activeDocName : '');
-          const livePins = await harvestCanvasPinsFromActiveContext(true, activePageHint);
-          if (livePins.length > 0) {
-            const deduped = deduplicatePrimitivePins(livePins);
-            const sheetsPatch = {};
-            if (activePageEntry) {
-              // Also capture per-page pins when user is currently viewing one of a multi-sheet project's tabs
-              const singleSheetPins = tree.pages.length > 1
-                ? await harvestCanvasPinsFromActiveContext(false, activePageEntry.name)
-                : deduped;
-              sheetsPatch[activePageEntry.uuid] = {
-                uuid: activePageEntry.uuid,
-                name: activePageEntry.name,
-                pins: singleSheetPins.length > 0 ? singleSheetPins : deduped,
-              };
-            }
-            const distinctPages = new Set(deduped.map((p) => p.page).filter(Boolean));
-            attempts.push({
-              step: 'sch_PrimitiveComponent.getAll(allPages=true)',
-              status: 'ok',
-              pin_count: deduped.length,
-              distinct_pages: distinctPages.size,
-            });
-            // If project only has <=1 sheet, or allPages=true already captured multiple pages, return immediately!
-            // Otherwise (e.g. EasyEDA returned only the active sheet when sheet_count > 1), merge with remaining sheets below.
-            if (tree.pages.length <= 1 || distinctPages.size >= tree.pages.length || req.allowTabHarvest === false) {
-              if (tree.pages.length > 1 && req.allowTabHarvest === false) {
-                // Passive capture of currently active schematic sheet: merge with any already-cached sheets!
-                await saveSchematicCacheRecord(projectKey, {
-                  projectUuid,
-                  projectName,
-                  source: 'sch_primitive_pins',
-                  sheetNames,
-                  sheetsByUuid: sheetsPatch,
-                });
-                const mergedCached = await loadSchematicCacheRecord(projectKey, tree.pages);
-                if (mergedCached) {
-                  diag.source = mergedCached.source;
-                  diag.reason_code = 'ok';
-                  return packEnvelope(
-                    'eprjphysPinoutJson',
-                    {
-                      ok: true,
-                      source: mergedCached.source,
-                      projectName,
-                      projectUuid,
-                      sheet_names: mergedCached.sheetNames,
-                      eda_netlist: mergedCached.eda_netlist,
-                      diag,
-                    },
-                    false,
-                  );
-                }
-              }
-              return await finalizeSuccess(
-                'sch_primitive_pins',
-                { primitive_pins: deduped, sheet_names: sheetNames },
-                sheetsPatch,
-              );
-            }
-          } else {
-            attempts.push({ step: 'sch_PrimitiveComponent.getAll(allPages=true)', status: 'empty' });
-          }
-        } catch (err) {
-          if (isGuardFailureError(err)) throw err;
-          primitiveReadError = err;
-          attempts.push({
-            step: 'sch_PrimitiveComponent.getAll(allPages=true)',
-            status: 'error',
-            detail: err && err.message ? String(err.message).slice(0, 160) : String(err).slice(0, 160),
-          });
-        }
-
-        // Path 4: Multi-sheet page iteration via dmt_EditorControl.openDocument(pageUuid)
-        // When the PCB tab is active (or allPages=true only read 1 sheet), iterate each schematic sheet
-        // (e.g. `1.core` and `2.interface`), harvest pins/netlist across ALL sheets, and restore the PCB tab!
-        if (
-          req.allowTabHarvest !== false &&
-          !writing &&
-          tree.pages.length > 0 &&
-          eda.dmt_EditorControl &&
-          typeof eda.dmt_EditorControl.openDocument === 'function'
-        ) {
-          const origDocUuid = tree.activeDocUuid;
-          const origTabId = tree.activeTabId;
-          const harvestedPins = [];
-          const sheetsByUuid = {};
-          let netlistFromOpenedSheet = null;
-          let switchedTab = false;
-
+        let rolledBack = false;
+        let rollbackCompensation = err && err.compensation ? err.compensation : null;
+        if (groupId != null) {
           try {
-            for (let i = 0; i < tree.pages.length; i += 1) {
-              assertCanExecute();
-              const page = tree.pages[i];
-              if (!page.uuid) continue;
-              try {
-                switchedTab = true;
-                const openedTabId = await eda.dmt_EditorControl.openDocument(page.uuid);
-                assertCanExecute();
-                if (typeof eda.dmt_EditorControl.waitForDocumentReady === 'function') {
-                  await raceWithTimeout(
-                    eda.dmt_EditorControl.waitForDocumentReady(openedTabId || page.uuid),
-                    1200,
-                  );
-                }
-                assertCanExecute();
-              } catch (openErr) {
-                if (isGuardFailureError(openErr)) throw openErr;
-                attempts.push({
-                  step: 'openDocument(' + page.name + ')',
-                  status: 'error',
-                  detail: openErr && openErr.message ? String(openErr.message).slice(0, 120) : String(openErr).slice(0, 120),
-                });
-                continue;
-              }
-
-              // On the first opened schematic tab, retry project-wide authoritative netlist once
-              if (i === 0 && !netlistFromOpenedSheet) {
-                netlistFromOpenedSheet = await tryReadAuthoritativeNetlist(sheetNames, attempts);
-                if (netlistFromOpenedSheet) break;
-              }
-
-              try {
-                const sheetPins = await harvestCanvasPinsFromActiveContext(false, page.name);
-                attempts.push({
-                  step: 'harvestSheet(' + page.name + ')',
-                  status: sheetPins.length > 0 ? 'ok' : 'empty',
-                  pin_count: sheetPins.length,
-                });
-                if (sheetPins.length > 0) {
-                  sheetsByUuid[page.uuid] = { uuid: page.uuid, name: page.name, pins: sheetPins };
-                  for (let k = 0; k < sheetPins.length; k += 1) harvestedPins.push(sheetPins[k]);
-                }
-              } catch (sheetErr) {
-                if (isGuardFailureError(sheetErr)) throw sheetErr;
-                attempts.push({
-                  step: 'harvestSheet(' + page.name + ')',
-                  status: 'error',
-                  detail: sheetErr && sheetErr.message ? String(sheetErr.message).slice(0, 120) : String(sheetErr).slice(0, 120),
-                });
-              }
-            }
-          } finally {
-            if (switchedTab) {
-              let restoredTabOk = false;
-              if (origTabId && typeof eda.dmt_EditorControl.activateDocument === 'function') {
-                try {
-                  const actRes = await eda.dmt_EditorControl.activateDocument(origTabId);
-                  restoredTabOk = actRes !== false;
-                } catch (_eRestoreAct) {
-                  restoredTabOk = false;
-                }
-              }
-              if (!restoredTabOk && origDocUuid) {
-                try {
-                  const restoredTab = await eda.dmt_EditorControl.openDocument(origDocUuid);
-                  if (typeof eda.dmt_EditorControl.waitForDocumentReady === 'function') {
-                    await raceWithTimeout(
-                      eda.dmt_EditorControl.waitForDocumentReady(restoredTab || origDocUuid),
-                      1200,
-                    );
-                  }
-                } catch (_eRestoreOpen) {
-                  // Best-effort restore of original PCB tab
-                }
-              }
-            }
-          }
-
-          if (netlistFromOpenedSheet) {
-            return await finalizeSuccess(
-              netlistFromOpenedSheet.source + '_via_sheet_tab',
-              netlistFromOpenedSheet.eda_netlist,
-            );
-          }
-          const dedupedMulti = deduplicatePrimitivePins(harvestedPins);
-          if (dedupedMulti.length > 0) {
-            return await finalizeSuccess(
-              'sch_multi_sheet_pins',
-              { primitive_pins: dedupedMulti, sheet_names: sheetNames },
-              sheetsByUuid,
-            );
+            await rollbackGroup();
+            rolledBack = true;
+          } catch (rbErr) {
+            rolledBack = false;
+            if (rbErr && rbErr.compensation) rollbackCompensation = rbErr.compensation;
           }
         }
-
-        // Path 5: Persistent per-project cache fallback (populated when schematic tabs were previously visited)
-        const forceFresh = Boolean(req.force || req.forceRefresh);
-        const cached = forceFresh ? null : await loadSchematicCacheRecord(projectKey, tree.pages);
-        if (cached) {
-          attempts.push({ step: 'projectSchematicCache', status: 'hit', source: cached.source });
-          diag.source = cached.source;
-          diag.reason_code = 'ok';
-          return packEnvelope(
-            'eprjphysPinoutJson',
-            {
-              ok: true,
-              source: cached.source,
-              projectName,
-              projectUuid,
-              sheet_names: cached.sheetNames.length > 0 ? cached.sheetNames : sheetNames,
-              eda_netlist: cached.eda_netlist,
-              diag,
-            },
-            false,
-          );
+        const errPayload = {
+          ok: false,
+          committed: false,
+          rolledBack,
+          error: err && err.message ? err.message : String(err),
+          results,
+        };
+        if (err && typeof err.code === 'string' && err.code) {
+          errPayload.errorCode = err.code;
         }
-
-        // If none of the paths succeeded and Path 3 threw an explicit exception with no other APIs available,
-        // preserve structured error + diagnostic detail.
-        if (tree.pages.length === 0 && tree.schematicCount === 0 && (tree.activeIsPcb || projectUuid || projectName)) {
-          diag.reason_code = 'project_has_no_schematics';
-          diag.reason_zh = '当前嘉立创工程仅包含独立 PCB 文档，未检测到任何原理图图页。';
-        } else if (tree.activeIsPcb && tree.pages.length > 0) {
-          diag.reason_code = 'pcb_tab_active_schematic_api_inaccessible';
-          diag.reason_zh =
-            '检测到工程内含 ' +
-            tree.pages.length +
-            ' 张原理图图页（' +
-            sheetNames.join('、') +
-            '），但当前宿主在 PCB 标签页下未能读取原理图网表或图元引脚。';
-        } else if (tree.pages.length > 0) {
-          diag.reason_code = 'schematic_sheets_empty';
-          diag.reason_zh =
-            '工程包含原理图图页（' + sheetNames.join('、') + '），但未提取到任何带位号的有效器件引脚。';
-        } else {
-          diag.reason_code = 'schematic_api_unavailable';
-          diag.reason_zh = '当前嘉立创 EDA 宿主未返回原理图网表或器件引脚数据。';
+        if (groupStarted && !rolledBack) errPayload.uncertain = true;
+        if (atomic && groupStarted) {
+          if (rolledBack) errPayload.appliedCount = 0;
+          errPayload.skippedCount = results.filter(r => r.status === 'skipped').length;
         }
-
-        if (primitiveReadError && attempts.length === 1) {
-          return packEnvelope(
-            'eprjphysPinoutJson',
-            {
-              ok: false,
-              error: 'SCHEMATIC_PINOUT_READ_FAILED',
-              detail: primitiveReadError && primitiveReadError.message
-                ? primitiveReadError.message
-                : String(primitiveReadError),
-              projectName,
-              projectUuid,
-              diag,
-            },
-            false,
-          );
+        if (rollbackCompensation) {
+          errPayload.rollbackCompensation = rollbackCompensation;
         }
+        return packEnvelope('eprjphysPatchJson', errPayload, false);
+      }
+    });
+  }
 
+  async function handleReadProjectPinout(params) {
+    return await runGuarded(async () => {
+      const req = params && typeof params === 'object' ? params : {};
+      const hasEdaHost = typeof eda !== 'undefined' && eda !== null;
+      if (!hasEdaHost) {
         return packEnvelope(
           'eprjphysPinoutJson',
           {
             ok: false,
-            error: 'SCHEMATIC_PINOUT_UNAVAILABLE',
+            error: 'EDA_HOST_UNAVAILABLE',
+            diag: {
+              reason_code: 'eda_host_unavailable',
+              reason_zh: '当前未连接到嘉立创 EDA 宿主环境。',
+              attempts: [],
+            },
+          },
+          false,
+        );
+      }
+
+      const tree = await probeSchematicProjectTree();
+      assertCanExecute();
+      const projectName = tree.projectName || (typeof req.projectName === 'string' ? req.projectName.trim() : '');
+      const projectUuid = tree.projectUuid || (typeof req.projectUuid === 'string' ? req.projectUuid.trim() : '');
+      const projectKey = projectUuid || projectName || 'default_project';
+      const sheetNames = tree.pages.map((p) => p.name);
+      const sheetUuids = tree.pages.map((p) => p.uuid);
+      const attempts = [];
+      const diag = {
+        project_uuid: projectUuid || null,
+        project_name: projectName || null,
+        active_doc_uuid: tree.activeDocUuid || null,
+        active_doc_type: tree.activeDocType || null,
+        active_is_pcb: Boolean(tree.activeIsPcb),
+        active_is_schematic: Boolean(tree.activeIsSchematic),
+        schematic_count: tree.schematicCount,
+        sheet_count: tree.pages.length,
+        sheet_names: sheetNames,
+        sheet_uuids: sheetUuids,
+        attempts,
+      };
+
+      const finalizeSuccess = async (source, edaNetlist, sheetsByUuidPatch) => {
+        await saveSchematicCacheRecord(projectKey, {
+          projectUuid,
+          projectName,
+          source,
+          sheetNames,
+          eda_netlist: edaNetlist,
+          sheetsByUuid: sheetsByUuidPatch || undefined,
+        });
+        diag.source = source;
+        diag.reason_code = 'ok';
+        return packEnvelope(
+          'eprjphysPinoutJson',
+          {
+            ok: true,
+            source,
+            projectName,
+            projectUuid,
+            sheet_names: sheetNames,
+            eda_netlist: edaNetlist,
+            diag,
+          },
+          false,
+        );
+      };
+
+      // Path 1: Authoritative EasyEDA schematic netlist APIs (sch_Netlist / sch_ManufactureData)
+      const directNetlist = await tryReadAuthoritativeNetlist(sheetNames, attempts);
+      if (directNetlist) {
+        return await finalizeSuccess(directNetlist.source, directNetlist.eda_netlist);
+      }
+
+      // Path 2: Project / Schematic Archive Export (.epro2 / .esch2) via sys_FileManager.
+      // Crucial when PCB tab is active: getDocumentFile() only exports the active PCB, whereas
+      // getSchematicFile / getProjectFile / getProjectFileByProjectUuid exports ALL schematic sheets!
+      if (req.allowProjectExport !== false && eda.sys_FileManager && typeof eda.sys_FileManager === 'object') {
+        const fm = eda.sys_FileManager;
+        const baseName = projectName ? projectName.replace(/[^\w.-]+/g, '_') : 'eprjphys_project';
+        const exportCandidates = [];
+        if (typeof fm.getSchematicFile === 'function') {
+          exportCandidates.push({
+            label: 'sys_FileManager.getSchematicFile',
+            filename: baseName + '.esch2',
+            call: () => fm.getSchematicFile(baseName, undefined, 'esch2'),
+            fallbackCall: () => fm.getSchematicFile(baseName),
+          });
+        }
+        if (typeof fm.getProjectFile === 'function') {
+          exportCandidates.push({
+            label: 'sys_FileManager.getProjectFile',
+            filename: baseName + '.epro2',
+            call: () => fm.getProjectFile(baseName, undefined, 'epro2'),
+            fallbackCall: () => fm.getProjectFile(baseName),
+          });
+        }
+        if (projectUuid && typeof fm.getProjectFileByProjectUuid === 'function') {
+          exportCandidates.push({
+            label: 'sys_FileManager.getProjectFileByProjectUuid',
+            filename: baseName + '.epro2',
+            call: () => fm.getProjectFileByProjectUuid(projectUuid, baseName),
+            fallbackCall: () => fm.getProjectFileByProjectUuid(projectUuid),
+          });
+        }
+
+        for (let i = 0; i < exportCandidates.length; i += 1) {
+          assertCanExecute();
+          const cand = exportCandidates[i];
+          try {
+            let exported = await cand.call();
+            if (!exported && typeof cand.fallbackCall === 'function') {
+              exported = await cand.fallbackCall();
+            }
+            assertCanExecute();
+            const bytes = await readExportedBytesSafe(exported);
+            assertCanExecute();
+            if (bytes && bytes.length > 0 && bytesContainSchematicPayload(bytes)) {
+              const archiveB64 = uint8ToBase64Safe(bytes);
+              attempts.push({ step: cand.label, status: 'ok', bytes: bytes.length });
+              return await finalizeSuccess('sys_project_archive', {
+                archive_base64: archiveB64,
+                archive_filename: (exported && exported.name) ? String(exported.name) : cand.filename,
+                sheet_names: sheetNames,
+              });
+            }
+            attempts.push({
+              step: cand.label,
+              status: bytes && bytes.length > 0 ? 'pcb_only_no_schematic_entries' : 'empty',
+            });
+          } catch (err) {
+            if (isGuardFailureError(err)) throw err;
+            attempts.push({
+              step: cand.label,
+              status: 'error',
+              detail: err && err.message ? String(err.message).slice(0, 160) : String(err).slice(0, 160),
+            });
+          }
+        }
+      }
+
+      // Path 3: Live schematic component + pin scan on current context (allPages=true)
+      let primitiveReadError = null;
+      try {
+        assertCanExecute();
+        const activePageEntry = tree.activeDocUuid
+          ? tree.pages.find((p) => p.uuid === tree.activeDocUuid)
+          : null;
+        const activePageHint = activePageEntry ? activePageEntry.name : (tree.activeIsSchematic ? tree.activeDocName : '');
+        const livePins = await harvestCanvasPinsFromActiveContext(true, activePageHint);
+        if (livePins.length > 0) {
+          const deduped = deduplicatePrimitivePins(livePins);
+          const sheetsPatch = {};
+          if (activePageEntry) {
+            // Also capture per-page pins when user is currently viewing one of a multi-sheet project's tabs
+            const singleSheetPins = tree.pages.length > 1
+              ? await harvestCanvasPinsFromActiveContext(false, activePageEntry.name)
+              : deduped;
+            sheetsPatch[activePageEntry.uuid] = {
+              uuid: activePageEntry.uuid,
+              name: activePageEntry.name,
+              pins: singleSheetPins.length > 0 ? singleSheetPins : deduped,
+            };
+          }
+          const distinctPages = new Set(deduped.map((p) => p.page).filter(Boolean));
+          attempts.push({
+            step: 'sch_PrimitiveComponent.getAll(allPages=true)',
+            status: 'ok',
+            pin_count: deduped.length,
+            distinct_pages: distinctPages.size,
+          });
+          // If project only has <=1 sheet, or allPages=true already captured multiple pages, return immediately!
+          // Otherwise (e.g. EasyEDA returned only the active sheet when sheet_count > 1), merge with remaining sheets below.
+          if (tree.pages.length <= 1 || distinctPages.size >= tree.pages.length || req.allowTabHarvest === false) {
+            if (tree.pages.length > 1 && req.allowTabHarvest === false) {
+              // Passive capture of currently active schematic sheet: merge with any already-cached sheets!
+              await saveSchematicCacheRecord(projectKey, {
+                projectUuid,
+                projectName,
+                source: 'sch_primitive_pins',
+                sheetNames,
+                sheetsByUuid: sheetsPatch,
+              });
+              const mergedCached = await loadSchematicCacheRecord(projectKey, tree.pages);
+              if (mergedCached) {
+                diag.source = mergedCached.source;
+                diag.reason_code = 'ok';
+                return packEnvelope(
+                  'eprjphysPinoutJson',
+                  {
+                    ok: true,
+                    source: mergedCached.source,
+                    projectName,
+                    projectUuid,
+                    sheet_names: mergedCached.sheetNames,
+                    eda_netlist: mergedCached.eda_netlist,
+                    diag,
+                  },
+                  false,
+                );
+              }
+            }
+            return await finalizeSuccess(
+              'sch_primitive_pins',
+              { primitive_pins: deduped, sheet_names: sheetNames },
+              sheetsPatch,
+            );
+          }
+        } else {
+          attempts.push({ step: 'sch_PrimitiveComponent.getAll(allPages=true)', status: 'empty' });
+        }
+      } catch (err) {
+        if (isGuardFailureError(err)) throw err;
+        primitiveReadError = err;
+        attempts.push({
+          step: 'sch_PrimitiveComponent.getAll(allPages=true)',
+          status: 'error',
+          detail: err && err.message ? String(err.message).slice(0, 160) : String(err).slice(0, 160),
+        });
+      }
+
+      // Path 4: Multi-sheet page iteration via dmt_EditorControl.openDocument(pageUuid)
+      // When the PCB tab is active (or allPages=true only read 1 sheet), iterate each schematic sheet
+      // (e.g. `1.core` and `2.interface`), harvest pins/netlist across ALL sheets, and restore the PCB tab!
+      if (
+        req.allowTabHarvest !== false &&
+        !writing &&
+        tree.pages.length > 0 &&
+        eda.dmt_EditorControl &&
+        typeof eda.dmt_EditorControl.openDocument === 'function'
+      ) {
+        const origDocUuid = tree.activeDocUuid;
+        const origTabId = tree.activeTabId;
+        const harvestedPins = [];
+        const sheetsByUuid = {};
+        let netlistFromOpenedSheet = null;
+        let switchedTab = false;
+
+        try {
+          for (let i = 0; i < tree.pages.length; i += 1) {
+            assertCanExecute();
+            const page = tree.pages[i];
+            if (!page.uuid) continue;
+            try {
+              switchedTab = true;
+              const openedTabId = await eda.dmt_EditorControl.openDocument(page.uuid);
+              assertCanExecute();
+              if (typeof eda.dmt_EditorControl.waitForDocumentReady === 'function') {
+                await raceWithTimeout(
+                  eda.dmt_EditorControl.waitForDocumentReady(openedTabId || page.uuid),
+                  1200,
+                );
+              }
+              assertCanExecute();
+            } catch (openErr) {
+              if (isGuardFailureError(openErr)) throw openErr;
+              attempts.push({
+                step: 'openDocument(' + page.name + ')',
+                status: 'error',
+                detail: openErr && openErr.message ? String(openErr.message).slice(0, 120) : String(openErr).slice(0, 120),
+              });
+              continue;
+            }
+
+            // On the first opened schematic tab, retry project-wide authoritative netlist once
+            if (i === 0 && !netlistFromOpenedSheet) {
+              netlistFromOpenedSheet = await tryReadAuthoritativeNetlist(sheetNames, attempts);
+              if (netlistFromOpenedSheet) break;
+            }
+
+            try {
+              const sheetPins = await harvestCanvasPinsFromActiveContext(false, page.name);
+              attempts.push({
+                step: 'harvestSheet(' + page.name + ')',
+                status: sheetPins.length > 0 ? 'ok' : 'empty',
+                pin_count: sheetPins.length,
+              });
+              if (sheetPins.length > 0) {
+                sheetsByUuid[page.uuid] = { uuid: page.uuid, name: page.name, pins: sheetPins };
+                for (let k = 0; k < sheetPins.length; k += 1) harvestedPins.push(sheetPins[k]);
+              }
+            } catch (sheetErr) {
+              if (isGuardFailureError(sheetErr)) throw sheetErr;
+              attempts.push({
+                step: 'harvestSheet(' + page.name + ')',
+                status: 'error',
+                detail: sheetErr && sheetErr.message ? String(sheetErr.message).slice(0, 120) : String(sheetErr).slice(0, 120),
+              });
+            }
+          }
+        } finally {
+          if (switchedTab) {
+            let restoredTabOk = false;
+            if (origTabId && typeof eda.dmt_EditorControl.activateDocument === 'function') {
+              try {
+                const actRes = await eda.dmt_EditorControl.activateDocument(origTabId);
+                restoredTabOk = actRes !== false;
+              } catch (_eRestoreAct) {
+                restoredTabOk = false;
+              }
+            }
+            if (!restoredTabOk && origDocUuid) {
+              try {
+                const restoredTab = await eda.dmt_EditorControl.openDocument(origDocUuid);
+                if (typeof eda.dmt_EditorControl.waitForDocumentReady === 'function') {
+                  await raceWithTimeout(
+                    eda.dmt_EditorControl.waitForDocumentReady(restoredTab || origDocUuid),
+                    1200,
+                  );
+                }
+              } catch (_eRestoreOpen) {
+                // Best-effort restore of original PCB tab
+              }
+            }
+          }
+        }
+
+        if (netlistFromOpenedSheet) {
+          return await finalizeSuccess(
+            netlistFromOpenedSheet.source + '_via_sheet_tab',
+            netlistFromOpenedSheet.eda_netlist,
+          );
+        }
+        const dedupedMulti = deduplicatePrimitivePins(harvestedPins);
+        if (dedupedMulti.length > 0) {
+          return await finalizeSuccess(
+            'sch_multi_sheet_pins',
+            { primitive_pins: dedupedMulti, sheet_names: sheetNames },
+            sheetsByUuid,
+          );
+        }
+      }
+
+      // Path 5: Persistent per-project cache fallback (populated when schematic tabs were previously visited)
+      const forceFresh = Boolean(req.force || req.forceRefresh);
+      const cached = forceFresh ? null : await loadSchematicCacheRecord(projectKey, tree.pages);
+      if (cached) {
+        attempts.push({ step: 'projectSchematicCache', status: 'hit', source: cached.source });
+        diag.source = cached.source;
+        diag.reason_code = 'ok';
+        return packEnvelope(
+          'eprjphysPinoutJson',
+          {
+            ok: true,
+            source: cached.source,
+            projectName,
+            projectUuid,
+            sheet_names: cached.sheetNames.length > 0 ? cached.sheetNames : sheetNames,
+            eda_netlist: cached.eda_netlist,
+            diag,
+          },
+          false,
+        );
+      }
+
+      // If none of the paths succeeded and Path 3 threw an explicit exception with no other APIs available,
+      // preserve structured error + diagnostic detail.
+      if (tree.pages.length === 0 && tree.schematicCount === 0 && (tree.activeIsPcb || projectUuid || projectName)) {
+        diag.reason_code = 'project_has_no_schematics';
+        diag.reason_zh = '当前嘉立创工程仅包含独立 PCB 文档，未检测到任何原理图图页。';
+      } else if (tree.activeIsPcb && tree.pages.length > 0) {
+        diag.reason_code = 'pcb_tab_active_schematic_api_inaccessible';
+        diag.reason_zh =
+          '检测到工程内含 ' +
+          tree.pages.length +
+          ' 张原理图图页（' +
+          sheetNames.join('、') +
+          '），但当前宿主在 PCB 标签页下未能读取原理图网表或图元引脚。';
+      } else if (tree.pages.length > 0) {
+        diag.reason_code = 'schematic_sheets_empty';
+        diag.reason_zh =
+          '工程包含原理图图页（' + sheetNames.join('、') + '），但未提取到任何带位号的有效器件引脚。';
+      } else {
+        diag.reason_code = 'schematic_api_unavailable';
+        diag.reason_zh = '当前嘉立创 EDA 宿主未返回原理图网表或器件引脚数据。';
+      }
+
+      if (primitiveReadError && attempts.length === 1) {
+        return packEnvelope(
+          'eprjphysPinoutJson',
+          {
+            ok: false,
+            error: 'SCHEMATIC_PINOUT_READ_FAILED',
+            detail: primitiveReadError && primitiveReadError.message
+              ? primitiveReadError.message
+              : String(primitiveReadError),
             projectName,
             projectUuid,
             diag,
           },
           false,
         );
-      });
-    },
+      }
 
-    '/bridge/eprjphys/silkscreen/place': async function handleSilkscreenPlace(params) {
-      return await runWrite(async () => {
-        const req = params && typeof params === 'object' ? params : {};
-        const pngBase64 = typeof req.pngBase64 === 'string' ? req.pngBase64.trim() : '';
-        const widthMm = toFiniteNum(req.widthMm);
-        const heightMm = toFiniteNum(req.heightMm);
-        const xMm = toFiniteNum(req.xMm);
-        const yMm = toFiniteNum(req.yMm);
-        const hasLayerInput =
-          req.layerId !== undefined || req.layer_id !== undefined || req.layer !== undefined;
-        const targetLayer = hasLayerInput ? resolveLayerId(req) : 3;
+      return packEnvelope(
+        'eprjphysPinoutJson',
+        {
+          ok: false,
+          error: 'SCHEMATIC_PINOUT_UNAVAILABLE',
+          projectName,
+          projectUuid,
+          diag,
+        },
+        false,
+      );
+    });
+  }
 
-        if (
-          !pngBase64 ||
-          !isFiniteNum(widthMm) ||
-          widthMm <= 0 ||
-          !isFiniteNum(heightMm) ||
-          heightMm <= 0 ||
-          !isFiniteNum(xMm) ||
-          !isFiniteNum(yMm) ||
-          !isFiniteNum(targetLayer) ||
-          !Number.isInteger(targetLayer) ||
-          targetLayer <= 0
-        ) {
-          return packEnvelope(
-            'eprjphysSilkscreenJson',
-            {
-              ok: false,
-              error: 'INVALID_SILKSCREEN_PARAMS',
-              detail: 'pngBase64, widthMm > 0, heightMm > 0, finite xMm/yMm, and valid layerId are required.',
-            },
-            false,
-          );
-        }
+  async function handleSilkscreenPlace(params) {
+    return await runWrite(async () => {
+      const req = params && typeof params === 'object' ? params : {};
+      const pngBase64 = typeof req.pngBase64 === 'string' ? req.pngBase64.trim() : '';
+      const widthMm = toFiniteNum(req.widthMm);
+      const heightMm = toFiniteNum(req.heightMm);
+      const xMm = toFiniteNum(req.xMm);
+      const yMm = toFiniteNum(req.yMm);
+      const hasLayerInput =
+        req.layerId !== undefined || req.layer_id !== undefined || req.layer !== undefined;
+      const targetLayer = hasLayerInput ? resolveLayerId(req) : 3;
 
-        const hasSilkscreenApi = Boolean(
-          typeof eda !== 'undefined' &&
-            eda &&
-            eda.pcb_MathPolygon &&
-            typeof eda.pcb_MathPolygon.convertImageToComplexPolygon === 'function' &&
-            eda.pcb_PrimitiveImage &&
-            typeof eda.pcb_PrimitiveImage.create === 'function',
+      if (
+        !pngBase64 ||
+        !isFiniteNum(widthMm) ||
+        widthMm <= 0 ||
+        !isFiniteNum(heightMm) ||
+        heightMm <= 0 ||
+        !isFiniteNum(xMm) ||
+        !isFiniteNum(yMm) ||
+        !isFiniteNum(targetLayer) ||
+        !Number.isInteger(targetLayer) ||
+        targetLayer <= 0
+      ) {
+        return packEnvelope(
+          'eprjphysSilkscreenJson',
+          {
+            ok: false,
+            error: 'INVALID_SILKSCREEN_PARAMS',
+            detail: 'pngBase64, widthMm > 0, heightMm > 0, finite xMm/yMm, and valid layerId are required.',
+          },
+          false,
         );
-        if (!hasSilkscreenApi) {
-          return packEnvelope(
-            'eprjphysSilkscreenJson',
-            {
-              ok: false,
-              error: 'SILKSCREEN_IMAGE_API_UNAVAILABLE',
-              detail:
-                '当前嘉立创 EDA 宿主未提供 pcb_MathPolygon / pcb_PrimitiveImage 接口，请升级专业版或使用离线导出功能。',
-            },
-            false,
-          );
-        }
+      }
 
-        let imageBlob;
-        try {
-          imageBlob = base64ToBlob(pngBase64, 'image/png');
-        } catch (decodeErr) {
-          return packEnvelope(
-            'eprjphysSilkscreenJson',
-            {
-              ok: false,
-              error: 'INVALID_BASE64_IMAGE',
-              detail: decodeErr && decodeErr.message ? decodeErr.message : String(decodeErr),
-            },
-            false,
-          );
-        }
+      const hasSilkscreenApi = Boolean(
+        typeof eda !== 'undefined' &&
+          eda &&
+          eda.pcb_MathPolygon &&
+          typeof eda.pcb_MathPolygon.convertImageToComplexPolygon === 'function' &&
+          eda.pcb_PrimitiveImage &&
+          typeof eda.pcb_PrimitiveImage.create === 'function',
+      );
+      if (!hasSilkscreenApi) {
+        return packEnvelope(
+          'eprjphysSilkscreenJson',
+          {
+            ok: false,
+            error: 'SILKSCREEN_IMAGE_API_UNAVAILABLE',
+            detail:
+              '当前嘉立创 EDA 宿主未提供 pcb_MathPolygon / pcb_PrimitiveImage 接口，请升级专业版或使用离线导出功能。',
+          },
+          false,
+        );
+      }
 
-        const widthMil = widthMm * MM_TO_MIL;
-        const heightMil = heightMm * MM_TO_MIL;
-        const xMil = xMm * MM_TO_MIL;
-        const yMil = yMm * MM_TO_MIL;
-        const rotRaw = toFiniteNum(req.rotation);
-        const rotationDeg = isFiniteNum(rotRaw) ? rotRaw : 0;
-        const tolerance = clampNum(req.tolerance, 0, 1, 0.4);
-        const simplification = clampNum(req.simplification, 0, 1, 0.46);
-        const smoothing = clampNum(req.smoothing, 0, 1.33, 0);
-        const despeckling = clampNum(req.despeckling, 0, 5, 0);
-        const whiteAsBackground =
-          req.whiteAsBackground !== undefined ? Boolean(req.whiteAsBackground) : true;
-        const inversion = req.inversion !== undefined ? Boolean(req.inversion) : false;
-        const vectorizeParams = {
+      let imageBlob;
+      try {
+        imageBlob = base64ToBlob(pngBase64, 'image/png');
+      } catch (decodeErr) {
+        return packEnvelope(
+          'eprjphysSilkscreenJson',
+          {
+            ok: false,
+            error: 'INVALID_BASE64_IMAGE',
+            detail: decodeErr && decodeErr.message ? decodeErr.message : String(decodeErr),
+          },
+          false,
+        );
+      }
+
+      const widthMil = widthMm * MM_TO_MIL;
+      const heightMil = heightMm * MM_TO_MIL;
+      const xMil = xMm * MM_TO_MIL;
+      const yMil = yMm * MM_TO_MIL;
+      const rotRaw = toFiniteNum(req.rotation);
+      const rotationDeg = isFiniteNum(rotRaw) ? rotRaw : 0;
+      const tolerance = clampNum(req.tolerance, 0, 1, 0.4);
+      const simplification = clampNum(req.simplification, 0, 1, 0.46);
+      const smoothing = clampNum(req.smoothing, 0, 1.33, 0);
+      const despeckling = clampNum(req.despeckling, 0, 5, 0);
+      const whiteAsBackground =
+        req.whiteAsBackground !== undefined ? Boolean(req.whiteAsBackground) : true;
+      const inversion = req.inversion !== undefined ? Boolean(req.inversion) : false;
+      const vectorizeParams = {
+        tolerance,
+        simplification,
+        smoothing,
+        despeckling,
+        whiteAsBackground,
+        inversion,
+      };
+
+      try {
+        await assertWriteAllowed();
+        const complexPolygon = await eda.pcb_MathPolygon.convertImageToComplexPolygon(
+          imageBlob,
+          widthMil,
+          heightMil,
           tolerance,
           simplification,
           smoothing,
           despeckling,
           whiteAsBackground,
           inversion,
-        };
-
-        try {
-          await assertWriteAllowed();
-          const complexPolygon = await eda.pcb_MathPolygon.convertImageToComplexPolygon(
-            imageBlob,
-            widthMil,
-            heightMil,
-            tolerance,
-            simplification,
-            smoothing,
-            despeckling,
-            whiteAsBackground,
-            inversion,
+        );
+        await assertWriteAllowed();
+        if (!complexPolygon) {
+          return packEnvelope(
+            'eprjphysSilkscreenJson',
+            {
+              ok: false,
+              error: 'SILKSCREEN_VECTORIZE_FAILED',
+              detail: 'Failed to vectorize silkscreen image into complex polygon.',
+            },
+            false,
           );
-          await assertWriteAllowed();
-          if (!complexPolygon) {
-            return packEnvelope(
-              'eprjphysSilkscreenJson',
-              {
-                ok: false,
-                error: 'SILKSCREEN_VECTORIZE_FAILED',
-                detail: 'Failed to vectorize silkscreen image into complex polygon.',
-              },
-              false,
-            );
-          }
+        }
 
-          const img = await eda.pcb_PrimitiveImage.create(
+        const img = await eda.pcb_PrimitiveImage.create(
+          xMil,
+          yMil,
+          complexPolygon,
+          targetLayer,
+          widthMil,
+          heightMil,
+          rotationDeg,
+          Boolean(req.mirror),
+          Boolean(req.lock),
+        );
+        assertCanExecute();
+        if (!img) {
+          return packEnvelope(
+            'eprjphysSilkscreenJson',
+            {
+              ok: false,
+              error: 'SILKSCREEN_CREATE_FAILED',
+              detail: 'pcb_PrimitiveImage.create returned an empty result.',
+            },
+            false,
+          );
+        }
+
+        const primitiveId = callState(img, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+
+        if (req.zoomToPlaced !== false) {
+          try {
+            if (
+              primitiveId !== undefined &&
+              primitiveId !== null &&
+              primitiveId !== '' &&
+              eda.pcb_SelectControl &&
+              typeof eda.pcb_SelectControl.doSelectPrimitives === 'function'
+            ) {
+              await eda.pcb_SelectControl.doSelectPrimitives([primitiveId]);
+            }
+          } catch (_selErr) {
+            // Best-effort selection.
+          }
+          try {
+            if (
+              eda.dmt_EditorControl &&
+              typeof eda.dmt_EditorControl.zoomToRegion === 'function'
+            ) {
+              const halfX = Math.max(ZOOM_HALF_MIL, widthMil);
+              const halfY = Math.max(ZOOM_HALF_MIL, heightMil);
+              await eda.dmt_EditorControl.zoomToRegion(
+                xMil - halfX,
+                xMil + halfX,
+                yMil + halfY,
+                yMil - halfY,
+              );
+            }
+          } catch (_zoomErr) {
+            // Best-effort zoom.
+          }
+        }
+
+        return packEnvelope(
+          'eprjphysSilkscreenJson',
+          {
+            ok: true,
+            primitiveId: primitiveId !== undefined ? primitiveId : null,
+            layerId: targetLayer,
+            xMm,
+            yMm,
+            widthMm,
+            heightMm,
             xMil,
             yMil,
-            complexPolygon,
-            targetLayer,
             widthMil,
             heightMil,
-            rotationDeg,
-            Boolean(req.mirror),
-            Boolean(req.lock),
-          );
-          assertCanExecute();
-          if (!img) {
-            return packEnvelope(
-              'eprjphysSilkscreenJson',
-              {
-                ok: false,
-                error: 'SILKSCREEN_CREATE_FAILED',
-                detail: 'pcb_PrimitiveImage.create returned an empty result.',
-              },
-              false,
-            );
-          }
-
-          const primitiveId = callState(img, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
-
-          if (req.zoomToPlaced !== false) {
-            try {
-              if (
-                primitiveId !== undefined &&
-                primitiveId !== null &&
-                primitiveId !== '' &&
-                eda.pcb_SelectControl &&
-                typeof eda.pcb_SelectControl.doSelectPrimitives === 'function'
-              ) {
-                await eda.pcb_SelectControl.doSelectPrimitives([primitiveId]);
-              }
-            } catch (_selErr) {
-              // Best-effort selection.
-            }
-            try {
-              if (
-                eda.dmt_EditorControl &&
-                typeof eda.dmt_EditorControl.zoomToRegion === 'function'
-              ) {
-                const halfX = Math.max(ZOOM_HALF_MIL, widthMil);
-                const halfY = Math.max(ZOOM_HALF_MIL, heightMil);
-                await eda.dmt_EditorControl.zoomToRegion(
-                  xMil - halfX,
-                  xMil + halfX,
-                  yMil + halfY,
-                  yMil - halfY,
-                );
-              }
-            } catch (_zoomErr) {
-              // Best-effort zoom.
-            }
-          }
-
-          return packEnvelope(
-            'eprjphysSilkscreenJson',
-            {
-              ok: true,
-              primitiveId: primitiveId !== undefined ? primitiveId : null,
-              layerId: targetLayer,
-              xMm,
-              yMm,
-              widthMm,
-              heightMm,
-              xMil,
-              yMil,
-              widthMil,
-              heightMil,
-              vectorizeParams,
-            },
-            false,
-          );
-        } catch (err) {
-          if (
-            err &&
-            (err.code === 'BRIDGE_OWNERSHIP_LOST' || err.code === 'EXECUTION_DEADLINE_EXCEEDED')
-          ) {
-            throw err;
-          }
-          return packEnvelope(
-            'eprjphysSilkscreenJson',
-            {
-              ok: false,
-              error: 'SILKSCREEN_PLACE_FAILED',
-              detail: err && err.message ? err.message : String(err),
-            },
-            false,
-          );
-        }
-      });
-    },
-
-    '/bridge/eprjphys/silkscreen/delete': async function handleSilkscreenDelete(params) {
-      return await runWrite(async () => {
-        const req = params && typeof params === 'object' ? params : {};
-        let rawIds = [];
-        if (Array.isArray(req.primitiveIds)) {
-          rawIds = req.primitiveIds;
-        } else if (req.primitiveId !== undefined && req.primitiveId !== null && req.primitiveId !== '') {
-          rawIds = [req.primitiveId];
-        }
-        const ids = rawIds.filter((id) => id !== undefined && id !== null && String(id).trim() !== '');
-        if (ids.length === 0) {
-          return packEnvelope(
-            'eprjphysSilkscreenJson',
-            {
-              ok: false,
-              error: 'NO_PRIMITIVE_IDS_PROVIDED',
-              deletedIds: [],
-              failedIds: [],
-            },
-            false,
-          );
-        }
-
+            vectorizeParams,
+          },
+          false,
+        );
+      } catch (err) {
         if (
-          typeof eda === 'undefined' ||
-          !eda ||
-          !eda.pcb_PrimitiveImage ||
-          typeof eda.pcb_PrimitiveImage.delete !== 'function'
+          err &&
+          (err.code === 'BRIDGE_OWNERSHIP_LOST' || err.code === 'EXECUTION_DEADLINE_EXCEEDED')
         ) {
-          return packEnvelope(
-            'eprjphysSilkscreenJson',
-            {
-              ok: false,
-              error: 'SILKSCREEN_IMAGE_API_UNAVAILABLE',
-              detail:
-                '当前嘉立创 EDA 宿主未提供 pcb_PrimitiveImage.delete 接口，请升级专业版或手动删除图元。',
-              deletedIds: [],
-              failedIds: ids,
-            },
-            false,
-          );
-        }
-
-        const deletedIds = [];
-        const failedIds = [];
-        for (let i = 0; i < ids.length; i += 1) {
-          await assertWriteAllowed();
-          const id = ids[i];
-          try {
-            const res = await eda.pcb_PrimitiveImage.delete(id);
-            if (res === false) {
-              failedIds.push(id);
-            } else {
-              deletedIds.push(id);
-            }
-          } catch (_delErr) {
-            if (isGuardFailureError(_delErr)) throw _delErr;
-            failedIds.push(id);
-          }
-          assertCanExecute();
+          throw err;
         }
         return packEnvelope(
           'eprjphysSilkscreenJson',
           {
-            ok: failedIds.length === 0,
-            deletedIds,
-            failedIds,
+            ok: false,
+            error: 'SILKSCREEN_PLACE_FAILED',
+            detail: err && err.message ? err.message : String(err),
           },
           false,
         );
-      });
-    },
+      }
+    });
+  }
 
-    '/bridge/eprjphys/envelope/roundtrip': async function handleEnvelopeRoundtrip(params) {
-      return await runGuarded(async () => {
-        const req = params && typeof params === 'object' ? params : {};
-        const key = typeof req.envelopeKey === 'string' && req.envelopeKey ? req.envelopeKey : 'eprjphysResultJson';
-        const decoded = unpackEnvelope(req, key);
-        return packEnvelope(key, { ok: true, decoded }, Boolean(req.statusOnly));
-      });
-    },
+  async function handleSilkscreenDelete(params) {
+    return await runWrite(async () => {
+      const req = params && typeof params === 'object' ? params : {};
+      let rawIds = [];
+      if (Array.isArray(req.primitiveIds)) {
+        rawIds = req.primitiveIds;
+      } else if (req.primitiveId !== undefined && req.primitiveId !== null && req.primitiveId !== '') {
+        rawIds = [req.primitiveId];
+      }
+      const ids = rawIds.filter((id) => id !== undefined && id !== null && String(id).trim() !== '');
+      if (ids.length === 0) {
+        return packEnvelope(
+          'eprjphysSilkscreenJson',
+          {
+            ok: false,
+            error: 'NO_PRIMITIVE_IDS_PROVIDED',
+            deletedIds: [],
+            failedIds: [],
+          },
+          false,
+        );
+      }
+
+      if (
+        typeof eda === 'undefined' ||
+        !eda ||
+        !eda.pcb_PrimitiveImage ||
+        typeof eda.pcb_PrimitiveImage.delete !== 'function'
+      ) {
+        return packEnvelope(
+          'eprjphysSilkscreenJson',
+          {
+            ok: false,
+            error: 'SILKSCREEN_IMAGE_API_UNAVAILABLE',
+            detail:
+              '当前嘉立创 EDA 宿主未提供 pcb_PrimitiveImage.delete 接口，请升级专业版或手动删除图元。',
+            deletedIds: [],
+            failedIds: ids,
+          },
+          false,
+        );
+      }
+
+      const deletedIds = [];
+      const failedIds = [];
+      for (let i = 0; i < ids.length; i += 1) {
+        await assertWriteAllowed();
+        const id = ids[i];
+        try {
+          const res = await eda.pcb_PrimitiveImage.delete(id);
+          if (res === false) {
+            failedIds.push(id);
+          } else {
+            deletedIds.push(id);
+          }
+        } catch (_delErr) {
+          if (isGuardFailureError(_delErr)) throw _delErr;
+          failedIds.push(id);
+        }
+        assertCanExecute();
+      }
+      return packEnvelope(
+        'eprjphysSilkscreenJson',
+        {
+          ok: failedIds.length === 0,
+          deletedIds,
+          failedIds,
+        },
+        false,
+      );
+    });
+  }
+
+  async function handleEnvelopeRoundtrip(params) {
+    return await runGuarded(async () => {
+      const req = params && typeof params === 'object' ? params : {};
+      const key = typeof req.envelopeKey === 'string' && req.envelopeKey ? req.envelopeKey : 'eprjphysResultJson';
+      const decoded = unpackEnvelope(req, key);
+      return packEnvelope(key, { ok: true, decoded }, Boolean(req.statusOnly));
+    });
+  }
+
+  const handlers = {
+    '/bridge/eprjphys/ping': handlePing,
+    '/bridge/eprjphys/context': handleContext,
+    '/bridge/eprjphys/locate': handleLocate,
+    '/bridge/eprjphys/export-document': handleExportDocument,
+    '/bridge/eprjphys/apply-patches': handleApplyPatches,
+    '/bridge/eprjphys/read-project-pinout': handleReadProjectPinout,
+    '/bridge/eprjphys/silkscreen/place': handleSilkscreenPlace,
+    '/bridge/eprjphys/silkscreen/delete': handleSilkscreenDelete,
+    '/bridge/eprjphys/envelope/roundtrip': handleEnvelopeRoundtrip,
   };
 
   return {

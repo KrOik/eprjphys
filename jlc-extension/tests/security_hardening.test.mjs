@@ -55,9 +55,14 @@ test('startup and VCS initialization do not probe EDA user identity namespaces a
   };
 
   // Extract applyDefaultOwnerFromHealth and execute it against a minimal sandbox
+  const sandboxState = { defaultOwner: '', ownerCustomized: false, vcs: { owner: '' } };
   const ctx = vm.createContext({
     eda: edaMock,
-    state: { defaultOwner: '', ownerCustomized: false, vcs: { owner: '' } },
+    state: sandboxState,
+    AppStore: {
+      patchUi: (patch) => Object.assign(sandboxState, patch),
+      patchVcs: (patch) => Object.assign(sandboxState.vcs, patch),
+    },
   });
 
   const fnMatch = bootSrc.match(/function applyDefaultOwnerFromHealth\(\)[\s\S]*?\n  \}/);
@@ -102,12 +107,8 @@ test('hot_update createOtaManager disables JS hot-swapping in store builds', asy
 });
 
 test('store mode performs zero writes to window.parent.document in src/index.js and shell_chrome.js', () => {
-  const protocolSrc = fs.readFileSync(path.join(JS_DIR, 'bridge_protocol.js'), 'utf8');
-  const workerSrc = fs.readFileSync(path.join(JS_DIR, 'board_load_worker.js'), 'utf8');
   const indexSrc = fs
-    .readFileSync(path.join(EXT_DIR, 'src', 'index.js'), 'utf8')
-    .replace('/* @@bridge-protocol */', protocolSrc)
-    .replace('/* @@board-load-worker */', workerSrc)
+    .readFileSync(path.join(EXT_DIR, 'dist', 'index.js'), 'utf8')
     .replaceAll('__EPRJPHYS_BUILD_CHANNEL__', 'store')
     .replaceAll('__EPRJPHYS_VERSION__', '0.4.3');
 

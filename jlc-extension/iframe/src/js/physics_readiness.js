@@ -147,7 +147,7 @@
         try {
           const resp = await bridgeRequest('/api/v1/stackup/presets', 'GET', null, { timeoutMs: 8000 });
           if (resp && Array.isArray(resp.presets)) {
-            state._stackupPresetsCache = resp.presets;
+            AppStore.patchReadiness({ _stackupPresetsCache: resp.presets }, { silent: true });
           }
         } catch (_e) { /* graceful offline fallback */ }
       }
@@ -199,7 +199,9 @@
 
     function ensureIntentObject() {
       if (!state.intentData || typeof state.intentData !== 'object') {
-        state.intentData = { schema_version: 1, ambient_temp_c: 25.0, ground_nets: ['GND'], rails: [], devices: [] };
+        AppStore.patchIntent({
+          intentData: { schema_version: 1, ambient_temp_c: 25.0, ground_nets: ['GND'], rails: [], devices: [] },
+        }, { silent: true });
       }
       return state.intentData;
     }
@@ -250,8 +252,7 @@
           o.sourceEl.dataset.edited = userEdited && val ? 'true' : '';
         }
         if (o.markDirty) {
-          state.intentDirty = true;
-          state.paramsEditedSinceSolve = true;
+          AppStore.patchIntent({ intentDirty: true, paramsEditedSinceSolve: true });
           if (typeof updateIntentToggleLabel === 'function') updateIntentToggleLabel();
           if (typeof syncPhysicsParamStaleTag === 'function') syncPhysicsParamStaleTag();
         }
@@ -295,8 +296,7 @@
           }
         }
         if (o.markDirty && valid) {
-          state.intentDirty = true;
-          state.paramsEditedSinceSolve = true;
+          AppStore.patchIntent({ intentDirty: true, paramsEditedSinceSolve: true });
           if (typeof updateIntentToggleLabel === 'function') updateIntentToggleLabel();
           if (typeof syncPhysicsParamStaleTag === 'function') syncPhysicsParamStaleTag();
         }
@@ -429,9 +429,10 @@
       try {
         const body = { board_token: state.boardToken, intent: base, save_to_disk: false };
         const resp = await bridgeRequest('/api/v1/intent', 'POST', body, { timeoutMs: 15000 });
-        if (resp && resp.intent) state.intentData = resp.intent;
-        else state.intentData = base;
-        state.intentDirty = true;
+        AppStore.patchIntent({
+          intentData: (resp && resp.intent) ? resp.intent : base,
+          intentDirty: true,
+        });
         if (typeof renderIntentDrawer === 'function') renderIntentDrawer();
         if (typeof syncRailProvenanceChips === 'function') syncRailProvenanceChips();
         syncFromIntent();
@@ -464,7 +465,7 @@
         const pathInput = pathEl ? pathEl.value.trim() : '';
         if (pathInput) body.intent_path = pathInput;
         const resp = await bridgeRequest('/api/v1/intent', 'POST', body, { timeoutMs: 15000 });
-        if (resp && resp.intent) state.intentData = resp.intent;
+        if (resp && resp.intent) AppStore.patchIntent({ intentData: resp.intent });
         if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.emitChange === 'function') {
           EpConfigBus.emitChange(['power_intent'], { source: 'readiness_dismiss' });
         }
@@ -629,16 +630,18 @@
         activeController.abort();
         activeController = null;
       }
-      state.readinessLoading = false;
+      AppStore.patchReadiness({ readinessLoading: false }, { silent: true });
     }
 
     function resetState() {
       abortReadinessCheck();
-      state.readinessData = null;
-      state.readinessBoardToken = null;
-      state.readinessError = '';
-      state.readinessErrorObj = null;
-      state.readinessLoading = false;
+      AppStore.patchReadiness({
+        readinessData: null,
+        readinessBoardToken: null,
+        readinessError: '',
+        readinessErrorObj: null,
+        readinessLoading: false,
+      });
       updateToggleUi();
       if (state.readinessOpen) renderDrawer();
     }
@@ -661,9 +664,11 @@
       const seq = ++requestSeq;
       const controller = new AbortController();
       activeController = controller;
-      state.readinessLoading = true;
-      state.readinessError = '';
-      state.readinessErrorObj = null;
+      AppStore.patchReadiness({
+        readinessLoading: true,
+        readinessError: '',
+        readinessErrorObj: null,
+      });
       updateToggleUi();
       if (state.readinessOpen) renderDrawer();
 
@@ -683,11 +688,13 @@
         if (result && result.ok === false) {
           throw new Error(result.message || '未获得准备度结果');
         }
-        state.readinessData = result;
-        state.readinessBoardToken = token;
-        state.readinessError = '';
-        state.readinessErrorObj = null;
-        state.readinessLoading = false;
+        AppStore.patchReadiness({
+          readinessData: result,
+          readinessBoardToken: token,
+          readinessError: '',
+          readinessErrorObj: null,
+          readinessLoading: false,
+        });
         updateToggleUi();
         if (state.readinessOpen) renderDrawer();
         return result;
@@ -695,19 +702,21 @@
         if (controller.signal.aborted || seq !== requestSeq || token !== state.boardToken) {
           return null;
         }
-        state.readinessLoading = false;
         const errMsg = (err && err.message) ? String(err.message) : String(err || '未知错误');
-        state.readinessError = errMsg;
-        state.readinessErrorObj = typeof normalizeError === 'function'
-          ? normalizeError(err, '准备度检查失败')
-          : {
-              title: '准备度检查失败',
-              message: errMsg,
-              hints: [],
-              detail: errMsg,
-              code: '',
-              level: 'err',
-            };
+        AppStore.patchReadiness({
+          readinessLoading: false,
+          readinessError: errMsg,
+          readinessErrorObj: typeof normalizeError === 'function'
+            ? normalizeError(err, '准备度检查失败')
+            : {
+                title: '准备度检查失败',
+                message: errMsg,
+                hints: [],
+                detail: errMsg,
+                code: '',
+                level: 'err',
+              },
+        });
         updateToggleUi();
         if (state.readinessOpen) renderDrawer();
         return null;
@@ -744,10 +753,11 @@
         const pathInput = pathEl ? pathEl.value.trim() : '';
         if (pathInput) body.intent_path = pathInput;
         const resp = await bridgeRequest('/api/v1/intent', 'POST', body, { timeoutMs: 15000 });
-        if (resp && resp.intent) state.intentData = resp.intent;
-        else state.intentData = base;
-        state.intentDirty = false;
-        state.intentSource = resp?.source || (resp?.saved_to_disk ? 'file' : 'memory');
+        AppStore.patchIntent({
+          intentData: (resp && resp.intent) ? resp.intent : base,
+          intentDirty: false,
+          intentSource: resp?.source || (resp?.saved_to_disk ? 'file' : 'memory'),
+        });
         if (typeof updateIntentToggleLabel === 'function') updateIntentToggleLabel();
         if (typeof renderIntentDrawer === 'function') renderIntentDrawer();
         syncFromIntent();
@@ -767,7 +777,7 @@
 
     function toggleDrawer(forceOpen) {
       const next = forceOpen === undefined ? !state.readinessOpen : Boolean(forceOpen);
-      state.readinessOpen = next;
+      AppStore.patchReadiness({ readinessOpen: next });
       const drawerEl = typeof $ === 'function' ? $('readinessDrawer') : null;
       if (drawerEl && drawerEl.classList) {
         drawerEl.classList.toggle('show', next);

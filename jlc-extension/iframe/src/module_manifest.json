@@ -142,7 +142,9 @@
         "Bus",
         "edsBaseName",
         "edsNum",
-        "AppStore"
+        "AppStore",
+        "createFallbackStore",
+        "createModuleDepsResolver"
       ]
     },
     {
@@ -681,26 +683,32 @@
   "deps": {
     "core_state": [
       "bridge_protocol",
-      "core_utils"
+      "core_utils",
+      "store"
     ],
     "vault_security": [
-      "sha256_fallback"
+      "sha256_fallback",
+      "store"
     ],
     "components": [
       "shortcuts"
     ],
     "bridge_client": [
-      "bridge_protocol"
+      "bridge_protocol",
+      "store"
     ],
     "vcs_client": [
-      "bridge_protocol"
+      "bridge_protocol",
+      "store"
     ],
     "shell_chrome": [
-      "shortcuts"
+      "shortcuts",
+      "store"
     ],
     "rules_config": [
       "core_utils",
-      "shortcuts"
+      "shortcuts",
+      "store"
     ],
     "waiver_popover": [
       "core_utils"
@@ -724,19 +732,23 @@
       "core_utils"
     ],
     "integrity_panel": [
-      "core_utils"
+      "core_utils",
+      "store"
     ],
     "physics_impedance": [
-      "core_utils"
+      "core_utils",
+      "store"
     ],
     "physics_patching": [
-      "core_utils"
+      "core_utils",
+      "store"
     ],
     "physics_pinout": [
       "core_utils"
     ],
     "engine_controller": [
-      "core_utils"
+      "core_utils",
+      "store"
     ],
     "intent_presets": [
       "core_utils"
@@ -748,10 +760,12 @@
       "core_utils"
     ],
     "inspectable_items": [
-      "core_utils"
+      "core_utils",
+      "store"
     ],
     "physics_board": [
-      "bridge_protocol"
+      "bridge_protocol",
+      "store"
     ],
     "pcb_canvas_palette": [
       "core_utils"
@@ -799,7 +813,8 @@
       "series_styles"
     ],
     "physics_thermal": [
-      "series_styles"
+      "series_styles",
+      "store"
     ],
     "ws_review": [
       "core_utils",
@@ -814,10 +829,12 @@
       "ws_review_drawers",
       "ws_review_inspector",
       "ws_review_events",
-      "ws_review_canvas_input"
+      "ws_review_canvas_input",
+      "store"
     ],
     "ws_signoff": [
-      "core_utils"
+      "core_utils",
+      "store"
     ],
     "ws_analytics": [
       "core_utils"
@@ -835,7 +852,8 @@
       "core_utils"
     ],
     "silkscreen_workbench": [
-      "core_utils"
+      "core_utils",
+      "store"
     ],
     "about_geometry_utils": [
       "core_utils"
@@ -856,7 +874,86 @@
       "sha256_fallback"
     ],
     "workbench_bridge": [
-      "bridge_protocol"
+      "bridge_protocol",
+      "store"
+    ],
+    "physics_analysis": [
+      "store"
+    ],
+    "physics_intent": [
+      "store"
+    ],
+    "physics_readiness": [
+      "store"
+    ],
+    "physics_widen": [
+      "store"
+    ],
+    "boot": [
+      "store"
+    ],
+    "physics_tabs": [
+      "store"
+    ],
+    "ws_versions": [
+      "store"
+    ],
+    "physics_standard": [
+      "store"
+    ],
+    "ws_physics": [
+      "store"
+    ],
+    "physics_inspector": [
+      "store"
+    ],
+    "physics_heatmap": [
+      "store"
+    ],
+    "performance_guard": [
+      "store"
+    ],
+    "physics_eda": [
+      "store"
+    ],
+    "pcb_viewport": [
+      "store"
+    ],
+    "physics_warnings": [
+      "store"
+    ],
+    "core_theme": [
+      "store"
+    ],
+    "config_hot_reload": [
+      "store"
+    ],
+    "ws_review_bom": [
+      "store"
+    ],
+    "ws_review_canvas_draw": [
+      "store"
+    ],
+    "ws_review_canvas_frame": [
+      "store"
+    ],
+    "ws_review_canvas_input": [
+      "store"
+    ],
+    "ws_review_data": [
+      "store"
+    ],
+    "ws_review_drawers": [
+      "store"
+    ],
+    "ws_review_events": [
+      "store"
+    ],
+    "ws_review_inspector": [
+      "store"
+    ],
+    "ws_review_selection": [
+      "store"
     ]
   },
   "scriptOrder": [

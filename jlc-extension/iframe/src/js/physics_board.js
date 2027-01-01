@@ -1,61 +1,12 @@
   const PhysicsBoard = (() => {
-  let _deps = null;
-
-  function _createFallbackStore(st) {
-    const apply = (patch) => {
-      if (st && patch && typeof patch === 'object') Object.assign(st, patch);
-    };
-    const applyVcs = (patch) => {
-      if (!st || !patch || typeof patch !== 'object') return;
-      if (!st.vcs || typeof st.vcs !== 'object') st.vcs = {};
-      Object.assign(st.vcs, patch);
-    };
-    return {
-      patchBoard: apply,
-      patchAnalysis: apply,
-      patchCanvas: apply,
-      patchEngine: apply,
-      patchVcs: applyVcs,
-      patchSignoff: applyVcs,
-      clearSelection() {},
-      refresh() {},
-    };
-  }
-
-  function _buildDefaultDeps() {
-    const st = typeof state !== 'undefined' ? state : {};
-    const store = typeof AppStore !== 'undefined' && AppStore && typeof AppStore.patchBoard === 'function'
-      ? AppStore
-      : _createFallbackStore(st);
-    return {
-      state: st,
-      AppStore: store,
-      $: typeof $ === 'function' ? $ : (id) => (typeof document !== 'undefined' ? document.getElementById(id) : null),
-      bridgeRequest: typeof bridgeRequest === 'function' ? bridgeRequest : null,
-      showBanner: typeof showBanner === 'function' ? showBanner : () => {},
-      showErrorBanner: typeof showErrorBanner === 'function' ? showErrorBanner : () => {},
-      renderRailQuickBar: typeof renderRailQuickBar === 'function' ? renderRailQuickBar : renderRailQuickBarImpl,
-      handleOpenBuiltinDemo: typeof handleOpenBuiltinDemo === 'function' ? handleOpenBuiltinDemo : handleOpenBuiltinDemoImpl,
-    };
-  }
-
-  function resolveDeps(overrides) {
-    if (overrides && typeof overrides === 'object') {
-      const base = _buildDefaultDeps();
-      const next = Object.assign({}, base, overrides);
-      if (overrides.state && !overrides.AppStore) {
-        next.AppStore = _createFallbackStore(overrides.state);
-      }
-      _deps = next;
-      return _deps;
-    }
-    if (_deps) return _deps;
-    return _buildDefaultDeps();
-  }
-
-  function resetDeps() {
-    _deps = null;
-  }
+  const { resolveDeps, resetDeps } = AppStore.createDepsResolver(() => ({
+    $: typeof $ === 'function' ? $ : (id) => (typeof document !== 'undefined' ? document.getElementById(id) : null),
+    bridgeRequest: typeof bridgeRequest === 'function' ? bridgeRequest : null,
+    showBanner: typeof showBanner === 'function' ? showBanner : () => {},
+    showErrorBanner: typeof showErrorBanner === 'function' ? showErrorBanner : () => {},
+    renderRailQuickBar: typeof renderRailQuickBar === 'function' ? renderRailQuickBar : renderRailQuickBarImpl,
+    handleOpenBuiltinDemo: typeof handleOpenBuiltinDemo === 'function' ? handleOpenBuiltinDemo : handleOpenBuiltinDemoImpl,
+  }));
 
   // Legacy bridges expose only the vector scene. Index it once, not once per
   // pill or redraw; new scenes are immutable and replace the old cache key.
@@ -1849,16 +1800,10 @@
         d.showBanner('引擎未连接，请先启动或连接求解器引擎后再体验示例板。', 'warn', {
           recovery: 'engine',
           actionLabel: '打开引擎状态',
-          onAction: () => {
-            if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
-              EngineController.open({ expandSetup: true });
-            }
-          },
+          onAction: openEngineSetup,
         });
       }
-      if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
-        EngineController.open({ expandSetup: true });
-      }
+      openEngineSetup();
       return null;
     }
     const autoAnalyze = o.autoAnalyze !== undefined ? Boolean(o.autoAnalyze) : true;
@@ -1867,6 +1812,12 @@
     } catch (err) {
       d.showErrorBanner(err, '打开示例板失败');
       return null;
+    }
+  }
+
+  function openEngineSetup() {
+    if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+      EngineController.open({ expandSetup: true });
     }
   }
 
@@ -1887,8 +1838,37 @@
     const proto = _getBoardBridgeProtocol();
     const re = (proto && proto.EXPORT_EXT_RE instanceof RegExp)
       ? proto.EXPORT_EXT_RE
-      : /\.(?:epro2|epcb2|epru|eprj3|kicad_pcb|kicad_pro|kicad_sch|zip)$/i;
+      : /\.(?:epro2|epcb2|epru|eprj3|kicad_pcb|kicad_pro|kicad_sch|xml|cvg|tgz|tar\.gz|zip)$/i;
     return re.test(String(name || '').trim());
+  }
+
+  const NEUTRAL_MFG_EXT_RE = /\.(?:xml|cvg|tgz|tar\.gz)$/i;
+
+  function getProprietaryExportGuidance(fileName) {
+    const clean = String(fileName || '').trim();
+    if (/\.pcbdoc$/i.test(clean)) {
+      return {
+        title: '检测到 Altium Designer 私有格式（.PcbDoc）',
+        message: '「' + clean + '」为 Altium 私有二进制文件，请先导出为 IPC-2581 或 ODB++ 再导入，可原生保留铜层、叠层与网络。',
+        hints: [
+          'Altium 导出 ODB++：File → Fabrication Outputs → ODB++ Files，打包为 .tgz / .tar.gz / .zip 后导入。',
+          'Altium 导出 IPC-2581：File → Fabrication Outputs → IPC-2581（Rev B/C），直接导入生成的 .xml 或 .cvg 文件。',
+        ],
+        retryLabel: '选择已导出文件…',
+      };
+    }
+    if (/\.brd$/i.test(clean)) {
+      return {
+        title: '检测到商业 EDA 私有格式（.brd）',
+        message: '「' + clean + '」为 Cadence Allegro / OrCAD 私有二进制文件，请先导出为 IPC-2581 或 ODB++ 再导入。',
+        hints: [
+          'Allegro 导出 IPC-2581：File → Export → IPC 2581，直接导入生成的 .xml / .cvg 文件。',
+          'Allegro 导出 ODB++：File → Export → ODB++ Inside，导入生成的 .tgz / .tar.gz / .zip 压缩包。',
+        ],
+        retryLabel: '选择已导出文件…',
+      };
+    }
+    return null;
   }
 
   function classifyBoardImportFiles(rawFiles) {
@@ -1903,6 +1883,7 @@
     const kicadPcbs = [];
     const kicadSidecars = [];
     const jlcBoards = [];
+    const neutralMfgs = [];
     const zips = [];
     const other = [];
     for (const f of files) {
@@ -1917,12 +1898,14 @@
         zips.push(f);
       } else if (JLC_BOARD_EXT_RE.test(name)) {
         jlcBoards.push(f);
+      } else if (NEUTRAL_MFG_EXT_RE.test(name)) {
+        neutralMfgs.push(f);
       } else {
         other.push(f);
       }
     }
 
-    const totalPrimaries = kicadPcbs.length + jlcBoards.length + zips.length;
+    const totalPrimaries = kicadPcbs.length + jlcBoards.length + zips.length + neutralMfgs.length;
     if (totalPrimaries > 1) {
       return {
         ok: false,
@@ -1961,6 +1944,15 @@
       };
     }
 
+    if (neutralMfgs.length === 1) {
+      return {
+        ok: true,
+        primaryFile: neutralMfgs[0],
+        sidecarFiles: [],
+        ignoredFiles: other,
+      };
+    }
+
     if (jlcBoards.length === 1) {
       return {
         ok: true,
@@ -1980,10 +1972,20 @@
     }
 
     const firstName = String((files[0] && files[0].name) || '').trim();
+    const propGuidance = getProprietaryExportGuidance(firstName);
+    if (propGuidance) {
+      return {
+        ok: false,
+        errorTitle: propGuidance.title,
+        errorMessage: propGuidance.message,
+        hints: propGuidance.hints,
+        retryLabel: propGuidance.retryLabel,
+      };
+    }
     return {
       ok: false,
       errorTitle: '文件格式不支持',
-      errorMessage: '不支持的文件格式「' + (firstName || '未命名文件') + '」，请导入 .kicad_pcb（可附带 .kicad_pro / .kicad_sch）、.zip 或 .epro2 / .epcb2 / .epru / .eprj3 文件。',
+      errorMessage: '不支持的文件格式「' + (firstName || '未命名文件') + '」，请导入原生 EDA（.kicad_pcb / .kicad_pro / .kicad_sch / .epro2 / .epcb2 / .epru / .eprj3）或通用制造格式 IPC-2581（.xml / .cvg）、ODB++（.tgz / .tar.gz / .zip）。',
     };
   }
 
@@ -1994,7 +1996,16 @@
     const plan = classifyBoardImportFiles(fileOrFiles);
     if (!plan.ok || !plan.primaryFile) {
       if (typeof d.showBanner === 'function' && plan.errorMessage) {
-        d.showBanner(plan.errorMessage, 'warn', { title: plan.errorTitle || '文件格式不支持' });
+        const bannerOpts = { title: plan.errorTitle || '文件格式不支持' };
+        if (Array.isArray(plan.hints) && plan.hints.length) {
+          bannerOpts.hints = plan.hints;
+          bannerOpts.retryLabel = plan.retryLabel;
+          bannerOpts.onRetry = () => {
+            const input = typeof d.$ === 'function' ? d.$('fileInput') : null;
+            if (input && typeof input.click === 'function') input.click();
+          };
+        }
+        d.showBanner(plan.errorMessage, 'warn', bannerOpts);
       }
       return null;
     }
@@ -2002,11 +2013,24 @@
     const fileName = String((file && file.name) || '').trim();
     if (!fileName || !isSupportedBoardFileName(fileName)) {
       if (typeof d.showBanner === 'function') {
-        d.showBanner(
-          '不支持的文件格式「' + (fileName || '未命名文件') + '」，请导入 .kicad_pcb / .kicad_pro / .kicad_sch / .zip / .epro2 / .epcb2 / .epru / .eprj3 文件。',
-          'warn',
-          { title: '文件格式不支持' },
-        );
+        const guidance = getProprietaryExportGuidance(fileName);
+        if (guidance) {
+          d.showBanner(guidance.message, 'warn', {
+            title: guidance.title,
+            hints: guidance.hints,
+            retryLabel: guidance.retryLabel,
+            onRetry: () => {
+              const input = typeof d.$ === 'function' ? d.$('fileInput') : null;
+              if (input && typeof input.click === 'function') input.click();
+            },
+          });
+        } else {
+          d.showBanner(
+            '不支持的文件格式「' + (fileName || '未命名文件') + '」，请导入原生 EDA（.kicad_pcb / .kicad_pro / .kicad_sch / .epro2 / .epcb2 / .epru / .eprj3）或通用制造格式 IPC-2581（.xml / .cvg）、ODB++（.tgz / .tar.gz / .zip）。',
+            'warn',
+            { title: '文件格式不支持' },
+          );
+        }
       }
       return null;
     }
@@ -2022,11 +2046,7 @@
           {
             recovery: 'engine',
             actionLabel: '打开引擎状态',
-            onAction: () => {
-              if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
-                EngineController.open({ expandSetup: true });
-              }
-            },
+            onAction: openEngineSetup,
             secondaryActionLabel: '体验示例板',
             onSecondaryAction: () => {
               const demoFn = resolveDeps().handleOpenBuiltinDemo;
@@ -2139,22 +2159,29 @@
               '<path d="m9 15 3-3 3 3"/>' +
             '</svg>' +
           '</div>' +
-          '<div class="eds-board-drop-overlay-title">释放以导入 KiCad 工程包或 PCB 文件</div>' +
+          '<div class="eds-board-drop-overlay-title">释放以导入 KiCad 工程包、PCB 或通用制造文件</div>' +
           '<p class="eds-board-drop-overlay-subtitle">' +
             '拖放 <code>.zip</code> 工程包，或同时选择 <code>.kicad_pcb</code> 与 <code>.kicad_pro</code> / <code>.kicad_sch</code> 以保留网络类、设计规则与原理图引脚。' +
           '</p>' +
           '<div class="eds-board-drop-bundle-list" data-drop-bundle-list>' +
             _renderDropOverlayBundleRows([]) +
           '</div>' +
-          '<div class="eds-board-drop-formats">' +
-            '<span class="eds-board-format-chip">.kicad_pcb</span>' +
-            '<span class="eds-board-format-chip">.kicad_pro</span>' +
-            '<span class="eds-board-format-chip">.kicad_sch</span>' +
-            '<span class="eds-board-format-chip">.zip</span>' +
-            '<span class="eds-board-format-chip">.epro2</span>' +
-            '<span class="eds-board-format-chip">.epcb2</span>' +
-            '<span class="eds-board-format-chip">.epru</span>' +
-            '<span class="eds-board-format-chip">.eprj3</span>' +
+          '<div class="eds-board-format-groups">' +
+            '<div class="eds-board-format-row">' +
+              '<span class="eds-board-format-group-label">原生 EDA：</span>' +
+              '<span class="eds-board-format-chip">.kicad_pcb</span>' +
+              '<span class="eds-board-format-chip">.kicad_pro</span>' +
+              '<span class="eds-board-format-chip">.kicad_sch</span>' +
+              '<span class="eds-board-format-chip">.epro2</span>' +
+              '<span class="eds-board-format-chip">.epcb2</span>' +
+              '<span class="eds-board-format-chip">.epru</span>' +
+              '<span class="eds-board-format-chip">.eprj3</span>' +
+            '</div>' +
+            '<div class="eds-board-format-row">' +
+              '<span class="eds-board-format-group-label">通用制造格式：</span>' +
+              '<span class="eds-board-format-chip">IPC-2581 (.xml, .cvg)</span>' +
+              '<span class="eds-board-format-chip">ODB++ (.tgz, .tar.gz, .zip)</span>' +
+            '</div>' +
           '</div>' +
         '</div>';
       hostEl.appendChild(overlay);

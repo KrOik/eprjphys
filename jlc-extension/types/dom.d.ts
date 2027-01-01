@@ -1104,6 +1104,7 @@ interface PanelTags {
   "tabCntRails": "span";
   "tabCntSplits": "span";
   "tabCntVias": "span";
+  "th3dBar": "div";
   "th3dCanvas": "canvas";
   "th3dClipBar": "div";
   "th3dClipX": "input";
@@ -1111,6 +1112,8 @@ interface PanelTags {
   "th3dClipZ": "input";
   "th3dReadout": "div";
   "th3dResetCam": "button";
+  "th3dSummary": "span";
+  "th3dToggle": "button";
   "th3dWrap": "div";
   "th3dZScale": "input";
   "thAdd": "select";
@@ -1142,6 +1145,7 @@ interface PanelTags {
   "thCount": "span";
   "thDC": "div";
   "thDevice": "div";
+  "thDiscoverKicad": "input";
   "thDrop": "span";
   "thDurationS": "input";
   "thEdgeCooling": "input";
@@ -1167,6 +1171,7 @@ interface PanelTags {
   "thInspectorPanel": "aside";
   "thJoule": "input";
   "thJouleSummary": "div";
+  "thKicad3dDirs": "input";
   "thLayer": "select";
   "thList": "div";
   "thMeshCheck": "input";
@@ -1175,6 +1180,7 @@ interface PanelTags {
   "thMetricsFold": "button";
   "thMode": "select";
   "thNSteps": "input";
+  "thObjPath": "input";
   "thPhysics": "div";
   "thPitch": "select";
   "thPointer": "span";
@@ -1223,8 +1229,12 @@ interface PanelTags {
   "thSourcesFold": "button";
   "thSourcesPanel": "aside";
   "thStatus": "div";
+  "thStepPath": "input";
+  "thTabSolid3d": "button";
   "thTabTransient": "button";
   "thTable": "div";
+  "thTimK": "input";
+  "thTimThickMm": "input";
   "thTip": "div";
   "thTraces": "input";
   "thTransientBar": "div";
