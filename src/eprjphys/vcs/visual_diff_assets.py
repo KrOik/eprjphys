@@ -11,10 +11,19 @@ html, body {
   line-height: var(--lh-body);
   font-variant-numeric: var(--num-variant);
 }
-button, input, select { font-family: inherit; font-size: var(--fs-body); color: inherit; }
-button:focus-visible, input:focus-visible, summary:focus-visible {
-  outline: none; box-shadow: var(--int-focus-ring);
+button, input, textarea, select { font-family: inherit; font-size: var(--fs-body); color: inherit; }
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible,
+canvas:focus-visible {
+  outline: 2px solid var(--int-focus);
+  outline-offset: 2px;
+  box-shadow: var(--int-focus-ring);
 }
+canvas:focus-visible { outline-offset: -2px; }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: var(--scroll-track); }
 ::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: var(--radius); }
@@ -153,6 +162,9 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   font-size: var(--fs-section); font-weight: var(--fw-strong);
   color: var(--text-primary); line-height: var(--lh-tight);
 }
+.section-title {
+  font-size: inherit; font-weight: inherit; line-height: inherit; color: inherit; margin: 0;
+}
 .mini-links { display: flex; gap: var(--sp-2); }
 .mini-link {
   background: none; border: none; color: var(--accent-fg);
@@ -209,7 +221,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   border-radius: var(--radius); border: 1px solid var(--border-control);
   background: var(--bg-recessed); color: var(--text-primary); font-size: var(--fs-body);
 }
-.search-box:focus { border-color: var(--int-focus); outline: none; }
+.search-box:focus { border-color: var(--int-focus); }
 
 .object-tree {
   flex: 1 1 auto; min-height: 0; overflow-y: auto;
@@ -273,6 +285,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   height: 22px; padding: 0 var(--sp-2); border: none; border-radius: var(--radius);
   background: transparent; color: var(--text-secondary);
   font-size: var(--fs-body); font-weight: var(--fw-regular); cursor: pointer;
+  white-space: nowrap;
 }
 .mode-btn:hover { background: var(--int-hover-bg); color: var(--text-primary); }
 .mode-btn.active {
@@ -287,6 +300,17 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 }
 .blink-bar.visible { display: inline-flex; }
 .blink-bar input[type="range"] { width: 72px; accent-color: var(--accent); }
+.swipe-bar {
+  display: none; position: absolute; bottom: var(--sp-2); left: 50%;
+  transform: translateX(-50%); z-index: 14;
+  align-items: center; gap: var(--sp-1);
+  padding: 2px var(--sp-2); border-radius: var(--radius);
+  background: var(--bg-header); border: 1px solid var(--border-control);
+  font-size: var(--fs-meta); color: var(--text-primary);
+  box-shadow: var(--shadow-pop);
+}
+.swipe-bar.visible { display: inline-flex; }
+.swipe-bar .btn { height: 22px; padding: 0 6px; font-size: var(--fs-meta); }
 
 .canvas-stage {
   flex: 1 1 auto; position: relative; min-height: 0; overflow: hidden;
@@ -323,6 +347,16 @@ canvas { display: block; width: 100%; height: 100%; }
   display: flex; align-items: center; justify-content: center;
   color: var(--accent-fg); font-weight: var(--fw-strong); font-size: var(--fs-meta);
   box-shadow: var(--shadow-pop);
+}
+.swipe-handle:focus-visible {
+  outline: 2px solid var(--int-focus);
+  outline-offset: 0;
+  box-shadow: none;
+}
+.swipe-handle:focus-visible .swipe-knob {
+  outline: 2px solid var(--int-focus);
+  outline-offset: 2px;
+  box-shadow: var(--int-focus-ring);
 }
 .swipe-tags {
   display: none; position: absolute; top: var(--sp-2); left: var(--sp-2); right: var(--sp-2);
@@ -536,6 +570,8 @@ canvas { display: block; width: 100%; height: 100%; }
 }
 .data-table tr.clickable { cursor: pointer; }
 .data-table tr.clickable:hover td { background: var(--int-hover-bg); }
+.data-table tr.clickable:focus-visible { outline-offset: -2px; }
+.data-table tr.clickable:focus-visible td { background: var(--int-hover-bg); }
 .data-table tr.selected td { background: var(--int-selected-bg); }
 .mono-cell { font-family: var(--font-mono); font-size: var(--fs-meta); }
 
@@ -1658,8 +1694,68 @@ _WORKBENCH_JS = r"""
       drawCrosshair(ctx, w, h);
     }
 
-    statusZoom.textContent = "缩放 " + Math.round((state.cam.scale / 6) * 100) + "%";
+    syncStatusZoom();
     if (animating) scheduleDraw();
+  }
+
+  function currentZoomPct() {
+    return Math.round((state.cam.scale / 6) * 100);
+  }
+
+  function syncCanvasAriaLabels() {
+    const pct = currentZoomPct();
+    const modeName = state.mode.toUpperCase();
+    const layerCnt = state.visibleLayers.size;
+    singleCanvas.setAttribute(
+      "aria-label",
+      "PCB 2D 视觉对比画布，模式 " + modeName + "，缩放 " + pct + "%，可见图层 " + layerCnt +
+      " 层，使用方向键平移、加减键缩放、0 键重置视图"
+    );
+    baseCanvas.setAttribute(
+      "aria-label",
+      "PCB 基线版本 A 画布，缩放 " + pct + "%，可见图层 " + layerCnt +
+      " 层，使用方向键平移、加减键缩放、0 键重置视图"
+    );
+    headCanvas.setAttribute(
+      "aria-label",
+      "PCB 当前版本 B 画布，缩放 " + pct + "%，可见图层 " + layerCnt +
+      " 层，使用方向键平移、加减键缩放、0 键重置视图"
+    );
+  }
+
+  let _lastZoomTxt = "";
+  function syncStatusZoom() {
+    const txt = "缩放 " + currentZoomPct() + "%";
+    if (txt !== _lastZoomTxt) {
+      _lastZoomTxt = txt;
+      statusZoom.textContent = txt;
+    }
+    syncCanvasAriaLabels();
+  }
+
+  function panCanvasBy(dx, dy) {
+    state.targetCam = null;
+    state.cam.ox += dx;
+    state.cam.oy += dy;
+    syncStatusZoom();
+    scheduleDraw();
+  }
+
+  function zoomCanvasBy(factor, cv) {
+    const targetCv = cv || (state.mode === "side-by-side" ? baseCanvas : singleCanvas);
+    const rect = targetCv.getBoundingClientRect();
+    const w = rect.width > 0 ? rect.width : 400;
+    const h = rect.height > 0 ? rect.height : 300;
+    const sx = w * 0.5;
+    const sy = h * 0.5;
+    const [wx, wy] = screenToWorld(sx, sy, h);
+    state.targetCam = null;
+    const nextScale = Math.max(0.4, Math.min(260, state.cam.scale * factor));
+    state.cam.scale = nextScale;
+    state.cam.ox = sx - wx * nextScale;
+    state.cam.oy = (h - sy) - wy * nextScale;
+    syncStatusZoom();
+    scheduleDraw();
   }
 
   let lastBlinkTick = performance.now();
@@ -1790,8 +1886,44 @@ _WORKBENCH_JS = r"""
       state.cam.scale = nextScale;
       state.cam.ox = sx - wx * nextScale;
       state.cam.oy = (rect.height - sy) - wy * nextScale;
+      syncStatusZoom();
       scheduleDraw();
     }, { passive: false });
+    cv.addEventListener("keydown", (ev) => {
+      const rect = cv.getBoundingClientRect();
+      const step = Math.max(24, Math.round(Math.min(rect.width || 400, rect.height || 300) * 0.08));
+      if (ev.key === "ArrowLeft") {
+        ev.preventDefault();
+        panCanvasBy(step, 0);
+      } else if (ev.key === "ArrowRight") {
+        ev.preventDefault();
+        panCanvasBy(-step, 0);
+      } else if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        panCanvasBy(0, -step);
+      } else if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        panCanvasBy(0, step);
+      } else if (ev.key === "+" || ev.key === "=") {
+        ev.preventDefault();
+        zoomCanvasBy(1.25, cv);
+      } else if (ev.key === "-" || ev.key === "_") {
+        ev.preventDefault();
+        zoomCanvasBy(1 / 1.25, cv);
+      } else if (ev.key === "0" || ev.key === "Home") {
+        ev.preventDefault();
+        fitBbox(BOARD_BBOX, false);
+        syncStatusZoom();
+      } else if ((ev.key === "Enter" || ev.key === " ") && state.pinMode) {
+        ev.preventDefault();
+        const w = rect.width > 0 ? rect.width : 400;
+        const h = rect.height > 0 ? rect.height : 300;
+        const sx = w * 0.5;
+        const sy = h * 0.5;
+        const [wx, wy] = screenToWorld(sx, sy, h);
+        openPinComposer(wx, wy, sx, sy, hitTestEcn(wx, wy));
+      }
+    });
   }
 
   [singleCanvas, baseCanvas, headCanvas].forEach(bindCanvasEvents);
@@ -1802,50 +1934,139 @@ _WORKBENCH_JS = r"""
   });
   window.addEventListener("resize", scheduleDraw);
 
+  const swipeBar = document.getElementById("swipe-bar");
+  const swipePctVal = document.getElementById("swipe-pct-val");
+  function setSwipeFrac(frac) {
+    state.swipeFrac = Math.max(0.03, Math.min(0.97, frac));
+    const pct = Math.round(state.swipeFrac * 100);
+    swipeHandle.setAttribute("aria-valuenow", String(pct));
+    swipeHandle.setAttribute("aria-valuetext", pct + "% 基线 A / " + (100 - pct) + "% 当前 B");
+    if (swipePctVal) swipePctVal.textContent = pct + "%";
+    scheduleDraw();
+  }
   swipeHandle.addEventListener("mousedown", (ev) => {
     ev.stopPropagation();
     state.swipeDragging = true;
+  });
+  swipeHandle.addEventListener("keydown", (ev) => {
+    if (ev.key === "ArrowLeft") {
+      ev.preventDefault();
+      setSwipeFrac(state.swipeFrac - 0.02);
+    } else if (ev.key === "ArrowRight") {
+      ev.preventDefault();
+      setSwipeFrac(state.swipeFrac + 0.02);
+    } else if (ev.key === "PageDown") {
+      ev.preventDefault();
+      setSwipeFrac(state.swipeFrac - 0.10);
+    } else if (ev.key === "PageUp") {
+      ev.preventDefault();
+      setSwipeFrac(state.swipeFrac + 0.10);
+    } else if (ev.key === "Home") {
+      ev.preventDefault();
+      setSwipeFrac(0.03);
+    } else if (ev.key === "End") {
+      ev.preventDefault();
+      setSwipeFrac(0.97);
+    }
+  });
+  document.getElementById("swipe-left").addEventListener("click", () => {
+    setSwipeFrac(state.swipeFrac - 0.05);
+  });
+  document.getElementById("swipe-right").addEventListener("click", () => {
+    setSwipeFrac(state.swipeFrac + 0.05);
+  });
+  document.getElementById("swipe-center").addEventListener("click", () => {
+    setSwipeFrac(0.5);
   });
   window.addEventListener("mousemove", (ev) => {
     if (!state.swipeDragging) return;
     const rect = stage.getBoundingClientRect();
     if (!(rect.width > 0)) return;
-    state.swipeFrac = Math.max(0.03, Math.min(0.97, (ev.clientX - rect.left) / rect.width));
-    scheduleDraw();
+    setSwipeFrac((ev.clientX - rect.left) / rect.width);
   });
+
+  // Inline WAI-ARIA tablist helper (roving tabindex + aria-selected + arrow/Home/End navigation)
+  function syncTablist(tabs, isActiveFn) {
+    let activeTab = null;
+    tabs.forEach(tab => {
+      const active = Boolean(isActiveFn(tab));
+      tab.classList.toggle("active", active);
+      tab.setAttribute("aria-selected", String(active));
+      tab.setAttribute("tabindex", active ? "0" : "-1");
+      if (active) activeTab = tab;
+    });
+    return activeTab;
+  }
+
+  function bindTablist(tabSelector, onActivate) {
+    const getTabs = () => Array.from(document.querySelectorAll(tabSelector));
+    getTabs().forEach(tab => {
+      tab.addEventListener("click", () => onActivate(tab));
+      tab.addEventListener("keydown", (ev) => {
+        const tabs = getTabs();
+        const idx = tabs.indexOf(tab);
+        if (idx < 0 || !tabs.length) return;
+        let nextIdx = -1;
+        if (ev.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+        else if (ev.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        else if (ev.key === "Home") nextIdx = 0;
+        else if (ev.key === "End") nextIdx = tabs.length - 1;
+        if (nextIdx >= 0) {
+          ev.preventDefault();
+          const target = tabs[nextIdx];
+          onActivate(target);
+          target.focus();
+        }
+      });
+    });
+  }
 
   function setMode(mode) {
     state.mode = mode;
-    document.querySelectorAll(".mode-btn").forEach(b => {
-      b.classList.toggle("active", b.dataset.mode === mode);
-    });
+    const activeTab = syncTablist(
+      Array.from(document.querySelectorAll(".mode-btn")),
+      b => b.dataset.mode === mode
+    );
+    if (activeTab && activeTab.id) {
+      stage.setAttribute("aria-labelledby", activeTab.id);
+    }
     dualWrap.classList.toggle("active", mode === "side-by-side");
     singleCanvas.style.display = mode === "side-by-side" ? "none" : "block";
     swipeHandle.classList.toggle("visible", mode === "swipe");
     swipeTags.classList.toggle("visible", mode === "swipe");
+    if (swipeBar) swipeBar.classList.toggle("visible", mode === "swipe");
     blinkBar.classList.toggle("visible", mode === "blink");
     statusMode.textContent = "模式 " + mode.toUpperCase();
+    syncCanvasAriaLabels();
     setTimeout(() => fitBbox(BOARD_BBOX, false), 0);
   }
 
-  document.querySelectorAll(".mode-btn").forEach(b => {
-    b.addEventListener("click", () => setMode(b.dataset.mode));
+  bindTablist(".mode-btn", (tab) => {
+    setMode(tab.dataset.mode);
   });
 
-  document.getElementById("btn-fit").addEventListener("click", () => fitBbox(BOARD_BBOX, true));
+  document.getElementById("btn-zoom-out").addEventListener("click", () => zoomCanvasBy(1 / 1.25));
+  document.getElementById("btn-zoom-in").addEventListener("click", () => zoomCanvasBy(1.25));
+  document.getElementById("btn-fit").addEventListener("click", () => {
+    fitBbox(BOARD_BBOX, true);
+    syncStatusZoom();
+  });
   document.getElementById("btn-grid").addEventListener("click", (ev) => {
     state.showGrid = !state.showGrid;
     ev.currentTarget.classList.toggle("active", state.showGrid);
+    ev.currentTarget.setAttribute("aria-pressed", String(state.showGrid));
     scheduleDraw();
   });
   document.getElementById("btn-diff-only").addEventListener("click", (ev) => {
     state.diffOnly = !state.diffOnly;
     ev.currentTarget.classList.toggle("active", state.diffOnly);
+    ev.currentTarget.setAttribute("aria-pressed", String(state.diffOnly));
     scheduleDraw();
   });
   document.getElementById("btn-labels").addEventListener("click", (ev) => {
     state.showLabels = !state.showLabels;
     ev.currentTarget.classList.toggle("active", state.showLabels);
+    ev.currentTarget.setAttribute("aria-pressed", String(state.showLabels));
     scheduleDraw();
   });
 
@@ -1857,6 +2078,7 @@ _WORKBENCH_JS = r"""
   function setPinMode(enabled) {
     state.pinMode = Boolean(enabled);
     btnPinMode.classList.toggle("active", state.pinMode);
+    btnPinMode.setAttribute("aria-pressed", String(state.pinMode));
     stage.classList.toggle("pin-mode", state.pinMode);
     if (!state.pinMode) closePinComposer();
   }
@@ -1881,10 +2103,20 @@ _WORKBENCH_JS = r"""
     pinComposerInput.focus();
   }
 
-  function closePinComposer() {
+  function closePinComposer(restoreFocus) {
     state.pendingPin = null;
     pinComposer.classList.remove("visible");
+    if (restoreFocus) {
+      const target = state.mode === "side-by-side" ? headCanvas : singleCanvas;
+      if (target) target.focus();
+    }
   }
+  pinComposer.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      closePinComposer(true);
+    }
+  });
 
   function addOfflinePin(opts) {
     const body = String(opts.body || "").trim();
@@ -1929,6 +2161,7 @@ _WORKBENCH_JS = r"""
   document.getElementById("blink-toggle").addEventListener("click", (ev) => {
     state.blinkPlaying = !state.blinkPlaying;
     ev.currentTarget.textContent = state.blinkPlaying ? "暂停" : "播放";
+    ev.currentTarget.setAttribute("aria-pressed", String(state.blinkPlaying));
   });
 
   // Theme toggle (light default, toggles light <-> dark)
@@ -1936,6 +2169,7 @@ _WORKBENCH_JS = r"""
   function syncThemeBtn() {
     const isDark = document.documentElement.dataset.theme === "dark";
     themeBtn.textContent = isDark ? "浅色主题" : "深色主题";
+    themeBtn.setAttribute("aria-pressed", String(isDark));
   }
   themeBtn.addEventListener("click", () => {
     const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
@@ -1954,6 +2188,7 @@ _WORKBENCH_JS = r"""
     state.inspectorCollapsed = collapsed;
     workspaceEl.classList.toggle("inspector-collapsed", collapsed);
     btnToggleIns.classList.toggle("active", !collapsed);
+    btnToggleIns.setAttribute("aria-expanded", String(!collapsed));
     scheduleDraw();
   }
   btnToggleIns.addEventListener("click", () => setInspectorCollapsed(!state.inspectorCollapsed));
@@ -1964,6 +2199,7 @@ _WORKBENCH_JS = r"""
     state.drawerCollapsed = collapsed;
     bottomDrawer.classList.toggle("collapsed", collapsed);
     btnToggleDrawer.textContent = collapsed ? "展开抽屉" : "收起抽屉";
+    btnToggleDrawer.setAttribute("aria-expanded", String(!collapsed));
     setTimeout(() => fitBbox(BOARD_BBOX, false), 0);
   }
   btnToggleDrawer.addEventListener("click", () => setDrawerCollapsed(!state.drawerCollapsed));
@@ -2383,16 +2619,19 @@ _WORKBENCH_JS = r"""
       '<span class="rev-badge rev-badge-' + esc(curEcnSt) + '">' + esc(ecnStatusLabel(curEcnSt)) + "</span></div>" +
       '<div class="rev-status-row">' +
         '<button type="button" class="btn rev-status-btn' +
-          (curEcnSt === "pending" ? " active" : "") + '" data-ecn-st="pending">待审</button>' +
+          (curEcnSt === "pending" ? " active" : "") + '" aria-pressed="' +
+          (curEcnSt === "pending" ? "true" : "false") + '" data-ecn-st="pending">待审</button>' +
         '<button type="button" class="btn rev-status-btn' +
-          (curEcnSt === "approved" ? " active" : "") + '" data-ecn-st="approved">通过</button>' +
+          (curEcnSt === "approved" ? " active" : "") + '" aria-pressed="' +
+          (curEcnSt === "approved" ? "true" : "false") + '" data-ecn-st="approved">通过</button>' +
         '<button type="button" class="btn rev-status-btn' +
-          (curEcnSt === "needs_fix" ? " active" : "") + '" data-ecn-st="needs_fix">需修改</button>' +
+          (curEcnSt === "needs_fix" ? " active" : "") + '" aria-pressed="' +
+          (curEcnSt === "needs_fix" ? "true" : "false") + '" data-ecn-st="needs_fix">需修改</button>' +
       "</div>" +
       (linkedPins.length ? linkedPins.map(x => renderPinThreadCard(x.pin, x.idx)).join("") : "") +
       '<div class="rev-inline-row" style="margin-top:6px;">' +
         '<input type="text" id="ins-ecn-comment-input" class="rev-input" ' +
-          'placeholder="为此变更添加批注…" style="flex:1;">' +
+          'aria-label="为此变更添加批注" placeholder="为此变更添加批注…" style="flex:1;">' +
         '<button type="button" id="ins-ecn-comment-save" class="btn">添加批注</button>' +
       "</div>";
     body.appendChild(sRev);
@@ -2491,21 +2730,32 @@ _WORKBENCH_JS = r"""
   // Drawer tabs
   function selectTab(tabId) {
     if (state.drawerCollapsed) setDrawerCollapsed(false);
-    document.querySelectorAll(".tab-btn").forEach(b => {
-      b.classList.toggle("active", b.dataset.tab === tabId);
-    });
+    syncTablist(
+      Array.from(document.querySelectorAll(".tab-btn")),
+      b => b.dataset.tab === tabId
+    );
     document.querySelectorAll(".tab-pane").forEach(p => {
       p.classList.toggle("active", p.id === "tab-" + tabId);
     });
   }
-  document.querySelectorAll(".tab-btn").forEach(b => {
-    b.addEventListener("click", () => selectTab(b.dataset.tab));
+  bindTablist(".tab-btn", (tab) => {
+    selectTab(tab.dataset.tab);
   });
   document.getElementById("hdr-phys-badge").addEventListener("click", () => selectTab("physics"));
 
   function syncEcnChips() {
     document.querySelectorAll("#ecn-chips .chip").forEach(c => {
-      c.classList.toggle("active", c.dataset.sev === state.ecnSeverity);
+      const active = c.dataset.sev === state.ecnSeverity;
+      c.classList.toggle("active", active);
+      c.setAttribute("aria-pressed", String(active));
+    });
+  }
+
+  function syncBomChips() {
+    document.querySelectorAll("#bom-chips .chip").forEach(c => {
+      const active = c.dataset.kind === state.bomFilter;
+      c.classList.toggle("active", active);
+      c.setAttribute("aria-pressed", String(active));
     });
   }
 
@@ -2527,6 +2777,7 @@ _WORKBENCH_JS = r"""
     items.forEach(item => {
       const tr = document.createElement("tr");
       tr.className = "clickable" + (state.selectedEcnId === item.id ? " selected" : "");
+      tr.tabIndex = 0;
       const kind = inferChangeKind(item);
       const target = [item.refdes, item.net, item.layer].filter(Boolean).join(" · ") || "—";
       const st = (reviewState.ecn_statuses && reviewState.ecn_statuses[item.id])
@@ -2543,6 +2794,12 @@ _WORKBENCH_JS = r"""
         '<td><span class="rev-badge rev-badge-' + esc(st) + '">' + esc(ecnStatusLabel(st)) + "</span></td>" +
         '<td class="mono-cell">' + (pinCnt > 0 ? ("💬 " + pinCnt) : "—") + "</td>";
       tr.addEventListener("click", () => selectEcn(item.id, true));
+      tr.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          selectEcn(item.id, true);
+        }
+      });
       frag.appendChild(tr);
     });
     tbody.innerHTML = "";
@@ -2605,16 +2862,24 @@ _WORKBENCH_JS = r"""
     filtered.forEach(r => {
       const tr = document.createElement("tr");
       tr.className = "clickable";
+      tr.tabIndex = 0;
       const chipKind = r.kind === "moved" ? "modified" : r.kind;
       tr.innerHTML =
         '<td class="mono-cell"><strong>' + esc(r.ref) + "</strong></td>" +
         "<td>" + changeChipHtml(chipKind, false) + "</td>" +
         "<td>" + esc(r.desc) + "</td>" +
         '<td class="mono-cell">' + esc(r.move) + "</td>";
-      tr.addEventListener("click", () => {
+      const activateBomRow = () => {
         const match = (DATA.ecn_items || []).find(e => e.refdes === r.ref);
         if (match) selectEcn(match.id, true);
         else focusBbox(r.bbox);
+      };
+      tr.addEventListener("click", activateBomRow);
+      tr.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          activateBomRow();
+        }
       });
       frag.appendChild(tr);
     });
@@ -2625,9 +2890,7 @@ _WORKBENCH_JS = r"""
   document.querySelectorAll("#bom-chips .chip").forEach(c => {
     c.addEventListener("click", () => {
       state.bomFilter = c.dataset.kind;
-      document.querySelectorAll("#bom-chips .chip").forEach(x => {
-        x.classList.toggle("active", x.dataset.kind === state.bomFilter);
-      });
+      syncBomChips();
       renderBomTable();
     });
   });
@@ -2710,13 +2973,13 @@ _WORKBENCH_JS = r"""
     wrap.innerHTML =
       '<div class="review-grid">' +
         '<div class="review-box">' +
-          '<div class="sub-hdr">空间图钉批注（待处理 ' + openCnt + ' / 共 ' + pins.length + '）</div>' +
+          '<h3 class="sub-hdr">空间图钉批注（待处理 ' + openCnt + ' / 共 ' + pins.length + '）</h3>' +
           (pins.length
             ? pins.map((p, i) => renderPinThreadCard(p, i + 1)).join("")
             : '<div class="empty-note">点击上方「图钉批注」并在画布任意坐标点击即可添加批注。</div>') +
         "</div>" +
         '<div class="review-box">' +
-          '<div class="sub-hdr">审查清单（' + clDone + ' / ' + cl.length + '）</div>' +
+          '<h3 class="sub-hdr">审查清单（' + clDone + ' / ' + cl.length + '）</h3>' +
           cl.map(item =>
             '<label class="review-chk-row">' +
               '<input type="checkbox" data-chk-id="' + esc(item.item_id) + '"' +
@@ -2724,12 +2987,14 @@ _WORKBENCH_JS = r"""
               '<span>' + esc(item.label) + "</span>" +
             "</label>"
           ).join("") +
-          '<div class="sub-hdr" style="margin-top:8px;">版本签核与离线导出</div>' +
+          '<h3 class="sub-hdr" style="margin-top:8px;">版本签核与离线导出</h3>' +
           '<div class="rev-inline-row">' +
-            '<input type="text" id="rev-author-input" class="rev-input" placeholder="审查人姓名" value="' +
+            '<input type="text" id="rev-author-input" class="rev-input" ' +
+              'aria-label="审查人姓名" placeholder="审查人姓名" value="' +
               esc(reviewAuthor) + '" style="flex:1;">' +
           "</div>" +
-          '<input type="text" id="rev-signoff-note" class="rev-input" placeholder="签核意见（可选）">' +
+          '<input type="text" id="rev-signoff-note" class="rev-input" ' +
+            'aria-label="签核意见" placeholder="签核意见（可选）">' +
           '<div class="rev-inline-row">' +
             '<button type="button" id="btn-signoff-approve" class="btn btn-primary">批准 (Approve)</button>' +
             '<button type="button" id="btn-signoff-changes" class="btn">退回修改 (Request Changes)</button>' +
@@ -2820,7 +3085,10 @@ _WORKBENCH_JS = r"""
   } else {
     renderInspector();
   }
+  syncEcnChips();
+  syncBomChips();
   fitBbox(BOARD_BBOX, false);
+  syncStatusZoom();
 })();
 """
 
@@ -2848,7 +3116,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         <circle cx="18" cy="8" r="2" fill="var(--change-added)"/>
         <circle cx="17" cy="16" r="1.8" fill="var(--change-modified)"/>
       </svg>
-      <span class="brand-title">{title}</span>
+      <h1 class="brand-title">{title}</h1>
       <span class="ctx-sep">›</span>
       <div class="rev-pair">
         <span class="rev-item"><span class="role-badge role-a">A</span>{base_rev}</span>
@@ -2866,7 +3134,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     </div>
 
     <div class="header-actions">
-      <button type="button" id="btn-theme" class="btn">深色主题</button>
+      <button type="button" id="btn-theme" class="btn" aria-pressed="false">深色主题</button>
       <button type="button" id="btn-export-review-hdr" class="btn">导出审查包</button>
       <button type="button" id="btn-export-json" class="btn">导出 JSON</button>
       <button type="button" id="btn-export-csv" class="btn btn-primary">导出 ECN</button>
@@ -2878,7 +3146,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       <aside class="left-panel">
         <div class="left-block">
           <div class="section-hdr">
-            <span>图层与显示</span>
+            <h2 class="section-title">图层与显示</h2>
             <span class="mini-links">
               <button type="button" id="layers-all" class="mini-link">全选</button>
               <button type="button" id="layers-none" class="mini-link">清空</button>
@@ -2918,11 +3186,11 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
         <div class="left-block tree-block">
           <div class="section-hdr">
-            <span>变更对象树</span>
+            <h2 class="section-title">变更对象树</h2>
             <span class="tree-group-cnt">{ecn_count} 项</span>
           </div>
           <input id="tree-search" class="search-box" type="search"
-            placeholder="筛选位号、网络、层…">
+            aria-label="筛选变更对象树" placeholder="筛选位号、网络、层…">
           <div id="object-tree" class="object-tree"></div>
         </div>
       </aside>
@@ -2930,45 +3198,69 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       <section class="viewport-col">
         <div class="vp-toolbar">
           <div class="mode-group" role="tablist" aria-label="对比模式">
-            <button type="button" class="mode-btn active" data-mode="overlay">Overlay</button>
-            <button type="button" class="mode-btn" data-mode="swipe">Swipe</button>
-            <button type="button" class="mode-btn" data-mode="blink">Blink</button>
-            <button type="button" class="mode-btn" data-mode="side-by-side">并排</button>
+            <button type="button" id="mode-tab-overlay" class="mode-btn active"
+              role="tab" aria-selected="true" aria-controls="canvas-stage" tabindex="0"
+              data-mode="overlay">Overlay</button>
+            <button type="button" id="mode-tab-swipe" class="mode-btn"
+              role="tab" aria-selected="false" aria-controls="canvas-stage" tabindex="-1"
+              data-mode="swipe">Swipe</button>
+            <button type="button" id="mode-tab-blink" class="mode-btn"
+              role="tab" aria-selected="false" aria-controls="canvas-stage" tabindex="-1"
+              data-mode="blink">Blink</button>
+            <button type="button" id="mode-tab-side-by-side" class="mode-btn"
+              role="tab" aria-selected="false" aria-controls="canvas-stage" tabindex="-1"
+              data-mode="side-by-side">并排</button>
           </div>
           <div id="blink-bar" class="blink-bar">
-            <button type="button" id="blink-toggle" class="btn">暂停</button>
-            <input id="blink-speed" type="range" min="0.5" max="4.0" step="0.5" value="1.5">
+            <button type="button" id="blink-toggle" class="btn" aria-pressed="true">暂停</button>
+            <input id="blink-speed" type="range" min="0.5" max="4.0" step="0.5" value="1.5"
+              aria-label="闪烁切换频率">
             <span id="blink-hz-val">1.5 Hz</span>
             <span id="blink-side" class="role-badge role-b">B</span>
           </div>
           <div class="vp-controls">
+            <button type="button" id="btn-zoom-out" class="btn" aria-label="缩小画布">−</button>
+            <button type="button" id="btn-zoom-in" class="btn" aria-label="放大画布">+</button>
             <button type="button" id="btn-fit" class="btn">适配</button>
-            <button type="button" id="btn-grid" class="btn active">网格</button>
-            <button type="button" id="btn-diff-only" class="btn">仅变更</button>
-            <button type="button" id="btn-labels" class="btn active">位号</button>
-            <button type="button" id="btn-pin-mode" class="btn">图钉批注</button>
-            <button type="button" id="btn-toggle-inspector" class="btn active">检查器</button>
+            <button type="button" id="btn-grid" class="btn active" aria-pressed="true">网格</button>
+            <button type="button" id="btn-diff-only" class="btn" aria-pressed="false">仅变更</button>
+            <button type="button" id="btn-labels" class="btn active" aria-pressed="true">位号</button>
+            <button type="button" id="btn-pin-mode" class="btn" aria-pressed="false">图钉批注</button>
+            <button type="button" id="btn-toggle-inspector" class="btn active"
+              aria-expanded="true" aria-controls="inspector-panel">检查器</button>
           </div>
         </div>
 
-        <div id="canvas-stage" class="canvas-stage">
-          <canvas id="cv-main" class="canvas-single"></canvas>
+        <div id="canvas-stage" class="canvas-stage" role="tabpanel" aria-labelledby="mode-tab-overlay">
+          <canvas id="cv-main" class="canvas-single" role="img" tabindex="0"
+            aria-label="PCB 2D 视觉对比画布，模式 OVERLAY，缩放 100%，方向键平移、加减键缩放、0 键重置视图"></canvas>
           <div id="canvas-dual" class="canvas-dual">
             <div class="dual-pane">
               <span class="pane-tag"><span class="role-badge role-a">A</span>{base_rev}</span>
-              <canvas id="cv-base"></canvas>
+              <canvas id="cv-base" role="img" tabindex="0"
+                aria-label="PCB 基线版本 A 画布，缩放 100%，使用方向键平移、加减键缩放、0 键重置视图"></canvas>
             </div>
             <div class="dual-pane">
               <span class="pane-tag"><span class="role-badge role-b">B</span>{head_rev}</span>
-              <canvas id="cv-head"></canvas>
+              <canvas id="cv-head" role="img" tabindex="0"
+                aria-label="PCB 当前版本 B 画布，缩放 100%，使用方向键平移、加减键缩放、0 键重置视图"></canvas>
             </div>
           </div>
           <div id="swipe-tags" class="swipe-tags">
             <span class="pane-tag"><span class="role-badge role-a">A</span>基线（左）</span>
             <span class="pane-tag"><span class="role-badge role-b">B</span>当前（右）</span>
           </div>
-          <div id="swipe-handle" class="swipe-handle" title="拖动卷帘对比 A 与 B">
-            <div class="swipe-knob">⇄</div>
+          <div id="swipe-handle" class="swipe-handle" role="slider" tabindex="0"
+            aria-label="卷帘对比分割位置" aria-valuemin="3" aria-valuemax="97"
+            aria-valuenow="50" aria-valuetext="50% 基线 A / 50% 当前 B"
+            title="拖动或使用方向键调整卷帘分割位置">
+            <div class="swipe-knob" aria-hidden="true">⇄</div>
+          </div>
+          <div id="swipe-bar" class="swipe-bar" role="group" aria-label="卷帘位置单点控制">
+            <button type="button" id="swipe-left" class="btn" aria-label="卷帘向左移动 5%">◀</button>
+            <span id="swipe-pct-val" class="mono-cell">50%</span>
+            <button type="button" id="swipe-right" class="btn" aria-label="卷帘向右移动 5%">▶</button>
+            <button type="button" id="swipe-center" class="btn" aria-label="卷帘居中 50%">50%</button>
           </div>
           <div id="hover-hud" class="hover-hud"></div>
           <div id="pin-composer" class="pin-composer">
@@ -2976,7 +3268,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
               <span>添加图钉批注</span>
               <span id="pin-composer-coord"></span>
             </div>
-            <textarea id="pin-composer-input" rows="3" placeholder="输入审查意见…"></textarea>
+            <textarea id="pin-composer-input" rows="3" aria-label="图钉批注审查意见"
+              placeholder="输入审查意见…"></textarea>
             <div class="pin-composer-actions">
               <button type="button" id="pin-composer-save" class="btn btn-primary">保存图钉</button>
               <button type="button" id="pin-composer-cancel" class="btn">取消</button>
@@ -2986,15 +3279,15 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
         <div class="vp-statusbar">
           <span id="status-coord">X 0.000 mm  Y 0.000 mm</span>
-          <span id="status-sel">未选中对象</span>
-          <span id="status-mode">模式 OVERLAY</span>
-          <span id="status-zoom">缩放 100%</span>
+          <span id="status-sel" role="status" aria-live="polite" aria-atomic="true">未选中对象</span>
+          <span id="status-mode" role="status" aria-live="polite" aria-atomic="true">模式 OVERLAY</span>
+          <span id="status-zoom" role="status" aria-live="polite" aria-atomic="true">缩放 100%</span>
         </div>
       </section>
 
       <aside id="inspector-panel" class="inspector-panel">
         <div class="inspector-hdr">
-          <span>检查器</span>
+          <h2 class="section-title">检查器</h2>
           <button type="button" id="btn-close-inspector" class="btn"
             aria-label="收起检查器">收起</button>
         </div>
@@ -3005,33 +3298,43 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     <section id="bottom-drawer" class="bottom-drawer">
       <div class="drawer-bar">
         <div class="drawer-tabs" role="tablist" aria-label="审查明细抽屉">
-          <button type="button" class="tab-btn active"
+          <button type="button" id="tab-btn-ecn" class="tab-btn active"
+            role="tab" aria-selected="true" aria-controls="tab-ecn" tabindex="0"
             data-tab="ecn">ECN 变更表 ({ecn_count})</button>
-          <button type="button" class="tab-btn" data-tab="bom">BOM 与布局</button>
-          <button type="button" class="tab-btn" data-tab="netlist">网表变更</button>
-          <button type="button" class="tab-btn" data-tab="physics">物理归因与 QoR 趋势</button>
-          <button type="button" id="tab-btn-review" class="tab-btn" data-tab="review">审查与签核 (0)</button>
+          <button type="button" id="tab-btn-bom" class="tab-btn"
+            role="tab" aria-selected="false" aria-controls="tab-bom" tabindex="-1"
+            data-tab="bom">BOM 与布局</button>
+          <button type="button" id="tab-btn-netlist" class="tab-btn"
+            role="tab" aria-selected="false" aria-controls="tab-netlist" tabindex="-1"
+            data-tab="netlist">网表变更</button>
+          <button type="button" id="tab-btn-physics" class="tab-btn"
+            role="tab" aria-selected="false" aria-controls="tab-physics" tabindex="-1"
+            data-tab="physics">物理归因与 QoR 趋势</button>
+          <button type="button" id="tab-btn-review" class="tab-btn"
+            role="tab" aria-selected="false" aria-controls="tab-review" tabindex="-1"
+            data-tab="review">审查与签核 (0)</button>
         </div>
         <div class="drawer-bar-right">
           <span class="risk-tag risk-critical">高风险 {c_crit}</span>
           <span class="risk-tag risk-high">高 {c_high}</span>
           <span class="risk-tag risk-medium">中 {c_med}</span>
           <span class="risk-tag risk-low">低 {c_low}</span>
-          <button type="button" id="btn-toggle-drawer" class="btn">收起抽屉</button>
+          <button type="button" id="btn-toggle-drawer" class="btn"
+            aria-expanded="true" aria-controls="drawer-body">收起抽屉</button>
         </div>
       </div>
 
-      <div class="drawer-body">
-        <div id="tab-ecn" class="tab-pane active">
+      <div id="drawer-body" class="drawer-body">
+        <div id="tab-ecn" class="tab-pane active" role="tabpanel" aria-labelledby="tab-btn-ecn">
           <div class="filter-bar">
             <input id="ecn-search" class="search-box" type="search"
-              placeholder="搜索 ECN 编号、位号、网络、描述…">
+              aria-label="搜索 ECN 变更表" placeholder="搜索 ECN 编号、位号、网络、描述…">
             <div id="ecn-chips" class="chip-row">
-              <button type="button" class="chip active" data-sev="all">全部</button>
-              <button type="button" class="chip" data-sev="critical">高风险</button>
-              <button type="button" class="chip" data-sev="high">高</button>
-              <button type="button" class="chip" data-sev="medium">中</button>
-              <button type="button" class="chip" data-sev="low">低</button>
+              <button type="button" class="chip active" aria-pressed="true" data-sev="all">全部</button>
+              <button type="button" class="chip" aria-pressed="false" data-sev="critical">高风险</button>
+              <button type="button" class="chip" aria-pressed="false" data-sev="high">高</button>
+              <button type="button" class="chip" aria-pressed="false" data-sev="medium">中</button>
+              <button type="button" class="chip" aria-pressed="false" data-sev="low">低</button>
             </div>
           </div>
           <table class="data-table">
@@ -3051,16 +3354,16 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           </table>
         </div>
 
-        <div id="tab-bom" class="tab-pane">
+        <div id="tab-bom" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-bom">
           <div class="filter-bar">
             <input id="bom-search" class="search-box" type="search"
-              placeholder="搜索位号、参数、封装…">
+              aria-label="搜索 BOM 与布局变更" placeholder="搜索位号、参数、封装…">
             <div id="bom-chips" class="chip-row">
-              <button type="button" class="chip active" data-kind="all">全部</button>
-              <button type="button" class="chip" data-kind="added">新增</button>
-              <button type="button" class="chip" data-kind="removed">删除</button>
-              <button type="button" class="chip" data-kind="modified">参数修改</button>
-              <button type="button" class="chip" data-kind="moved">布局移动</button>
+              <button type="button" class="chip active" aria-pressed="true" data-kind="all">全部</button>
+              <button type="button" class="chip" aria-pressed="false" data-kind="added">新增</button>
+              <button type="button" class="chip" aria-pressed="false" data-kind="removed">删除</button>
+              <button type="button" class="chip" aria-pressed="false" data-kind="modified">参数修改</button>
+              <button type="button" class="chip" aria-pressed="false" data-kind="moved">布局移动</button>
             </div>
           </div>
           <table class="data-table">
@@ -3069,28 +3372,28 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           </table>
         </div>
 
-        <div id="tab-netlist" class="tab-pane">
-          <div class="sub-hdr">新增网络</div>
+        <div id="tab-netlist" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-netlist">
+          <h3 class="sub-hdr">新增网络</h3>
           <div id="net-added-pills" class="net-pill-wrap"></div>
-          <div class="sub-hdr">删除网络</div>
+          <h3 class="sub-hdr">删除网络</h3>
           <div id="net-removed-pills" class="net-pill-wrap"></div>
-          <div class="sub-hdr">引脚网络重分配</div>
+          <h3 class="sub-hdr">引脚网络重分配</h3>
           <table class="data-table">
             <thead><tr><th>引脚</th><th>A → B</th><th>风险</th></tr></thead>
             <tbody id="net-tbody"></tbody>
           </table>
         </div>
 
-        <div id="tab-physics" class="tab-pane">
+        <div id="tab-physics" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-physics">
           <div class="physics-drawer-layout">
-            <div class="sub-hdr">物理归因（Metric Atoms）</div>
+            <h3 class="sub-hdr">物理归因（Metric Atoms）</h3>
             <div id="physics-cards" class="physics-atom-grid"></div>
-            <div class="sub-hdr">历史 QoR 趋势</div>
+            <h3 class="sub-hdr">历史 QoR 趋势</h3>
             <div id="qor-sparklines">{sparklines_html}</div>
           </div>
         </div>
 
-        <div id="tab-review" class="tab-pane">
+        <div id="tab-review" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-review">
           <div id="review-tab-content"></div>
         </div>
       </div>

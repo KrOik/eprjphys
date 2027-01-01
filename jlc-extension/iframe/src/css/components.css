@@ -679,6 +679,26 @@
   color: var(--text-primary);
 }
 
+.eds-board-drop-hint.is-offline {
+  border-color: var(--border-control);
+  background: var(--bg-recessed);
+}
+
+.eds-board-drop-hint.is-offline:hover:enabled {
+  border-color: var(--verdict-warn-border);
+  background: var(--verdict-warn-bg);
+}
+
+.eds-board-drop-hint.is-offline .eds-board-drop-icon {
+  color: var(--verdict-warn-fg);
+}
+
+.eds-board-drop-status {
+  font-size: var(--fs-meta);
+  line-height: 1.45;
+  color: var(--verdict-warn-fg);
+}
+
 .eds-board-drop-formats {
   display: flex;
   flex-wrap: wrap;
@@ -751,6 +771,19 @@
   font-size: var(--fs-section);
   font-weight: var(--fw-strong);
   color: var(--accent-fg);
+}
+
+.eds-board-drop-overlay.is-offline {
+  background: var(--verdict-warn-bg);
+  border-color: var(--verdict-warn-border);
+}
+
+.eds-board-drop-overlay.is-offline .eds-board-drop-overlay-card {
+  border-color: var(--verdict-warn-border);
+}
+
+.eds-board-drop-overlay.is-offline .eds-board-drop-overlay-title {
+  color: var(--verdict-warn-fg);
 }
 
 /* --- 9b. Error State (normalized error card with inline recovery) --- */

@@ -95,13 +95,20 @@ svg { display: block; flex: none; width: 1.32em; height: 1.32em; stroke: current
 .masthead, .controls {
   position: relative;
   width: var(--page);
+  max-width: 100%;
   display: flex;
   align-items: center;
   font-size: var(--nav-size);
 }
-.masthead { justify-content: space-between; padding: 0 .24em; }
+.masthead {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  row-gap: .45em;
+  column-gap: .75em;
+  padding: 0 .24em;
+}
 .masthead h1, .brand, .links { display: flex; align-items: center; }
-.masthead h1 { font: inherit; }
+.masthead h1 { font: inherit; max-width: 100%; }
 .brand {
   gap: .32em;
   color: #1d1d1a;
@@ -124,12 +131,18 @@ svg { display: block; flex: none; width: 1.32em; height: 1.32em; stroke: current
   border-left: 1px solid #443e3542;
   color: #5e5b54;
 }
-.links { gap: 2.15em; font-weight: 500; }
+.links {
+  flex-wrap: wrap;
+  max-width: 100%;
+  gap: .4em 2.15em;
+  font-weight: 500;
+}
 .links .repository { gap: .28em; letter-spacing: -.005em; }
 .repository svg { width: 1em; height: 1em; }
-.guide-link, .privacy-link, .repository { min-height: 42px; }
+.guide-link, .privacy-link, .repository { min-height: 42px; min-width: 24px; }
 .download {
   min-height: var(--button-height);
+  min-width: 24px;
   border-radius: 99px;
   padding: 0 1.36em;
   font-weight: 500;
@@ -513,10 +526,12 @@ dialog .round { width: 38px; }
     --rim: 9px;
     --button-height: 30px;
   }
+  body { grid-template-rows: auto minmax(var(--height), 1fr) auto; }
   .brand { font-size: 1.86em; }
   .category, .eyebrow small, .glove, .hint { display: none; }
-  .links { gap: 1.4em; }
+  .links { gap: .4em .85em; }
   .links a, .guide-link { min-height: 30px; }
+  .links .demo-launch, .links .download { padding: 0 .85em; }
   .screen { grid-template-columns: 5.5% 41.5% 1fr; grid-template-rows: 1fr auto minmax(2.5%, .62fr) auto 3.2%; }
   .copy h2 { font-size: min(5.55cqw, 10.82cqh); margin-block: 2.2cqh; line-height: 1.23; }
   .copy p { font-size: 11.5px; line-height: 1.55; }
@@ -541,7 +556,7 @@ dialog .round { width: 38px; }
     --button-height: clamp(34px, 5vh, 48px);
     --nav-size: clamp(12px, 2.4vw, 16px);
   }
-  body { grid-template-rows: 1fr minmax(min(var(--height), var(--usable-height) - 130px), auto) 1.16fr; }
+  body { grid-template-rows: 1fr minmax(min(var(--height), var(--usable-height) - 160px), auto) 1.16fr; }
   .masthead { padding: 0 .3em; }
   .links { gap: 1.4em; }
   .category, .repository, .glove, .hint { display: none; }
@@ -617,12 +632,28 @@ dialog .round { width: 38px; }
   .copy p { font-size: clamp(12px, min(3.8cqw, 2.56cqh), 18px); }
 }
 @media (max-width: 440px) {
-  .brand { font-size: 1.8em; }
-  .links { gap: .9em; }
+  .masthead {
+    flex-direction: column;
+    align-items: flex-start;
+    row-gap: .35em;
+  }
+  .brand { font-size: 1.75em; }
+  .links {
+    width: 100%;
+    justify-content: space-between;
+    gap: .35em .6em;
+  }
+  .guide-link, .privacy-link, .repository { min-height: 28px; }
+  .links .demo-launch, .links .download {
+    min-height: 28px;
+    padding: 0 .85em;
+  }
   .guide-link svg { display: none; }
 }
 @media (max-width: 370px) {
-  .links { gap: .75em; }
+  .links { gap: .35em .45em; }
+  .links .demo-launch { padding: 0 .7em; }
+  .links .download { padding: 0 .78em; }
   .count { display: none; }
 }
 @media (max-width: 500px) {
@@ -634,6 +665,11 @@ dialog .round { width: 38px; }
   #viewer { width: calc(100vw - 8px); max-width: none; }
 }
 @media (max-height: 610px) and (max-aspect-ratio: 11/10) {
+  body {
+    grid-template-rows: auto minmax(min(var(--height), var(--usable-height) - 186px), 1fr) auto;
+    row-gap: 6px;
+    padding-block: calc(var(--top-inset) + 6px) calc(var(--bottom-inset) + 4px);
+  }
   .copy { margin-top: 4cqh; }
   .copy p { line-height: 1.5; }
 }
@@ -656,6 +692,7 @@ dialog .round { width: 38px; }
 /* Interactive offline PCB demo launch button & modal */
 .demo-launch {
   min-height: var(--button-height);
+  min-width: 24px;
   border-radius: 99px;
   padding: 0 1.24em;
   font-weight: 500;
