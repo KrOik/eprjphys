@@ -2083,8 +2083,13 @@ def extract_zip_watermarks(
                 i.filename,
             ),
         )
+        from .zip_guard import ZipByteBudget, read_guarded_zip_member
+
+        wm_budget = ZipByteBudget()
         for info in png_infos:
-            member_bytes = zf.read(info.filename)
+            member_bytes = read_guarded_zip_member(
+                zf, info, wm_budget, max_member_bytes=16 * 1024 * 1024
+            )
             if not member_bytes.startswith(PNG_SIGNATURE):
                 continue
             try:
@@ -2104,7 +2109,9 @@ def extract_zip_watermarks(
             if info.file_size > 8 * 1024 * 1024:
                 continue
             try:
-                text = zf.read(info.filename).decode("utf-8", errors="ignore")
+                text = read_guarded_zip_member(
+                    zf, info, wm_budget, max_member_bytes=8 * 1024 * 1024
+                ).decode("utf-8", errors="ignore")
             except OSError:
                 continue
             for match in _SEAL_TOKEN_RE.finditer(text):
