@@ -802,7 +802,56 @@
       }
     }
 
-    async function addWaiverAndSave(item) {
+    function computeExtendedExpiry(currentExpiresOn, days = 30) {
+      const nDays = Number.isFinite(Number(days)) ? Number(days) : 30;
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const cur = String(currentExpiresOn || '').trim();
+      const baseIso = (/^\d{4}-\d{2}-\d{2}$/.test(cur) && cur > todayIso) ? cur : todayIso;
+      const baseMs = Date.parse(baseIso + 'T00:00:00Z');
+      return new Date(baseMs + nDays * 86400 * 1000).toISOString().slice(0, 10);
+    }
+
+    function findWaiverIndex(waivers, matchOrIndex) {
+      if (!Array.isArray(waivers) || waivers.length === 0) return -1;
+      if (typeof matchOrIndex === 'number') {
+        return Number.isInteger(matchOrIndex) && matchOrIndex >= 0 && matchOrIndex < waivers.length
+          ? matchOrIndex
+          : -1;
+      }
+      if (!matchOrIndex || typeof matchOrIndex !== 'object') return -1;
+      const mRule = String(matchOrIndex.rule_id || '').trim().toUpperCase();
+      const mScope = String(matchOrIndex.scope || '*').trim() || '*';
+      const mExp = String(matchOrIndex.expires_on || '').trim();
+      const mBy = String(matchOrIndex.approved_by || '').trim();
+      const mReason = String(matchOrIndex.reason || '').trim();
+      if (!mRule) return -1;
+
+      const normRule = (w) => String((w && w.rule_id) || '').trim().toUpperCase();
+      const normScope = (w) => String((w && w.scope) || '*').trim() || '*';
+      const normExp = (w) => String((w && w.expires_on) || '').trim();
+      const normBy = (w) => String((w && w.approved_by) || '').trim();
+      const normReason = (w) => String((w && w.reason) || '').trim();
+
+      let idx = waivers.findIndex((w) =>
+        normRule(w) === mRule &&
+        normScope(w) === mScope &&
+        normExp(w) === mExp &&
+        normBy(w) === mBy &&
+        normReason(w) === mReason
+      );
+      if (idx >= 0) return idx;
+      if (mExp) {
+        idx = waivers.findIndex((w) =>
+          normRule(w) === mRule &&
+          normScope(w) === mScope &&
+          normExp(w) === mExp
+        );
+        if (idx >= 0) return idx;
+      }
+      return waivers.findIndex((w) => normRule(w) === mRule && normScope(w) === mScope);
+    }
+
+    async function ensureManifestLoadedForWaiver() {
       const st = getStateSafe();
       if (!manifestData && st && st.connected && typeof loadManifestFromBridge === 'function') {
         try {
@@ -812,19 +861,68 @@
         }
       }
       manifestData = ensureManifestStructure(manifestData);
+      return st;
+    }
+
+    async function addWaiverAndSave(item) {
+      const st = await ensureManifestLoadedForWaiver();
       const p = item && typeof item === 'object' ? item : {};
-      const defaultExp = new Date(Date.now() + 30 * 86400 * 1000).toISOString().slice(0, 10);
+      const nowIso = new Date().toISOString();
+      const defaultExp = computeExtendedExpiry(null, 30);
       const waiver = {
         rule_id: String(p.rule_id || '').trim(),
         scope: String(p.scope || '*').trim() || '*',
         reason: String(p.reason || '').trim(),
         approved_by: String(p.approved_by || (st && st.vcs && st.vcs.owner) || 'human:engineer').trim() || 'human:engineer',
         expires_on: p.expires_on ? String(p.expires_on).trim() : defaultExp,
+        created_at: p.created_at ? String(p.created_at).trim() : nowIso,
+        updated_at: nowIso,
       };
       manifestData.waivers.push(waiver);
       setManifestDirtyFlag(true);
       const res = await saveManifestIfDirty();
       return Object.assign({ waiver }, res);
+    }
+
+    async function updateWaiverAndSave(matchOrIndex, patch) {
+      await ensureManifestLoadedForWaiver();
+      const idx = findWaiverIndex(manifestData.waivers, matchOrIndex);
+      if (idx < 0) {
+        throw new Error('未找到匹配的豁免记录');
+      }
+      const prev = manifestData.waivers[idx] || {};
+      const p = patch && typeof patch === 'object' ? patch : {};
+      const nowIso = new Date().toISOString();
+      const has = (k) => Object.prototype.hasOwnProperty.call(p, k);
+      const nextExp = has('expires_on')
+        ? (p.expires_on ? String(p.expires_on).trim() : null)
+        : (prev.expires_on || null);
+      const updated = {
+        rule_id: has('rule_id') ? String(p.rule_id || '').trim() : String(prev.rule_id || '').trim(),
+        scope: has('scope') ? (String(p.scope || '*').trim() || '*') : (String(prev.scope || '*').trim() || '*'),
+        reason: has('reason') ? String(p.reason || '').trim() : String(prev.reason || '').trim(),
+        approved_by: has('approved_by') ? String(p.approved_by || '').trim() : String(prev.approved_by || '').trim(),
+        expires_on: nextExp,
+      };
+      const createdAt = prev.created_at || (p.created_at ? String(p.created_at).trim() : '');
+      if (createdAt) updated.created_at = createdAt;
+      updated.updated_at = nowIso;
+      manifestData.waivers[idx] = updated;
+      setManifestDirtyFlag(true);
+      const res = await saveManifestIfDirty();
+      return Object.assign({ waiver: updated, index: idx }, res);
+    }
+
+    async function removeWaiverAndSave(matchOrIndex) {
+      await ensureManifestLoadedForWaiver();
+      const idx = findWaiverIndex(manifestData.waivers, matchOrIndex);
+      if (idx < 0) {
+        throw new Error('未找到匹配的豁免记录');
+      }
+      const [removed] = manifestData.waivers.splice(idx, 1);
+      setManifestDirtyFlag(true);
+      const res = await saveManifestIfDirty();
+      return Object.assign({ removed, index: idx }, res);
     }
 
     function ensureDraftSnapshot() {
@@ -1172,6 +1270,9 @@
       renderNode,
       prefillWaiver,
       addWaiverAndSave,
+      updateWaiverAndSave,
+      removeWaiverAndSave,
+      computeExtendedExpiry,
       getLayoutLimitsPayload,
       getEffectiveLayoutLimitsCatalog,
       syncManifestSummaryToVcs,

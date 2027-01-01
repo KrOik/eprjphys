@@ -412,6 +412,7 @@
       headCommit: null,
       boardStatus: null,
       editorPending: false,
+      editorPendingCommitId: '',
       locks: [],
       branches: [],
       tags: [],
@@ -447,8 +448,10 @@
       diffExportBusy: false,
       diffMode: 'overlay', // 'overlay' | 'swipe' | 'blink' | 'side-by-side'
       swipeFrac: 0.5,
-      blinkHz: 1.5,
-      blinkPlaying: true,
+      blinkHz: typeof BlinkUtils !== 'undefined' ? BlinkUtils.DEFAULT_HZ : 1.0,
+      blinkPlaying: typeof BlinkUtils !== 'undefined'
+        ? BlinkUtils.defaultBlinkPlaying()
+        : !(typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches),
       blinkShowHead: true,
       diffOnly: false,
       diffExpanded: false,
@@ -509,7 +512,7 @@
   };
 
   /** @template {string} K @param {K} id */
-  const $ = (id) => document.getElementById(id);
+  const $ = (id) => (typeof document !== 'undefined' ? document.getElementById(id) : null);
 
   function hasEda() {
     return typeof eda !== 'undefined' && eda !== null;

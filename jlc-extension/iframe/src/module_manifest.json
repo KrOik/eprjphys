@@ -61,6 +61,7 @@
       "factory": "createFoundationModule",
       "files": [
         "core_utils",
+        "series_styles",
         "core_state",
         "sha256_fallback",
         "vault_security",
@@ -70,6 +71,8 @@
         "LayerUtils",
         "UnitUtils",
         "EscapeUtils",
+        "BlinkUtils",
+        "SeriesStyles",
         "downloadBlob",
         "deepClone",
         "getStateSafe",
@@ -147,9 +150,11 @@
       "factory": "createWidgetsModule",
       "files": [
         "components",
+        "external_links",
         "shortcuts",
         "dialog_focus",
         "menu_button",
+        "canvas_search_popover",
         "spotlight_guide",
         "term_help",
         "router"
@@ -187,6 +192,10 @@
         "MAX_ERROR_MESSAGE_CHARS",
         "MAX_ERROR_DETAIL_CHARS",
         "buildSanitizedDiagnosticReport",
+        "buildSanitizedDiagnosticBundle",
+        "buildDiagnosticIssueUrl",
+        "openExternalIssueUrl",
+        "exportDiagnosticBundle",
         "truncateErrorText",
         "showBanner",
         "hideBanner",
@@ -235,6 +244,8 @@
         "vcsGetActiveLocks",
         "vcsGetActiveLockState",
         "vcsValidateRefName",
+        "formatRefFilenameSegment",
+        "resolveRefToCommit",
         "vcsInitRepo",
         "vcsRefreshAll",
         "vcsSwitchBranch",
@@ -257,9 +268,12 @@
         "vcsSetEcnReviewStatus",
         "vcsUpsertReviewPin",
         "vcsSetReviewPinStatus",
+        "vcsDeleteReviewPin",
         "vcsReplyReviewPin",
         "vcsUpdateReviewChecklist",
+        "vcsDeleteReviewChecklistItem",
         "vcsRecordReviewSignoff",
+        "vcsExportReviewBundle",
         "vcsImportReviewBundle",
         "collectHostDrcForSignoff",
         "selectCiTarget",
@@ -469,12 +483,15 @@
         "ws_physics",
         "physics_standard",
         "thermal_section",
+        "thermal_viewer_3d",
         "thermal_canvas",
         "physics_thermal",
         "physics_comparison"
       ],
       "exports": [
         "exportPhysicsHeatmapPng",
+        "exportPhysicsHtmlReport",
+        "PhysicsExport",
         "computeDropPct",
         "syncPhysicsParamStaleTag",
         "renderKpis",
@@ -485,6 +502,9 @@
         "bindHeatmapTelemetryOnce",
         "fitPcbCanvasView",
         "focusPcbCanvasAt",
+        "getPhysicsSearchController",
+        "openPhysicsCanvasSearch",
+        "clearPhysicsSearchHighlight",
         "setPcbOverlayVisible",
         "setPcbHighlightCategory",
         "layerNamesMatch",
@@ -539,6 +559,7 @@
         "ws_review_canvas_draw",
         "ws_review_canvas_frame",
         "ws_review_selection",
+        "ws_review_schematic",
         "ws_review_drawers",
         "ws_review_inspector",
         "ws_review_events",
@@ -774,6 +795,12 @@
     "physics_heatmap_overlays": [
       "core_utils"
     ],
+    "thermal_section": [
+      "series_styles"
+    ],
+    "physics_thermal": [
+      "series_styles"
+    ],
     "ws_review": [
       "core_utils",
       "shortcuts",
@@ -783,6 +810,7 @@
       "ws_review_canvas_draw",
       "ws_review_canvas_frame",
       "ws_review_selection",
+      "ws_review_schematic",
       "ws_review_drawers",
       "ws_review_inspector",
       "ws_review_events",
@@ -793,6 +821,9 @@
     ],
     "ws_analytics": [
       "core_utils"
+    ],
+    "gnd_charts": [
+      "series_styles"
     ],
     "gnd_workbench_curves": [
       "core_utils"
@@ -833,15 +864,18 @@
     "board_load_worker",
     "about_export_3d_catalog",
     "core_utils",
+    "series_styles",
     "core_state",
     "sha256_fallback",
     "vault_security",
     "store",
     "core_theme",
     "components",
+    "external_links",
     "shortcuts",
     "dialog_focus",
     "menu_button",
+    "canvas_search_popover",
     "spotlight_guide",
     "term_help",
     "router",
@@ -898,6 +932,7 @@
     "ws_physics",
     "physics_standard",
     "thermal_section",
+    "thermal_viewer_3d",
     "thermal_canvas",
     "physics_thermal",
     "physics_comparison",
@@ -907,6 +942,7 @@
     "ws_review_canvas_draw",
     "ws_review_canvas_frame",
     "ws_review_selection",
+    "ws_review_schematic",
     "ws_review_drawers",
     "ws_review_inspector",
     "ws_review_events",

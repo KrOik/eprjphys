@@ -20,7 +20,10 @@
       schematic_pinout_unavailable: '未获取到原理图器件引脚网表',
       schematic_pinout_read_failed: '宿主原理图引脚读取失败',
       host_pinout_exception: '宿主原理图读取接口调用异常',
-      kicad_pcb_only: '独立 PCB 文件（无嘉立创原理图）',
+      kicad_pcb_only: '独立 KiCad PCB 文件（未附带 .kicad_pro / .kicad_sch）',
+      kicad_project_loaded: '已加载 KiCad 工程规则与原理图（.kicad_pro / .kicad_sch）',
+      kicad_sch_loaded: '已加载 KiCad 原理图引脚与器件属性（.kicad_sch）',
+      kicad_project_without_sch: '已加载 KiCad 工程规则（.kicad_pro），未附带原理图',
       board_path_missing: '未关联本地工程归档文件',
       board_file_not_found: '未找到本地工程归档文件',
       no_schematic_pins: '未读取到原理图器件引脚',
@@ -41,6 +44,8 @@
       jlc_eda_netlist: '宿主嘉立创原理图网表',
       host_pinout: '宿主工程引脚读取通道',
       projectschematiccache: '工程持久化原理图缓存',
+      kicad_project_bundle: 'KiCad 工程包（.kicad_pro / .kicad_sch）',
+      kicad_sch_sidecar: 'KiCad 原理图附属文件（.kicad_sch）',
     };
 
     function resolveDeps(deps) {

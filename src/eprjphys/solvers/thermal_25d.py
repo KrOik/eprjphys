@@ -8,6 +8,7 @@ import os
 import re
 import threading
 from bisect import bisect_left, bisect_right
+from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import wraps
@@ -3401,6 +3402,105 @@ class CachedThermalModel:
         self._csr_indptr = template.indptr
         self._csr_indices = template.indices
         self._base_csr_data = template.data
+        self._edge_clamp_cache_key: tuple[tuple[ThermalEdgeClamp, ...], float] | None = None
+        self._edge_clamp_cache_value: (
+            tuple[
+                list[np.ndarray],
+                np.ndarray,
+                np.ndarray | slice,
+                np.ndarray,
+                tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None,
+            ]
+            | None
+        ) = None
+
+    def _get_edge_clamp_structures(
+        self,
+    ) -> tuple[
+        list[np.ndarray],
+        np.ndarray,
+        np.ndarray | slice,
+        np.ndarray,
+        tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None,
+    ]:
+        """Lazily validate and cache static edge-clamp masks and reduced free-DOF CSR template."""
+        mats = self.materials
+        clamps_key = tuple(mats.edge_clamps) if mats.edge_clamps else ()
+        cache_key = (clamps_key, float(self.ambient_temp_c))
+        if (
+            self._edge_clamp_cache_value is not None
+            and self._edge_clamp_cache_key == cache_key
+        ):
+            return self._edge_clamp_cache_value
+
+        clamp_ids: list[np.ndarray] = []
+        fixed = np.zeros(self.n_total, bool)
+        target = np.zeros(self.n_total)
+        if clamps_key:
+            xx, yy = np.meshgrid(self.x_coords_mm, self.y_coords_mm)
+            layer_name_to_idx = {name: i for i, name in enumerate(self.layer_names)}
+            n_cells = self.ny * self.nx
+            for clamp in clamps_key:
+                x, y = clamp.start_mm
+                u, v = np.subtract(clamp.end_mm, clamp.start_mm)
+                if not (u or v) or clamp.strip_width_mm <= 0:
+                    raise ValueError("Invalid clamp dimensions")
+                if clamp.layers is not None:
+                    if not clamp.layers:
+                        raise ValueError("ThermalEdgeClamp.layers cannot be empty")
+                    unknown = [ln for ln in clamp.layers if ln not in layer_name_to_idx]
+                    if unknown:
+                        raise ValueError(f"ThermalEdgeClamp references unknown layers: {unknown!r}")
+                    target_layers = tuple(layer_name_to_idx[ln] for ln in clamp.layers)
+                else:
+                    target_layers = tuple(range(self.n_layers))
+                t = np.clip(((xx - x) * u + (yy - y) * v) / (u * u + v * v), 0, 1)
+                mask = np.hypot(xx - x - t * u, yy - y - t * v) <= clamp.strip_width_mm + 1e-10
+                if self.board_area_fraction is not None:
+                    mask &= self.board_area_fraction > 0
+                mask_flat = mask.ravel()
+                cell_ids = np.flatnonzero(mask_flat)
+                prim_parts = [li * n_cells + cell_ids for li in target_layers]
+                if len(self.sec_all_nodes):
+                    sec_mask = (
+                        np.isin(self.sec_all_layers, target_layers)
+                        & mask_flat[self.sec_all_cells]
+                    )
+                    sec_ids = self.sec_all_nodes[sec_mask]
+                    if len(sec_ids):
+                        prim_parts.append(sec_ids)
+                ids = np.concatenate(prim_parts) if prim_parts else np.zeros(0, dtype=np.int64)
+                if not len(ids) or fixed[ids].any():
+                    raise ValueError("Empty or overlapping clamp strips")
+                fixed[ids] = True
+                target[ids] = clamp.temperature_c - self.ambient_temp_c
+                clamp_ids.append(ids)
+
+        free: np.ndarray | slice = ~fixed if clamp_ids else slice(None)
+        reduced_csr_template: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None
+        if clamp_ids and len(self._csr_diag_slots) == self.n_total:
+            base_template = csr_matrix(
+                (self._base_csr_data, self._csr_indices, self._csr_indptr),
+                shape=(self.n_total, self.n_total),
+                copy=False,
+            )
+            reduced_template = base_template[free][:, free].tocsr()
+            n_free = reduced_template.shape[0]
+            red_row_counts = np.diff(reduced_template.indptr)
+            red_rows = np.repeat(np.arange(n_free, dtype=np.int32), red_row_counts)
+            red_diag_slots = np.flatnonzero(red_rows == reduced_template.indices)
+            if len(red_diag_slots) == n_free:
+                reduced_csr_template = (
+                    reduced_template.indptr,
+                    reduced_template.indices,
+                    reduced_template.data,
+                    red_diag_slots,
+                )
+
+        cached = (clamp_ids, fixed, free, target, reduced_csr_template)
+        self._edge_clamp_cache_key = cache_key
+        self._edge_clamp_cache_value = cached
+        return cached
 
     @_model_transaction
     def set_device_powers(self, watts: Mapping[str, float]) -> None:
@@ -5549,48 +5649,7 @@ class CachedThermalModel:
         if rad_max_iter < 1:
             raise ValueError("rad_max_iter must be positive.")
         n_rad_loops = rad_max_iter if mats.include_radiation else 1
-        clamp_ids = []
-        fixed = np.zeros(self.n_total, bool)
-        target = np.zeros(self.n_total)
-        if mats.edge_clamps:
-            xx, yy = np.meshgrid(self.x_coords_mm, self.y_coords_mm)
-            layer_name_to_idx = {name: i for i, name in enumerate(self.layer_names)}
-            n_cells = self.ny * self.nx
-            for clamp in mats.edge_clamps:
-                x, y = clamp.start_mm
-                u, v = np.subtract(clamp.end_mm, clamp.start_mm)
-                if not (u or v) or clamp.strip_width_mm <= 0:
-                    raise ValueError("Invalid clamp dimensions")
-                if clamp.layers is not None:
-                    if not clamp.layers:
-                        raise ValueError("ThermalEdgeClamp.layers cannot be empty")
-                    unknown = [ln for ln in clamp.layers if ln not in layer_name_to_idx]
-                    if unknown:
-                        raise ValueError(f"ThermalEdgeClamp references unknown layers: {unknown!r}")
-                    target_layers = tuple(layer_name_to_idx[ln] for ln in clamp.layers)
-                else:
-                    target_layers = tuple(range(self.n_layers))
-                t = np.clip(((xx - x) * u + (yy - y) * v) / (u * u + v * v), 0, 1)
-                mask = np.hypot(xx - x - t * u, yy - y - t * v) <= clamp.strip_width_mm + 1e-10
-                if self.board_area_fraction is not None:
-                    mask &= self.board_area_fraction > 0
-                mask_flat = mask.ravel()
-                cell_ids = np.flatnonzero(mask_flat)
-                prim_parts = [li * n_cells + cell_ids for li in target_layers]
-                if len(self.sec_all_nodes):
-                    sec_mask = (
-                        np.isin(self.sec_all_layers, target_layers)
-                        & mask_flat[self.sec_all_cells]
-                    )
-                    sec_ids = self.sec_all_nodes[sec_mask]
-                    if len(sec_ids):
-                        prim_parts.append(sec_ids)
-                ids = np.concatenate(prim_parts) if prim_parts else np.zeros(0, dtype=np.int64)
-                if not len(ids) or fixed[ids].any():
-                    raise ValueError("Empty or overlapping clamp strips")
-                fixed[ids] = True
-                target[ids] = clamp.temperature_c - self.ambient_temp_c
-                clamp_ids.append(ids)
+        clamp_ids, fixed, free, target, reduced_csr_template = self._get_edge_clamp_structures()
         temp_dep_conv = bool(mats.use_temp_dependent_convection) or (
             mats.small_board_convection
             and mats.airflow_m_per_s == 0.0
@@ -6173,13 +6232,26 @@ class CachedThermalModel:
             tangent_rhs = rhs_eff + jac * delta_t_flat - q_b
 
             if len(self._csr_diag_slots) == self.n_total:
+                full_diag = diag + self._off_diag_contrib
                 csr_data = self._base_csr_data.copy()
-                csr_data[self._csr_diag_slots] = diag + self._off_diag_contrib
+                csr_data[self._csr_diag_slots] = full_diag
                 mat_csr = csr_matrix(
                     (csr_data, self._csr_indices, self._csr_indptr),
                     shape=(self.n_total, self.n_total),
                     copy=False,
                 )
+                if clamp_ids and reduced_csr_template is not None:
+                    red_indptr, red_indices, red_base_data, red_diag_slots = reduced_csr_template
+                    red_data = red_base_data.copy()
+                    red_data[red_diag_slots] = full_diag[free]
+                    n_free = len(red_diag_slots)
+                    matrix = csr_matrix(
+                        (red_data, red_indices, red_indptr),
+                        shape=(n_free, n_free),
+                        copy=False,
+                    )
+                else:
+                    matrix = mat_csr[free][:, free] if clamp_ids else mat_csr
             else:
                 mat_csr = coo_matrix(
                     (np.concatenate([diag, self.off_vals]),
@@ -6187,10 +6259,9 @@ class CachedThermalModel:
                       np.concatenate([self.diag_idx, self.off_cols]))),
                     shape=(self.n_total, self.n_total),
                 ).tocsr()
+                matrix = mat_csr[free][:, free] if clamp_ids else mat_csr
 
             x0_vec = delta_t_flat
-            free = ~fixed if clamp_ids else slice(None)
-            matrix = mat_csr[free][:, free] if clamp_ids else mat_csr
             reduced_rhs = (tangent_rhs - mat_csr @ target)[free] if clamp_ids else tangent_rhs
             x0_arg = (
                 None
@@ -6292,9 +6363,14 @@ class CachedThermalModel:
         h_eff_top_last, h_tot_bot_last = films
         # Keep the public multi-port thermal resistance a frozen SECANT response,
         # not the incremental conductance of the Newton tangent.
-        mat_csr_solved = (mat_csr + diags(sec_final - jac, format="csr")
-                          if np.any(sec_final != jac) else mat_csr)
-        matrix_solved = mat_csr_solved[free][:,free] if clamp_ids else mat_csr_solved
+        matrix_solved: csr_matrix | None = None
+        if _cap_over_dt is None:
+            mat_csr_solved = (
+                mat_csr + diags(sec_final - jac, format="csr")
+                if np.any(sec_final != jac)
+                else mat_csr
+            )
+            matrix_solved = mat_csr_solved[free][:, free] if clamp_ids else mat_csr_solved
         temp_c = amb + delta_t_flat[:self.n_grid].reshape(temp_c.shape)
         junc_temp_c = np.array(
             [amb + delta_t_flat[junc.node_idx] for junc in self.junction_specs],
@@ -6462,6 +6538,9 @@ class CachedThermalModel:
                         heat_to_board_w=q_to_board,
                         heat_to_ambient_w=q_to_amb,
                         warnings=vdev.warnings,
+                        centers_mm=vdev.voxel_centers_mm,
+                        cell_sizes_mm=vdev.voxel_sizes_mm,
+                        temperatures_c=np.asarray(v_temps, dtype=np.float32),
                     )
                 )
                 device_results.append(
@@ -6632,9 +6711,11 @@ class CachedThermalModel:
         else:
             mean_h_top = float(np.mean(h_conv_top_last))
             mean_h_bot = float(np.mean(h_conv_bot_last))
-        q_rad_offset_final = sec_final * delta_t_flat - q_b_final
-        clamp_residual = rhs_eff + q_rad_offset_final - mat_csr_solved @ delta_t_flat
-        removed = [float(clamp_residual[ids].sum()) for ids in clamp_ids]
+        if clamp_ids:
+            clamp_residual = rhs_eff + jac * delta_t_flat - q_b_final - mat_csr @ delta_t_flat
+            removed = [float(clamp_residual[ids].sum()) for ids in clamp_ids]
+        else:
+            removed = []
         return Thermal25DResult(
             ambient_heat_w=ambient_heat_w,
             peak_map_c=peak_map if peak_map is not temp_c else None,
@@ -7176,13 +7257,40 @@ class CachedThermalModel:
         snapshot_times: list[float] = []
         last_res: Thermal25DResult | None = None
         last_dt: float | None = None
+        last_bucket: int | None = None
         precond_builds = 0
+        max_precond_buckets = 2 if self.n_total >= 100_000 else 4
+        log_dt_ratio = math.log(1.25)
+        precond_cache: OrderedDict[int, tuple[Any, ...]] = OrderedDict()
         try:
             for k in range(1, n_pts):
                 check_solver_cancelled()
                 t_next = float(times_s[k])
                 dt_step = float(times_s[k] - times_s[k - 1])
-                if last_dt is not None and not math.isclose(dt_step, last_dt, rel_tol=0.25):
+                if (
+                    last_dt is not None
+                    and last_bucket is not None
+                    and math.isclose(dt_step, last_dt, rel_tol=1.0e-9)
+                ):
+                    dt_bucket = last_bucket
+                else:
+                    dt_bucket = round(math.log(max(dt_step, 1.0e-300)) / log_dt_ratio)
+                last_dt = dt_step
+                last_bucket = dt_bucket
+                cached_state = precond_cache.get(dt_bucket)
+                if cached_state is not None:
+                    precond_cache.move_to_end(dt_bucket)
+                    (
+                        self._lu_factor,
+                        self._lu_precond,
+                        self._lu_shape,
+                        self._amg_precond,
+                        self._amg_shape,
+                        self._amg_hierarchy,
+                        self._schur_hierarchy,
+                        self._schur_shape,
+                    ) = cached_state
+                else:
                     self._lu_factor = None
                     self._lu_precond = None
                     self._lu_shape = None
@@ -7191,7 +7299,6 @@ class CachedThermalModel:
                     self._amg_hierarchy = None
                     self._schur_hierarchy = None
                     self._schur_shape = None
-                last_dt = dt_step
                 prev_precond = (self._lu_factor, self._amg_hierarchy, self._schur_hierarchy)
                 c_over_dt = cap_vec / dt_step
                 step_temp_c = (
@@ -7217,8 +7324,25 @@ class CachedThermalModel:
                     _initial_delta_t_full=delta_t,
                 )
                 cur_precond = (self._lu_factor, self._amg_hierarchy, self._schur_hierarchy)
-                if cur_precond != prev_precond and any(p is not None for p in cur_precond):
+                has_precond = any(p is not None for p in cur_precond)
+                if cur_precond != prev_precond and has_precond:
                     precond_builds += 1
+                if has_precond:
+                    precond_cache[dt_bucket] = (
+                        self._lu_factor,
+                        self._lu_precond,
+                        self._lu_shape,
+                        self._amg_precond,
+                        self._amg_shape,
+                        self._amg_hierarchy,
+                        self._schur_hierarchy,
+                        self._schur_shape,
+                    )
+                    precond_cache.move_to_end(dt_bucket)
+                    while len(precond_cache) > max_precond_buckets:
+                        precond_cache.popitem(last=False)
+                elif dt_bucket in precond_cache:
+                    del precond_cache[dt_bucket]
                 delta_t = self._last_delta_t_flat.copy()
                 peak_traj[k] = step_res.peak_temp_c
                 mean_traj[k] = step_res.mean_temp_c
@@ -7238,6 +7362,7 @@ class CachedThermalModel:
                     snapshot_times.append(t_next)
                 last_res = step_res
         finally:
+            precond_cache.clear()
             self._lu_factor, self._lu_precond, self._lu_shape = saved_lu
             self._amg_precond, self._amg_shape, self._amg_hierarchy = saved_amg
             self._schur_hierarchy, self._schur_shape = saved_schur

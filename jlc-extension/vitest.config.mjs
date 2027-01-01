@@ -1,4 +1,6 @@
 import { readFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import ts from 'typescript';
@@ -109,7 +111,7 @@ const groups = {
   },
   'panel:thermal': {
     files: ['core_state', 'shell_chrome', 'intent_presets', 'physics_intent', 'physics_heatmap_overlays', 'physics_thermal'],
-    exports: ['state', 'ThermalStudy', 'PhysicsHeatmapOverlays', 'devicePowerOrigin', 'applyIntentResponseToState',
+    exports: ['state', 'ThermalStudy', 'SeriesStyles', 'PhysicsHeatmapOverlays', 'devicePowerOrigin', 'applyIntentResponseToState',
       'buildIntentPayloadForSave', 'getActiveBoundaryOverrides', 'renderConditionsChip',
       'renderRoleEditor', 'saveIntentToBridge'],
     mocks: ['renderIntentDrawer', 'renderDevicePowerEditor'],
@@ -120,6 +122,8 @@ const groups = {
       'formatRunningEngineVersion', 'computeSha256Hex', 'verifyBundledArchiveBuffer',
       'evaluateEngineUpgradeNeed', 'bridgeRequest', 'normalizeError', 'setConnStatus',
       'showBanner', 'showErrorBanner', 'hideBanner', 'buildSanitizedDiagnosticReport',
+      'buildSanitizedDiagnosticBundle', 'buildDiagnosticIssueUrl', 'openExternalIssueUrl',
+      'exportDiagnosticBundle', 'DIAGNOSTIC_ISSUE_URL', 'MAX_ISSUE_URL_CHARS',
       'sanitizeDiagnosticText', 'TRANSIENT_RETRY_ERROR_CODES', 'MAX_DIAGNOSTIC_DETAIL_CHARS',
       'hasPendingBridgeWork', 'state', 'VaultSecurity', 'initBridgeUrl',
       'getValidatedBridgeBase', 'confirmAndApplyBridgeUrl', 'parseEngineEndpointUrl',
@@ -197,15 +201,15 @@ const groups = {
   },
   'panel:teardown-viewport': {
     files: ['core_state', 'store', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
-      'pcb_canvas_engine', 'pcb_viewport', 'physics_heatmap', 'thermal_section', 'thermal_canvas'],
+      'pcb_canvas_engine', 'pcb_viewport', 'physics_heatmap', 'thermal_section', 'thermal_viewer_3d', 'thermal_canvas'],
     exports: ['Bus', 'state', 'PcbCanvasEngine', 'bindPcbViewport', 'getPcbCanvasEngine',
-      'bindCanvasLegend', 'createThermalSectionDrawer', 'createThermalCanvas'],
+      'bindCanvasLegend', 'createThermalSectionDrawer', 'createThermalViewer3D', 'createThermalCanvas'],
   },
   'panel:thermal-canvas': {
     files: ['core_state', 'store', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
-      'pcb_canvas_engine', 'pcb_viewport', 'thermal_section', 'thermal_canvas'],
-    exports: ['Bus', 'state', 'PcbCanvasEngine', 'getPcbCanvasEngine', 'setViewportScene',
-      'renderProbeFooter', 'createThermalSectionDrawer', 'createThermalCanvas'],
+      'pcb_canvas_engine', 'pcb_viewport', 'thermal_section', 'thermal_viewer_3d', 'thermal_canvas'],
+    exports: ['Bus', 'state', 'SeriesStyles', 'PcbCanvasEngine', 'getPcbCanvasEngine', 'setViewportScene',
+      'renderProbeFooter', 'createThermalSectionDrawer', 'createThermalViewer3D', 'createThermalCanvas'],
   },
   'panel:teardown-topology': {
     files: ['core_state', 'store', 'topology_styles', 'topology_filters', 'topology_layout',
@@ -323,6 +327,19 @@ const groups = {
     files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine'],
     exports: ['PcbCanvasEngine'],
   },
+  'panel:dc-vectors': {
+    files: [
+      'core_state', 'store', 'components', 'router',
+      'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine',
+      'pcb_viewport', 'physics_heatmap_overlays', 'physics_heatmap', 'physics_standard',
+    ],
+    exports: [
+      'state', 'PcbCanvasEngine', 'PhysicsHeatmapOverlays', 'PhysicsPanel',
+      'samplePcbViewport', 'syncCurrentVectorsToggle', 'drawCurrentVectorsOverlay',
+    ],
+    private: ['populateMenu'],
+    mocks: ['scheduleHeatmapRender'],
+  },
   'panel:readiness': {
     files: [
       'core_state', 'store', 'components', 'menu_button', 'router', 'config_hot_reload',
@@ -353,13 +370,17 @@ const groups = {
       'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
       'vcs_client', 'ws_review',
     ],
-    exports: ['state', 'Router', 'AppStore', 'Bus', 'PcbCanvasRender'],
+    exports: ['state', 'Router', 'AppStore', 'Bus', 'PcbCanvasRender', 'BlinkUtils'],
     mocks: ['vcsCurrentDiff'],
     private: ['findSnapPoint', 'hitTestCanvas'],
   },
   'panel:review-bom-branches': {
     files: ['core_state', 'store', 'core_theme', 'components', 'router', 'table_controller', 'vcs_client', 'ws_versions', 'ws_review'],
-    exports: ['state', 'Router', 'AppStore', 'Bus', 'PhysicsTableController', 'vcsDiffKey'],
+    exports: [
+      'state', 'Router', 'AppStore', 'Bus', 'PhysicsTableController',
+      'VcsClient', 'normalizeBranchRef', 'resolveRefToCommit', 'formatRefFilenameSegment',
+      'vcsDiffKey', 'vcsSyncDiffState', 'vcsRefreshAll',
+    ],
     mocks: ['vcsCurrentDiff', 'downloadTextBlob', 'vcsDiffResultKey'],
     private: ['bindPair'],
   },
@@ -385,6 +406,7 @@ const groups = {
     ],
     exports: [
       'state', 'EDS', 'downloadTextBlob', 'PhysicsExport', 'exportPhysicsHeatmapPng',
+      'exportPhysicsHtmlReport', 'syncPhysicsCanvasExportButton',
       'renderRightPane', 'ThermalStudy',
     ],
     mocks: ['downloadTextBlob'],
@@ -412,7 +434,7 @@ const groups = {
     ],
     host: ['task_module.js'],
     exports: [
-      'LayerUtils', 'UnitUtils', 'EscapeUtils',
+      'LayerUtils', 'UnitUtils', 'EscapeUtils', 'BlinkUtils',
       'downloadBlob', 'deepClone', 'getStateSafe', 'closestControl', 'loadSibling',
       'MIL_PER_MM', 'escapeHtml', 'formatLayerDisplay',
       'PcbCanvasPalette', 'PhysicsHeatmapOverlays',
@@ -453,63 +475,133 @@ const groups = {
     ],
     mocks: ['vcsCurrentDiff'],
   },
+  'panel:canvas-search': {
+    files: [
+      'core_utils', 'core_state', 'store', 'components', 'shortcuts', 'canvas_search_popover',
+      'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine',
+      'pcb_viewport', 'canvas_scale_popover', 'physics_heatmap', 'thermal_section', 'thermal_canvas',
+    ],
+    exports: [
+      'state', 'Bus', 'EDS', 'PcbCanvasEngine', 'getPcbCanvasEngine', 'setViewportScene',
+      'getPhysicsSearchController', 'openPhysicsCanvasSearch', 'clearPhysicsSearchHighlight',
+      'focusPcbCanvasAt', 'createThermalCanvas',
+    ],
+  },
+  'panel:analytics': {
+    files: [
+      'core_state', 'store', 'core_theme', 'components', 'router',
+      'vcs_client', 'physics_export', 'ws_analytics',
+    ],
+    exports: [
+      'state', 'Bus', 'AppStore', 'EDS', 'Router', 'PhysicsExport', 'WsAnalytics', 'downloadTextBlob',
+    ],
+    mocks: ['downloadTextBlob'],
+  },
+  'panel:offline-demo-guard': {
+    files: [
+      'core_utils', 'core_state', 'store', 'core_theme', 'components', 'router',
+      'table_controller', 'vcs_client', 'shell_chrome', 'physics_board',
+      'ws_analytics', 'ws_versions', 'ws_review', 'ws_signoff',
+    ],
+    exports: [
+      'state', 'Bus', 'AppStore', 'EDS', 'Router',
+      'handleOpenBuiltinDemo', 'loadOfflineDemoSnapshot', 'renderContextBar',
+    ],
+  },
 };
 
+function resolveMaxWorkers() {
+  const raw = process.env.VITEST_MAX_WORKERS;
+  if (raw != null && raw !== '') {
+    const parsed = Number.parseInt(raw, 10);
+    if (Number.isFinite(parsed) && parsed >= 1) return parsed;
+  }
+  const cpus = typeof availableParallelism === 'function' ? availableParallelism() : 2;
+  return Math.max(2, Math.min(cpus, 6));
+}
+
+const panelLoadCache = new Map();
+
+function invalidateCachedPanelModules(changedFile) {
+  const normalized = resolve(changedFile);
+  for (const [key, entry] of panelLoadCache) {
+    if (entry.files.has(normalized)) panelLoadCache.delete(key);
+  }
+}
+
 export default defineConfig({
-  test: { maxWorkers: 2, environment: 'jsdom', unstubGlobals: true, restoreMocks: true },
+  test: { maxWorkers: resolveMaxWorkers(), environment: 'jsdom', unstubGlobals: true, restoreMocks: true },
   plugins: [{
     name: 'panel-scripts',
     resolveId(id) {
       if (id === 'panel:host' || id === 'panel:host-encoding' || Object.hasOwn(groups, id)) return '\0' + id;
     },
+    watchChange(changedId) {
+      invalidateCachedPanelModules(changedId);
+    },
+    handleHotUpdate({ file }) {
+      invalidateCachedPanelModules(file);
+    },
     load(id) {
       if (!id.startsWith('\0panel:')) return;
+      const cached = panelLoadCache.get(id);
+      if (cached) {
+        for (const filePath of cached.files) this.addWatchFile(filePath);
+        return cached.code;
+      }
+      const watchedFiles = new Set();
       const source = path => {
-        const url = new URL(path, import.meta.url);
-        this.addWatchFile(fileURLToPath(url));
+        const filePath = resolve(fileURLToPath(new URL(path, import.meta.url)));
+        watchedFiles.add(filePath);
+        this.addWatchFile(filePath);
         return read(path).replaceAll('__EPRJPHYS_VERSION__', version);
       };
-      if (id === '\0panel:host') return source('dist/index.js') + '\nexport default edaEsbuildExportName;';
-      if (id === '\0panel:host-encoding') {
-        return instrument(source('dist/index.js'), { private: ['sanitizeHostExportBaseName'] }) +
+      let output;
+      if (id === '\0panel:host') {
+        output = source('dist/index.js') + '\nexport default edaEsbuildExportName;';
+      } else if (id === '\0panel:host-encoding') {
+        output = instrument(source('dist/index.js'), { private: ['sanitizeHostExportBaseName'] }) +
           '\nexport default edaEsbuildExportName;';
+      } else {
+        const group = groups[id.substring(1)];
+        const manifest = JSON.parse(source('iframe/src/module_manifest.json'));
+        const depMap = manifest.deps || {};
+        const wanted = new Set();
+        const visitDep = name => {
+          if (wanted.has(name)) return;
+          wanted.add(name);
+          for (const dep of depMap[name] || []) visitDep(dep);
+        };
+        for (const name of group.files) visitDep(name);
+        const order = manifest.scriptOrder || [];
+        const files = order.filter(name => wanted.has(name));
+        if (files.length !== wanted.size) {
+          const missing = [...wanted].filter(name => !files.includes(name));
+          throw Error('Missing panel scripts for ' + id + ': ' + missing.join(', '));
+        }
+        const privateByFile = group.privateByFile || null;
+        const scripts = [
+          ...(group.host || []).map(path => ({ key: path, path })),
+          ...files.map(name => ({ key: name, path: 'iframe/src/js/' + name + '.js' })),
+        ];
+        const code = scripts.map(({ key, path }) => {
+          const raw = source(path);
+          const filePrivate = privateByFile && privateByFile[key];
+          return filePrivate ? instrument(raw, { private: filePrivate, emitHeader: false }) : raw;
+        }).join('\n');
+        // Setter hooks replace same-scope dependencies, which vi.stubGlobal cannot reach.
+        const setters = (group.mocks || []).map(name =>
+          'set ' + name + '(value) { ' + name + ' = value; }, get ' + name + '() { return ' + name + '; }');
+        const hasHelpersHeader = Boolean(group.private || group.enableWidening);
+        const instrumented = hasHelpersHeader
+          ? instrument(code, group)
+          : (privateByFile ? 'export const helpers = {};\n' + code : code);
+        output = instrumented +
+          '\nexport { ' + group.exports.join(', ') + ' };' +
+          (setters.length ? '\nexport const mocks = {' + setters.join(', ') + '};' : '');
       }
-      const group = groups[id.substring(1)];
-      const manifest = JSON.parse(source('iframe/src/module_manifest.json'));
-      const depMap = manifest.deps || {};
-      const wanted = new Set();
-      const visitDep = name => {
-        if (wanted.has(name)) return;
-        wanted.add(name);
-        for (const dep of depMap[name] || []) visitDep(dep);
-      };
-      for (const name of group.files) visitDep(name);
-      const order = manifest.scriptOrder || [];
-      const files = order.filter(name => wanted.has(name));
-      if (files.length !== wanted.size) {
-        const missing = [...wanted].filter(name => !files.includes(name));
-        throw Error('Missing panel scripts for ' + id + ': ' + missing.join(', '));
-      }
-      const privateByFile = group.privateByFile || null;
-      const scripts = [
-        ...(group.host || []).map(path => ({ key: path, path })),
-        ...files.map(name => ({ key: name, path: 'iframe/src/js/' + name + '.js' })),
-      ];
-      const code = scripts.map(({ key, path }) => {
-        const raw = source(path);
-        const filePrivate = privateByFile && privateByFile[key];
-        return filePrivate ? instrument(raw, { private: filePrivate, emitHeader: false }) : raw;
-      }).join('\n');
-      // Setter hooks replace same-scope dependencies, which vi.stubGlobal cannot reach.
-      const setters = (group.mocks || []).map(name =>
-        'set ' + name + '(value) { ' + name + ' = value; }, get ' + name + '() { return ' + name + '; }');
-      const hasHelpersHeader = Boolean(group.private || group.enableWidening);
-      const instrumented = hasHelpersHeader
-        ? instrument(code, group)
-        : (privateByFile ? 'export const helpers = {};\n' + code : code);
-      return instrumented +
-        '\nexport { ' + group.exports.join(', ') + ' };' +
-        (setters.length ? '\nexport const mocks = {' + setters.join(', ') + '};' : '');
+      panelLoadCache.set(id, { code: output, files: watchedFiles });
+      return output;
     },
   }],
 });

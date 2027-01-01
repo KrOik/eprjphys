@@ -50,7 +50,7 @@
       if (!bbox || bbox.length !== 4) return;
       const pad = Math.max(2.0, 0.4 * Math.max(bbox[2] - bbox[0], bbox[3] - bbox[1]));
       fitBbox([bbox[0] - pad, bbox[1] - pad, bbox[2] + pad, bbox[3] + pad], true);
-      d.AppStore.patchVcs({ diffFocusBox: bbox });
+      d.AppStore.patchVcs({ diffFocusBox: bbox }, { silent: true });
     }
 
 

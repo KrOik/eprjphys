@@ -249,12 +249,8 @@
         showBanner('请先运行当前版本的对比，再导出 BOM 与网表变更。', 'warn');
         return;
       }
-      const sanitizeRef = (ref) => String(ref || '')
-        .replace(/^refs\/(heads|tags)\//, '')
-        .slice(0, 24)
-        .replace(/[^a-zA-Z0-9._-]/g, '_');
-      const bLbl = sanitizeRef(state.vcs.diffBaseRef);
-      const hLbl = sanitizeRef(state.vcs.diffHeadRef);
+      const bLbl = formatRefFilenameSegment(state.vcs.diffBaseRef);
+      const hLbl = formatRefFilenameSegment(state.vcs.diffHeadRef);
       const suffix = opts && opts.all ? '_all' : '';
       const fname = 'eprjphys_bom_' + bLbl + '_vs_' + hLbl + suffix + '.csv';
       downloadTextBlob(buildBomNetlistCsv(diff, opts), fname, 'text/csv;charset=utf-8');

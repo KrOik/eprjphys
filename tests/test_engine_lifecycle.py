@@ -142,7 +142,7 @@ def test_parallel_readers_respect_write_barrier_and_cancel_one_job():
 def test_lifecycle_http(monkeypatch):
     monkeypatch.setenv("EPRJPHYS_MANAGED", "1")
     server = create_bridge_server(port=0)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
 
     def call(path, body=None, client="test"):
@@ -189,7 +189,7 @@ def test_lifecycle_http(monkeypatch):
 @pytest.mark.integration
 def test_get_jobs_list_returns_active_recent_and_cors():
     server = create_bridge_server(port=0)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
 
     def get_jobs(headers=None):
@@ -255,3 +255,33 @@ def test_get_jobs_list_returns_active_recent_and_cors():
         server.shutdown()
         server.server_close()
         thread.join(3)
+
+
+@pytest.mark.unit
+def test_bridge_serve_forever_poll_interval_defaults(monkeypatch):
+    from http.server import ThreadingHTTPServer
+    from types import SimpleNamespace
+
+    from eprjphys.server.bridge.server import BridgeServer
+
+    recorded: list[float] = []
+    monkeypatch.setattr(
+        ThreadingHTTPServer,
+        "serve_forever",
+        lambda self, poll_interval=0.5: recorded.append(poll_interval),
+    )
+
+    def _make_stub(loopback: bool) -> BridgeServer:
+        stub = object.__new__(BridgeServer)
+        stub.is_loopback_bound = loopback
+        stub.telemetry_tracker = SimpleNamespace(start_background_worker=lambda: None)
+        stub.ota_scheduler = SimpleNamespace(enabled=False, start=lambda: None)
+        return stub
+
+    serve_fn = BridgeServer.serve_forever
+    serve_fn(_make_stub(True))
+    serve_fn(_make_stub(False))
+    serve_fn(_make_stub(True), 0.25)
+    serve_fn(_make_stub(False), poll_interval=0.02)
+
+    assert recorded == [0.01, 0.5, 0.25, 0.02]

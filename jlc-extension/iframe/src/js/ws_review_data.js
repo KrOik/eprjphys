@@ -256,6 +256,7 @@
     function categoryZh(cat) {
       const map = {
         bom: 'BOM',
+        schematic: '原理图',
         placement: '布局',
         netlist: '网表',
         routing: '布线',
@@ -319,7 +320,23 @@
         escapeHtml(r.body || '') + '</div>'
       ).join('');
       const st = pin.status === 'resolved' ? 'resolved' : 'open';
-      return '<div class="ws-rev-pin-card" data-pin-card="' + escapeHtml(pin.pin_id) + '">' +
+      const isEditing = rt.revUi.editingPinId === pin.pin_id;
+      const safeId = escapeHtml(pin.pin_id);
+      if (isEditing) {
+        return '<div class="ws-rev-pin-card is-editing" data-pin-card="' + safeId + '">' +
+          '<div class="ws-rev-pin-meta">' +
+            '<span><strong>#' + escapeHtml(String(idx)) + '</strong> ' + escapeHtml(pin.author || 'reviewer') +
+            ' (' + escapeHtml(Number(pin.x_mm || 0).toFixed(2)) + ', ' + escapeHtml(Number(pin.y_mm || 0).toFixed(2)) + ' mm)</span>' +
+            '<span class="ws-rev-status-badge ws-rev-st-' + st + '">' + (st === 'resolved' ? '已解决' : '待处理') + '</span>' +
+          '</div>' +
+          '<div class="ws-rev-inline-row" style="margin-top:4px;">' +
+            '<input type="text" class="ws-rev-input" data-pin-edit-input="' + safeId + '" value="' + escapeHtml(pin.body || '') + '" style="flex:1;">' +
+            '<button type="button" class="btn btn-xs btn-primary" data-pin-edit-save="' + safeId + '">保存</button>' +
+            '<button type="button" class="btn btn-xs" data-pin-edit-cancel="' + safeId + '">取消</button>' +
+          '</div>' +
+        '</div>';
+      }
+      return '<div class="ws-rev-pin-card" data-pin-card="' + safeId + '">' +
         '<div class="ws-rev-pin-meta">' +
           '<span><strong>#' + escapeHtml(String(idx)) + '</strong> ' + escapeHtml(pin.author || 'reviewer') +
           ' (' + escapeHtml(Number(pin.x_mm || 0).toFixed(2)) + ', ' + escapeHtml(Number(pin.y_mm || 0).toFixed(2)) + ' mm)</span>' +
@@ -327,17 +344,83 @@
         '</div>' +
         '<div class="ws-rev-pin-body">' + escapeHtml(pin.body || '') + '</div>' +
         (repliesHtml ? '<div class="ws-rev-reply-list">' + repliesHtml + '</div>' : '') +
-        '<div class="ws-rev-inline-row" style="margin-top:6px;">' +
-          '<button type="button" class="btn btn-xs" data-pin-toggle="' + escapeHtml(pin.pin_id) + '" data-pin-next="' + (st === 'resolved' ? 'open' : 'resolved') + '">' +
-            (st === 'resolved' ? '重新打开' : '标记已解决') +
-          '</button>' +
-          '<button type="button" class="btn btn-xs" data-pin-focus="' + escapeHtml(pin.pin_id) + '">定位</button>' +
+        '<div class="ws-rev-pin-actions">' +
+          '<div class="ws-rev-inline-row">' +
+            '<button type="button" class="btn btn-xs" data-pin-toggle="' + safeId + '" data-pin-next="' + (st === 'resolved' ? 'open' : 'resolved') + '">' +
+              (st === 'resolved' ? '重新打开' : '标记已解决') +
+            '</button>' +
+            '<button type="button" class="btn btn-xs" data-pin-focus="' + safeId + '">定位</button>' +
+            '<button type="button" class="btn btn-xs" data-pin-edit="' + safeId + '">编辑</button>' +
+          '</div>' +
+          '<button type="button" class="btn btn-xs ws-rev-btn-danger" data-pin-delete="' + safeId + '">删除</button>' +
         '</div>' +
         '<div class="ws-rev-inline-row" style="margin-top:4px;">' +
-          '<input type="text" class="ws-rev-input" placeholder="添加回复…" data-pin-reply-input="' + escapeHtml(pin.pin_id) + '" style="flex:1;">' +
-          '<button type="button" class="btn btn-xs" data-pin-reply-save="' + escapeHtml(pin.pin_id) + '">回复</button>' +
+          '<input type="text" class="ws-rev-input" placeholder="输入回复…" data-pin-reply-input="' + safeId + '" style="flex:1;">' +
+          '<button type="button" class="btn btn-xs" data-pin-reply-save="' + safeId + '">回复</button>' +
         '</div>' +
       '</div>';
+    }
+
+
+    function savePinEdit(pinId, nextBody) {
+      const cleanBody = String(nextBody || '').trim();
+      if (!pinId || !cleanBody) return;
+      const pins = currentReviewData().pins || [];
+      const pin = pins.find((p) => p.pin_id === pinId);
+      if (!pin) return;
+      rt.revUi.editingPinId = null;
+      vcsUpsertReviewPin({
+        pin_id: pin.pin_id,
+        x_mm: pin.x_mm,
+        y_mm: pin.y_mm,
+        body: cleanBody,
+        author: pin.author,
+        ecn_id: pin.ecn_id,
+        refdes: pin.refdes,
+        layer: pin.layer,
+        status: pin.status || 'open',
+      });
+    }
+
+
+    async function handleDeletePin(pinId) {
+      if (!pinId) return;
+      const wasSelected = rt.revUi.selectedPinId === pinId;
+      if (rt.revUi.editingPinId === pinId) rt.revUi.editingPinId = null;
+      const resp = await vcsDeleteReviewPin(pinId);
+      if (resp && resp.ok) {
+        if (wasSelected) {
+          rt.revUi.selectedPinId = null;
+          const sel = AppStore.selection;
+          if (sel && sel.kind === 'pin' && sel.id === pinId) {
+            AppStore.clearSelection('review');
+          }
+        }
+        Router.refreshActive();
+        rt.scheduleDraw();
+      }
+    }
+
+
+    function saveChecklistRename(itemId, nextLabel) {
+      const cleanLabel = String(nextLabel || '').trim();
+      if (!itemId || !cleanLabel) return;
+      const cl = currentReviewData().checklist || [];
+      const existing = cl.find((item) => item.item_id === itemId);
+      rt.revUi.editingChecklistId = null;
+      vcsUpdateReviewChecklist([{
+        item_id: itemId,
+        label: cleanLabel,
+        checked: Boolean(existing && existing.checked),
+      }]);
+    }
+
+
+    function handleAddChecklistItem(label) {
+      const cleanLabel = String(label || '').trim();
+      if (!cleanLabel) return;
+      const itemId = 'chk_custom_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+      vcsUpdateReviewChecklist([{ item_id: itemId, label: cleanLabel, checked: false }]);
     }
 
 
@@ -356,6 +439,52 @@
           ev.stopPropagation();
           const pid = btn.getAttribute('data-pin-focus');
           if (pid) rt.selectPinById(pid, true);
+        });
+      });
+      container.querySelectorAll('[data-pin-edit]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const pid = btn.getAttribute('data-pin-edit');
+          if (!pid) return;
+          rt.revUi.editingPinId = pid;
+          Router.refreshActive();
+          const inp = /** @type {HTMLInputElement | null} */ (document.querySelector('[data-pin-edit-input="' + pid + '"]'));
+          if (inp) { inp.focus(); inp.select(); }
+        });
+      });
+      container.querySelectorAll('[data-pin-edit-save]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const pid = btn.getAttribute('data-pin-edit-save');
+          const inp = container.querySelector('[data-pin-edit-input="' + pid + '"]');
+          if (pid && inp) savePinEdit(pid, inp.value);
+        });
+      });
+      container.querySelectorAll('[data-pin-edit-cancel]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          rt.revUi.editingPinId = null;
+          Router.refreshActive();
+        });
+      });
+      container.querySelectorAll('[data-pin-edit-input]').forEach((inp) => {
+        inp.addEventListener('keydown', (ev) => {
+          const pid = inp.getAttribute('data-pin-edit-input');
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            if (pid) savePinEdit(pid, inp.value);
+          } else if (ev.key === 'Escape') {
+            ev.preventDefault();
+            rt.revUi.editingPinId = null;
+            Router.refreshActive();
+          }
+        });
+      });
+      container.querySelectorAll('[data-pin-delete]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const pid = btn.getAttribute('data-pin-delete');
+          if (pid) handleDeletePin(pid);
         });
       });
       container.querySelectorAll('[data-pin-reply-save]').forEach((btn) => {
@@ -433,8 +562,8 @@
         showBanner('请先运行当前版本的对比，再导出 ECN。', 'warn');
         return;
       }
-      const bLbl = String(state.vcs.diffBaseRef).slice(0, 12).replace(/[^a-zA-Z0-9._-]/g, '_');
-      const hLbl = String(state.vcs.diffHeadRef).slice(0, 12).replace(/[^a-zA-Z0-9._-]/g, '_');
+      const bLbl = formatRefFilenameSegment(state.vcs.diffBaseRef);
+      const hLbl = formatRefFilenameSegment(state.vcs.diffHeadRef);
       const fname = 'eprjphys_ecn_' + bLbl + '_vs_' + hLbl + '.csv';
       downloadTextBlob(buildEcnCsv(diff), fname, 'text/csv;charset=utf-8');
       showBanner('ECN 变更表已导出：' + fname, 'ok');
@@ -466,6 +595,10 @@
         ecnReviewStatusBadge,
         countPinsForEcn,
         renderPinCardHtml,
+        savePinEdit,
+        handleDeletePin,
+        saveChecklistRename,
+        handleAddChecklistItem,
         bindPinCardEvents,
         shortRef,
         isDiffCurrent,

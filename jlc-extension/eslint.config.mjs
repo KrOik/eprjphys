@@ -163,7 +163,7 @@ export default [
     files: ['src/index.js'],
     languageOptions: {
       globals: readonly([
-        'AbortController', 'Blob', 'BridgeProtocol', 'File', 'FileReader',
+        'AbortController', 'Blob', 'BoardLoadWorker', 'BridgeProtocol', 'File', 'FileReader',
         'KeyboardEvent', 'TextDecoder', 'TextEncoder', 'URL', 'atob', 'btoa',
         'clearInterval', 'clearTimeout', 'console', 'crypto', 'eda', 'fetch',
         'setInterval', 'setTimeout', 'window',

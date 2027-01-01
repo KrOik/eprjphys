@@ -48,6 +48,7 @@
         Bus: typeof Bus !== 'undefined' ? Bus : null,
         vcsCurrentDiff: typeof vcsCurrentDiff === 'function' ? vcsCurrentDiff : () => null,
         getCanvasControls: typeof getCanvasControls === 'function' ? getCanvasControls : null,
+        locateTarget: typeof locateTarget === 'function' ? locateTarget : null,
       };
       return o ? Object.assign(base, o) : base;
     }
@@ -70,7 +71,7 @@
 
     const revUi = {
       panel: null,
-      activeTab: 'ecn', // 'ecn' | 'physics' | 'bom' | 'reviews'
+      activeTab: 'ecn', // 'ecn' | 'schematic' | 'physics' | 'bom' | 'reviews'
       drawerCollapsed: false,
       filtersCollapsed: false,
       drawerSplitter: null,
@@ -78,6 +79,11 @@
       pinMode: false,
       pendingPin: null,
       ecnQuery: '',
+      schQuery: '',
+      schSheet: 'all',
+      schKind: 'all', // 'all' | 'added' | 'removed' | 'modified'
+      selectedSchId: null,
+      schSearchTimer: null,
       bomQuery: '',
       bomDomain: 'all', // 'all' | 'bom' | 'placement' | 'netlist'
       bomKind: 'all', // 'all' | 'added' | 'removed' | 'modified'
@@ -97,10 +103,16 @@
       dragStart: { x: 0, y: 0, ox: 0, oy: 0 },
       rafId: null,
       blinkTimerId: null,
+      disposeBlinkEnvListeners: null,
       tokens: null,
       themeRev: 0,
       selectedEcnId: null,
       selectedPinId: null,
+      pinStatusFilter: 'all', // 'all' | 'open' | 'resolved'
+      hideResolvedPins: false,
+      editingPinId: null,
+      editingChecklistId: null,
+      inspectorFingerprint: null,
       disposeCanvasInteraction: null,
       invalidateRects: null,
       cache: {
@@ -250,6 +262,18 @@
       revUi.panel = panel;
       revUi.tokens = rt.readReviewTokens();
 
+      if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) {
+        rt.stopBlinkLoop();
+        rt.stopDiffProgressTick();
+        rt.invalidateOffscreenCaches(true);
+        panel.innerHTML = EDS.OfflineDemoGuard({
+          workspace: '设计审查',
+          description: '当前处于离线演示预览模式（只读），2D 几何 Diff 与物理归因审查需要连接本地引擎并读取工程版本历史。可返回物理分析继续体验示例板，或连接本地引擎启用完整功能。',
+        });
+        EDS.bindOfflineDemoGuard(panel);
+        return;
+      }
+
       const v = state.vcs;
       const scope = vcsDiffScopeKey();
       if (revUi.project !== scope) {
@@ -258,6 +282,10 @@
         revUi.preset = null;
         revUi.pendingDeepDiff = false;
         revUi.selectedEcnId = null;
+        revUi.selectedSchId = null;
+        revUi.schQuery = '';
+        revUi.schSheet = 'all';
+        revUi.schKind = 'all';
         revUi.pendingSelect = null;
         revUi.bomQuery = '';
         revUi.bomDomain = 'all';
@@ -329,6 +357,7 @@
         ? vcsCurrentDiffError()
         : null;
       const ecnCount = (diff && diff.ecn_items ? diff.ecn_items.length : 0);
+      const schCount = rt.getSchematicChangeCount(diff);
       const attrCount = (diff && diff.physics_attribution ? diff.physics_attribution.length : 0);
       const bd = (diff && diff.bom_diff) || {};
       const nd = (diff && diff.netlist_diff) || {};
@@ -427,17 +456,19 @@
                 '<button type="button" class="ws-rev-mode-btn' + (mode === 'side-by-side' ? ' active' : '') + '" role="tab" aria-selected="' + (mode === 'side-by-side' ? 'true' : 'false') + '" tabindex="' + (mode === 'side-by-side' ? '0' : '-1') + '" data-rev-mode="side-by-side">Side-by-Side</button>' +
               '</div>' +
               '<div class="ws-rev-blink' + (mode === 'blink' ? ' show' : '') + '">' +
-                '<button type="button" class="btn btn-xs" id="wsRevBlinkToggle">' + (state.vcs.blinkPlaying ? '暂停' : '播放') + '</button>' +
+                '<button type="button" class="btn btn-xs" id="wsRevBlinkToggle" aria-pressed="' + (state.vcs.blinkPlaying ? 'true' : 'false') + '">' + (state.vcs.blinkPlaying ? '暂停' : '播放') + '</button>' +
+                '<button type="button" class="btn btn-xs" id="wsRevBlinkStep" title="手动切换 A/B 帧" aria-label="手动切换 A/B 帧">切换 A/B</button>' +
                 EDS.FormField({
                   id: 'wsRevBlinkHz',
                   type: 'range',
                   label: '闪烁频率',
                   srOnly: true,
-                  min: '0.5',
-                  max: '4',
-                  step: '0.5',
-                  value: String(state.vcs.blinkHz || 1.5),
+                  min: BlinkUtils.formatBlinkHzValue(BlinkUtils.MIN_HZ),
+                  max: BlinkUtils.formatBlinkHzValue(BlinkUtils.MAX_HZ),
+                  step: String(BlinkUtils.STEP_HZ),
+                  value: BlinkUtils.formatBlinkHzValue(state.vcs.blinkHz),
                 }) +
+                '<span id="wsRevBlinkHzVal" class="ws-rev-blink-hz">' + escapeHtml(BlinkUtils.formatBlinkHz(state.vcs.blinkHz)) + '</span>' +
                 '<span id="wsRevBlinkRole" class="eds-role-badge ' + (state.vcs.blinkShowHead ? 'role-b' : 'role-a') + '">' + (state.vcs.blinkShowHead ? 'B' : 'A') + '</span>' +
               '</div>' +
               '<div class="ws-rev-stepper" aria-label="ECN 变更步进">' +
@@ -452,11 +483,11 @@
                 '<input type="number" id="wsRevMoveTol" class="jlc-rules-cell-input" style="width:66px;" step="0.01" min="0" max="5" value="' + escapeHtml(String(state.vcs.moveToleranceMm != null ? state.vcs.moveToleranceMm : 0.05)) + '" />' +
               '</label>' +
               '<button type="button" class="btn btn-xs" id="wsRevFit">适配视图</button>' +
-              '<button type="button" class="btn btn-xs' + (state.vcs.diffOnly ? ' active' : '') + '" id="wsRevDiffOnly">仅变更</button>' +
-              '<button type="button" class="btn btn-xs' + (revUi.showLabels ? ' active' : '') + '" id="wsRevLabels">位号</button>' +
-              '<button type="button" class="btn btn-xs' + (revUi.pinMode ? ' active' : '') + '" id="wsRevPinMode" title="开启后点击画布任意坐标添加空间批注图钉">图钉批注</button>' +
-              '<button type="button" class="btn btn-xs' + (iso.active && isoTarget ? ' active' : '') + '" id="wsRevIsolateBtn" title="隔离当前选中 ECN 的网络/位号（Esc 清除）">隔离</button>' +
-              '<button type="button" class="btn btn-xs' + (ruler.active ? ' active' : '') + '" id="wsRevRuler" title="点对点测距 (快捷键 M)">测距</button>' +
+              '<button type="button" class="btn btn-xs' + (state.vcs.diffOnly ? ' active' : '') + '" id="wsRevDiffOnly" aria-pressed="' + (state.vcs.diffOnly ? 'true' : 'false') + '">仅变更</button>' +
+              '<button type="button" class="btn btn-xs' + (revUi.showLabels ? ' active' : '') + '" id="wsRevLabels" aria-pressed="' + (revUi.showLabels ? 'true' : 'false') + '">位号</button>' +
+              '<button type="button" class="btn btn-xs' + (revUi.pinMode ? ' active' : '') + '" id="wsRevPinMode" aria-pressed="' + (revUi.pinMode ? 'true' : 'false') + '" title="开启后点击画布任意坐标添加空间批注图钉">图钉批注</button>' +
+              '<button type="button" class="btn btn-xs' + (iso.active && isoTarget ? ' active' : '') + '" id="wsRevIsolateBtn" aria-pressed="' + (iso.active && isoTarget ? 'true' : 'false') + '" title="隔离当前选中 ECN 的网络/位号（Esc 清除）">隔离</button>' +
+              '<button type="button" class="btn btn-xs' + (ruler.active ? ' active' : '') + '" id="wsRevRuler" aria-pressed="' + (ruler.active ? 'true' : 'false') + '" title="点对点测距 (快捷键 M)">测距</button>' +
               '<button type="button" class="btn btn-xs ws-rev-adv-only' + (!revUi.filtersCollapsed ? ' active' : '') + '" id="wsRevToggleFilters" aria-controls="wsRevFilters" aria-expanded="' + String(!revUi.filtersCollapsed) + '" title="收起或展开图层筛选条">' + (revUi.filtersCollapsed ? '展开筛选 ▾' : '收起筛选 ▴') + '</button>' +
             '</div>' +
           '</div>' +
@@ -491,28 +522,41 @@
           '</div>' +
 
           '<div id="wsRevStage" class="ws-rev-stage' + (revUi.pinMode ? ' pin-mode' : '') + (ruler.active ? ' measuring' : '') + '">' +
-            '<canvas id="wsRevCanvas" class="ws-rev-canvas' + (mode === 'side-by-side' ? ' is-hidden' : '') + '"></canvas>' +
+            '<canvas id="wsRevCanvas" class="ws-rev-canvas' + (mode === 'side-by-side' ? ' is-hidden' : '') + '" role="img" tabindex="0" aria-label="PCB 设计差异对比画布"></canvas>' +
             '<div id="wsRevSplit" class="ws-rev-split' + (mode === 'side-by-side' ? ' show' : '') + '">' +
               '<div class="ws-rev-pane">' +
-                '<canvas id="wsRevCanvasA" class="ws-rev-canvas"></canvas>' +
+                '<canvas id="wsRevCanvasA" class="ws-rev-canvas" role="img" tabindex="0" aria-label="基准版本 A 对比画布"></canvas>' +
                 '<span class="ws-rev-pane-tag">' + EDS.RoleBadge('A') + escapeHtml(rt.shortRef(state.vcs.diffBaseRef)) + '</span>' +
               '</div>' +
               '<div class="ws-rev-pane">' +
-                '<canvas id="wsRevCanvasB" class="ws-rev-canvas"></canvas>' +
+                '<canvas id="wsRevCanvasB" class="ws-rev-canvas" role="img" tabindex="0" aria-label="目标版本 B 对比画布"></canvas>' +
                 '<span class="ws-rev-pane-tag">' + EDS.RoleBadge('B') + escapeHtml(rt.shortRef(state.vcs.diffHeadRef)) + '</span>' +
               '</div>' +
             '</div>' +
             '<div id="wsRevSwipeTags" class="ws-rev-swipe-tags' + (mode === 'swipe' && diff ? ' show' : '') + '">' +
               '<span class="ws-rev-pane-tag">' + EDS.RoleBadge('A') + escapeHtml(rt.shortRef(state.vcs.diffBaseRef)) + '（左）</span>' +
+              '<div class="ws-rev-swipe-controls" role="group" aria-label="对比分割线单点调节">' +
+                '<button type="button" class="btn btn-xs" id="wsRevSwipeLeft" title="分割线向左移动" aria-label="分割线向左移动">◀</button>' +
+                '<button type="button" class="btn btn-xs" id="wsRevSwipeCenter" title="分割线居中 (50%)" aria-label="分割线居中 50%">50%</button>' +
+                '<button type="button" class="btn btn-xs" id="wsRevSwipeRight" title="分割线向右移动" aria-label="分割线向右移动">▶</button>' +
+              '</div>' +
               '<span class="ws-rev-pane-tag">' + EDS.RoleBadge('B') + escapeHtml(rt.shortRef(state.vcs.diffHeadRef)) + '（右）</span>' +
             '</div>' +
-            '<div id="wsRevSwipeHandle" class="ws-rev-swipe-handle' + (mode === 'swipe' && diff ? ' show' : '') + '" title="拖动对比 A 与 B">' +
-              '<div class="ws-rev-swipe-knob">⇄</div>' +
+            '<div id="wsRevSwipeHandle" class="ws-rev-swipe-handle' + (mode === 'swipe' && diff ? ' show' : '') + '" role="slider" tabindex="0" aria-orientation="horizontal" aria-valuemin="5" aria-valuemax="95" aria-valuenow="' + Math.round(Math.max(5, Math.min(95, (state.vcs.swipeFrac || 0.5) * 100))) + '" aria-valuetext="A ' + Math.round(Math.max(5, Math.min(95, (state.vcs.swipeFrac || 0.5) * 100))) + '% / B ' + (100 - Math.round(Math.max(5, Math.min(95, (state.vcs.swipeFrac || 0.5) * 100)))) + '%" aria-label="对比分割线位置" title="拖动或使用方向键对比 A 与 B">' +
+              '<div class="ws-rev-swipe-knob" aria-hidden="true">⇄</div>' +
             '</div>' +
             '<div id="wsRevHud" class="ws-rev-hud"></div>' +
             '<div id="wsRevPinComposer" class="ws-rev-pin-composer">' +
               '<div class="ws-rev-pin-composer-hdr"><span>添加图钉批注</span><span id="wsRevPinCoord"></span></div>' +
-              '<textarea id="wsRevPinInput" class="ws-rev-textarea" rows="3" placeholder="输入审查意见…"></textarea>' +
+              EDS.FormField({
+                id: 'wsRevPinInput',
+                tag: 'textarea',
+                label: '审查意见',
+                srOnly: true,
+                className: 'ws-rev-textarea',
+                placeholder: '输入审查意见…',
+                attrs: { rows: '3' },
+              }) +
               '<div class="ws-rev-inline-row">' +
                 '<button type="button" class="btn btn-xs btn-primary" id="wsRevPinSave">保存图钉</button>' +
                 '<button type="button" class="btn btn-xs" id="wsRevPinCancel">取消</button>' +
@@ -533,6 +577,7 @@
             '<div class="ws-rev-drawer-bar">' +
               '<div class="ws-rev-tabs" role="tablist" aria-label="变更清单分类">' +
                 '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'ecn' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'ecn' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'ecn' ? '0' : '-1') + '" data-rev-tab="ecn">ECN 变更 (' + ecnCount + ')</button>' +
+                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'schematic' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'schematic' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'schematic' ? '0' : '-1') + '" data-rev-tab="schematic">原理图 (' + schCount + ')</button>' +
                 '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'physics' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'physics' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'physics' ? '0' : '-1') + '" data-rev-tab="physics">物理归因 (' + attrCount + ')</button>' +
                 '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'bom' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'bom' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'bom' ? '0' : '-1') + '" data-rev-tab="bom">BOM 与网表 (' + bomCount + ')</button>' +
                 '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'reviews' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'reviews' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'reviews' ? '0' : '-1') + '" data-rev-tab="reviews">审查与签核 (' + pinCount + ')</button>' + // eds-allow: copy
@@ -580,6 +625,7 @@
     if (typeof WsReviewCanvasDraw !== 'undefined') Object.assign(rt, WsReviewCanvasDraw.create(rt));
     if (typeof WsReviewCanvasFrame !== 'undefined') Object.assign(rt, WsReviewCanvasFrame.create(rt));
     if (typeof WsReviewSelection !== 'undefined') Object.assign(rt, WsReviewSelection.create(rt));
+    if (typeof WsReviewSchematic !== 'undefined') Object.assign(rt, WsReviewSchematic.create(rt));
     if (typeof WsReviewDrawers !== 'undefined') Object.assign(rt, WsReviewDrawers.create(rt));
     if (typeof WsReviewInspector !== 'undefined') Object.assign(rt, WsReviewInspector.create(rt));
     if (typeof WsReviewEvents !== 'undefined') Object.assign(rt, WsReviewEvents.create(rt));
@@ -631,6 +677,7 @@
     Router.register('review', {
       title: '设计审查',
       getSubtitle(ctx) {
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return '离线演示模式（只读）';
         if (!ctx.project.connected) return '连接工程后进行 2D 几何 Diff 与物理归因审查';
         const diff = vcsCurrentDiff();
         if (diff) {
@@ -641,6 +688,7 @@
         return '查看 PCB 设计变更';
       },
       getPrimaryAction(ctx) {
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return null;
         if (!ctx.project.connected) {
           return {
             label: '选择对比基线',
@@ -678,31 +726,22 @@
         };
       },
       renderSecondaryActions(slot, ctx) {
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return;
         if (!ctx.project.connected) return;
+        const makeBtn = (text, disabled, onClick) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn btn-xs';
+          btn.textContent = text;
+          btn.disabled = Boolean(disabled);
+          btn.addEventListener('click', onClick);
+          return btn;
+        };
         if (rt.isDiffCurrent() && !state.vcs.diffBusy) {
-          const btnRerun = document.createElement('button');
-          btnRerun.type = 'button';
-          btnRerun.className = 'btn btn-xs';
-          btnRerun.textContent = '重新对比';
-          btnRerun.disabled = Boolean(state.vcs.diffBusy);
-          btnRerun.addEventListener('click', () => runReviewDiff());
-          slot.appendChild(btnRerun);
-
-          const btnHtml = document.createElement('button');
-          btnHtml.type = 'button';
-          btnHtml.className = 'btn btn-xs';
-          btnHtml.textContent = state.vcs.diffExportBusy ? '导出中…' : '导出离线报告';
-          btnHtml.disabled = Boolean(state.vcs.diffExportBusy);
-          btnHtml.addEventListener('click', () => vcsExportVisualDiffHtml());
-          slot.appendChild(btnHtml);
+          slot.appendChild(makeBtn('重新对比', state.vcs.diffBusy, () => runReviewDiff()));
+          slot.appendChild(makeBtn(state.vcs.diffExportBusy ? '导出中…' : '导出离线报告', state.vcs.diffExportBusy, () => vcsExportVisualDiffHtml()));
         } else {
-          const btnRef = document.createElement('button');
-          btnRef.type = 'button';
-          btnRef.className = 'btn btn-xs';
-          btnRef.textContent = '刷新版本';
-          btnRef.disabled = Boolean(state.vcs.statusBusy);
-          btnRef.addEventListener('click', () => vcsRefreshAll());
-          slot.appendChild(btnRef);
+          slot.appendChild(makeBtn('刷新版本', state.vcs.statusBusy, () => vcsRefreshAll()));
         }
       },
       getBadge() {
@@ -721,12 +760,15 @@
       bindInspector: rt.bindReviewInspector,
       unmount() {
         rt.stopBlinkLoop();
+        revUi.disposeBlinkEnvListeners?.();
+        revUi.disposeBlinkEnvListeners = null;
         rt.stopDiffProgressTick();
         rt.clearWheelSettleTimer();
         revUi.dragging = false;
         revUi.panInteracting = false;
         revUi.wheelInteracting = false;
         revUi.swipeDragging = false;
+        revUi.inspectorFingerprint = null;
         revUi.disposeCanvasInteraction?.();
         revUi.disposeCanvasInteraction = null;
         revUi.invalidateRects = null;

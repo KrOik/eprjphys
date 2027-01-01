@@ -3,6 +3,7 @@ import {
   LayerUtils,
   UnitUtils,
   EscapeUtils,
+  BlinkUtils,
   downloadBlob,
   deepClone,
   getStateSafe,
@@ -273,6 +274,91 @@ describe('Shared core_utils helpers (downloadBlob, deepClone, getStateSafe, clos
       expect(loadSibling('nonexistent.js', '__TEST_SIBLING_SENTINEL__')).toBe(sentinel);
     } finally {
       delete globalThis.__TEST_SIBLING_SENTINEL__;
+    }
+  });
+});
+
+describe('BlinkUtils', () => {
+  test('exposes WCAG 2.2 SC 2.3.1 safe blink constants and clamps frequencies to [0.5, 2.0] Hz', () => {
+    expect(BlinkUtils.MIN_HZ).toBe(0.5);
+    expect(BlinkUtils.DEFAULT_HZ).toBe(1.0);
+    expect(BlinkUtils.MAX_HZ).toBe(2.0);
+    expect(BlinkUtils.STEP_HZ).toBe(0.25);
+    expect(BlinkUtils.MIN_HALF_CYCLE_MS).toBe(250);
+
+    expect(BlinkUtils.clampBlinkHz(1.0)).toBe(1.0);
+    expect(BlinkUtils.clampBlinkHz(0.5)).toBe(0.5);
+    expect(BlinkUtils.clampBlinkHz(2.0)).toBe(2.0);
+    expect(BlinkUtils.clampBlinkHz(1.25)).toBe(1.25);
+    expect(BlinkUtils.clampBlinkHz(0.1)).toBe(0.5);
+    expect(BlinkUtils.clampBlinkHz(4.0)).toBe(2.0);
+    expect(BlinkUtils.clampBlinkHz(10.0)).toBe(2.0);
+    expect(BlinkUtils.clampBlinkHz('99')).toBe(2.0);
+    expect(BlinkUtils.clampBlinkHz(0)).toBe(1.0);
+    expect(BlinkUtils.clampBlinkHz(-3)).toBe(1.0);
+    expect(BlinkUtils.clampBlinkHz(NaN)).toBe(1.0);
+    expect(BlinkUtils.clampBlinkHz(undefined)).toBe(1.0);
+  });
+
+  test('enforces >= 250 ms half-cycle interval and formats Hz labels cleanly', () => {
+    expect(BlinkUtils.blinkHalfCycleMs(0.5)).toBe(1000);
+    expect(BlinkUtils.blinkHalfCycleMs(1.0)).toBe(500);
+    expect(BlinkUtils.blinkHalfCycleMs(2.0)).toBe(250);
+    expect(BlinkUtils.blinkHalfCycleMs(4.0)).toBe(250);
+    expect(BlinkUtils.blinkHalfCycleMs(10.0)).toBe(250);
+
+    expect(BlinkUtils.formatBlinkHzValue(0.5)).toBe('0.5');
+    expect(BlinkUtils.formatBlinkHzValue(0.75)).toBe('0.75');
+    expect(BlinkUtils.formatBlinkHzValue(1.0)).toBe('1.0');
+    expect(BlinkUtils.formatBlinkHzValue(1.25)).toBe('1.25');
+    expect(BlinkUtils.formatBlinkHzValue(2.0)).toBe('2.0');
+    expect(BlinkUtils.formatBlinkHzValue(4.0)).toBe('2.0');
+
+    expect(BlinkUtils.formatBlinkHz(1.0)).toBe('1.0 Hz');
+    expect(BlinkUtils.formatBlinkHz(1.25)).toBe('1.25 Hz');
+    expect(BlinkUtils.formatBlinkHz(10.0)).toBe('2.0 Hz');
+  });
+
+  test('reads prefers-reduced-motion and supports both addEventListener and legacy addListener', () => {
+    const origMatchMedia = window.matchMedia;
+    try {
+      let modernHandler = null;
+      const removeEventListener = () => { modernHandler = null; };
+      window.matchMedia = () => ({
+        matches: true,
+        addEventListener: (_evt, fn) => { modernHandler = fn; },
+        removeEventListener,
+      });
+      expect(BlinkUtils.prefersReducedMotion()).toBe(true);
+      expect(BlinkUtils.defaultBlinkPlaying()).toBe(false);
+
+      const seen = [];
+      const unsubModern = BlinkUtils.subscribeReducedMotion((m) => seen.push(m));
+      expect(typeof modernHandler).toBe('function');
+      modernHandler({ matches: true });
+      modernHandler({ matches: false });
+      expect(seen).toEqual([true, false]);
+      unsubModern();
+      expect(modernHandler).toBeNull();
+
+      let legacyHandler = null;
+      window.matchMedia = () => ({
+        matches: false,
+        addListener: (fn) => { legacyHandler = fn; },
+        removeListener: () => { legacyHandler = null; },
+      });
+      expect(BlinkUtils.prefersReducedMotion()).toBe(false);
+      expect(BlinkUtils.defaultBlinkPlaying()).toBe(true);
+
+      const legacySeen = [];
+      const unsubLegacy = BlinkUtils.subscribeReducedMotion((m) => legacySeen.push(m));
+      expect(typeof legacyHandler).toBe('function');
+      legacyHandler({ matches: true });
+      expect(legacySeen).toEqual([true]);
+      unsubLegacy();
+      expect(legacyHandler).toBeNull();
+    } finally {
+      window.matchMedia = origMatchMedia;
     }
   });
 });

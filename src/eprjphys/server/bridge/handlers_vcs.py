@@ -1554,6 +1554,12 @@ class VcsController(DomainController):
             )
             payload["pin"] = pin
             payload["review"] = review
+        elif action == "delete_pin":
+            b_sha, h_sha = _require_hashes()
+            pin_id = _vcs_require_str(data, "pin_id")
+            deleted_pin, review = repo.delete_review_pin(b_sha, h_sha, pin_id)
+            payload["deleted_pin"] = deleted_pin
+            payload["review"] = review
         elif action == "set_ecn_status":
             b_sha, h_sha = _require_hashes()
             ecn_id = _vcs_require_str(data, "ecn_id")
@@ -1582,6 +1588,12 @@ class VcsController(DomainController):
                 items,
                 author=author,
             )
+        elif action == "delete_checklist_item":
+            b_sha, h_sha = _require_hashes()
+            item_id = _vcs_require_str(data, "item_id")
+            deleted_item, review = repo.delete_review_checklist_item(b_sha, h_sha, item_id)
+            payload["deleted_item"] = deleted_item
+            payload["review"] = review
         elif action == "record_signoff":
             b_sha, h_sha = _require_hashes()
             decision = _vcs_require_str(data, "decision")
@@ -1597,6 +1609,16 @@ class VcsController(DomainController):
             )
             payload["signoff"] = signoff
             payload["review"] = review
+        elif action == "export_bundle":
+            b_sha, h_sha = _require_hashes()
+            base_label = _vcs_opt_str(data, "base_label", "") or ""
+            head_label = _vcs_opt_str(data, "head_label", "") or ""
+            payload["bundle"] = repo.export_review_bundle(
+                b_sha,
+                h_sha,
+                base_label=base_label,
+                head_label=head_label,
+            )
         elif action == "import_bundle":
             bundle = data.get("bundle")
             if not isinstance(bundle, Mapping):
@@ -1611,8 +1633,9 @@ class VcsController(DomainController):
         else:
             raise BridgeValidationError(
                 f"Invalid review action '{action}'; expected one of 'get', 'upsert_pin', "
-                "'reply_pin', 'set_pin_status', 'set_ecn_status', 'update_checklist', "
-                "'record_signoff', or 'import_bundle'."
+                "'reply_pin', 'set_pin_status', 'delete_pin', 'set_ecn_status', "
+                "'update_checklist', 'delete_checklist_item', 'record_signoff', "
+                "'export_bundle', or 'import_bundle'."
             )
 
         self._send_json(HTTPStatus.OK, payload)

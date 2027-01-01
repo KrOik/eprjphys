@@ -34,7 +34,7 @@
       if (shouldFocus && found.bbox_mm) {
         rt.focusBbox(found.bbox_mm);
       } else if (found.bbox_mm) {
-        rt.resolveDeps().AppStore.patchVcs({ diffFocusBox: found.bbox_mm });
+        rt.resolveDeps().AppStore.patchVcs({ diffFocusBox: found.bbox_mm }, { silent: true });
       }
       updateSelectedTableRow();
       updateEcnStepperUi();
@@ -100,9 +100,9 @@
         }
       }
       const btnBar = rt.revUi.panel.querySelector('#wsRevIsolateBtn');
-      if (btnBar) btnBar.classList.toggle('active', Boolean(iso.active && target));
+      if (btnBar) EDS.syncToggleButton(btnBar, Boolean(iso.active && target));
       const btnSearch = rt.revUi.panel.querySelector('#wsRevIsolateSearch');
-      if (btnSearch) btnSearch.classList.toggle('active', Boolean(iso.active && iso.source === 'search'));
+      if (btnSearch) EDS.syncToggleButton(btnSearch, Boolean(iso.active && iso.source === 'search'));
     }
 
 
@@ -116,7 +116,7 @@
       }
       if (rt.revUi.panel) {
         const btn = rt.revUi.panel.querySelector('#wsRevRuler');
-        if (btn) btn.classList.toggle('active', r.active);
+        if (btn) EDS.syncToggleButton(btn, r.active);
         const stage = rt.revUi.panel.querySelector('#wsRevStage');
         if (stage) stage.classList.toggle('measuring', r.active);
       }
@@ -194,6 +194,12 @@
         const isSelected = tr.getAttribute('data-ecn-id') === rt.revUi.selectedEcnId;
         tr.classList.toggle('selected', isSelected);
         const trigger = tr.querySelector('button[data-ecn-trigger]');
+        if (trigger) trigger.setAttribute('aria-pressed', String(isSelected));
+      });
+      rt.revUi.panel.querySelectorAll('tr[data-sch-id]').forEach((tr) => {
+        const isSelected = tr.getAttribute('data-sch-id') === rt.revUi.selectedSchId;
+        tr.classList.toggle('selected', isSelected);
+        const trigger = tr.querySelector('button[data-sch-trigger]');
         if (trigger) trigger.setAttribute('aria-pressed', String(isSelected));
       });
     }

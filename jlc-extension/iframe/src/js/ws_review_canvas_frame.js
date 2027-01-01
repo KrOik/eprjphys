@@ -355,9 +355,10 @@
       const t = rt.tok();
       ctx.save();
       pins.forEach((pin, idx) => {
+        const isResolved = pin.status === 'resolved';
+        if (rt.revUi.hideResolvedPins && isResolved) return;
         const [sx, sy] = rt.worldToScreen(Number(pin.x_mm || 0), Number(pin.y_mm || 0), h);
         const isSelected = rt.revUi.selectedPinId === pin.pin_id;
-        const isResolved = pin.status === 'resolved';
         const r = isSelected ? 11 : 9;
         ctx.beginPath();
         ctx.arc(sx, sy, r, 0, Math.PI * 2);
@@ -482,9 +483,19 @@
             rt.renderDiffOverlay(ctx, diff, w, h);
           }
         } else if (mode === 'swipe') {
-          const splitX = Math.round(w * (state.vcs.swipeFrac || 0.5));
+          const swipeFrac = state.vcs.swipeFrac || 0.5;
+          const splitX = Math.round(w * swipeFrac);
           const handle = rt.revUi.panel && rt.revUi.panel.querySelector('#wsRevSwipeHandle');
-          if (handle) handle.style.left = splitX + 'px';
+          if (handle) {
+            handle.style.left = splitX + 'px';
+            const swipePct = Math.round(Math.max(5, Math.min(95, swipeFrac * 100)));
+            if (rt.revUi.swipeSlider && typeof rt.revUi.swipeSlider.syncAria === 'function') {
+              rt.revUi.swipeSlider.syncAria(swipePct);
+            } else {
+              handle.setAttribute('aria-valuenow', String(swipePct));
+              handle.setAttribute('aria-valuetext', 'A ' + swipePct + '% / B ' + (100 - swipePct) + '%');
+            }
+          }
           const baseDraw = getCachedLayerDraw('base', diff, w, h, tw, th, dpr);
           const headDraw = getCachedLayerDraw('head', diff, w, h, tw, th, dpr);
           ctx.save();
@@ -552,6 +563,32 @@
     }
 
 
+    function syncBlinkControls(panelEl) {
+      const root = panelEl || rt.revUi.panel;
+      if (!root) return;
+      const playing = Boolean(state.vcs.blinkPlaying);
+      const toggleBtn = root.querySelector('#wsRevBlinkToggle');
+      if (toggleBtn) {
+        toggleBtn.textContent = playing ? '暂停' : '播放';
+        toggleBtn.setAttribute('aria-pressed', playing ? 'true' : 'false');
+      }
+      const clampedHz = BlinkUtils.clampBlinkHz(state.vcs.blinkHz);
+      const hzInput = root.querySelector('#wsRevBlinkHz');
+      if (hzInput) {
+        hzInput.value = BlinkUtils.formatBlinkHzValue(clampedHz);
+      }
+      const hzVal = root.querySelector('#wsRevBlinkHzVal');
+      if (hzVal) {
+        hzVal.textContent = BlinkUtils.formatBlinkHz(clampedHz);
+      }
+      const badge = root.querySelector('#wsRevBlinkRole');
+      if (badge) {
+        badge.textContent = state.vcs.blinkShowHead ? 'B' : 'A';
+        badge.className = 'eds-role-badge ' + (state.vcs.blinkShowHead ? 'role-b' : 'role-a');
+      }
+    }
+
+
     function stopBlinkLoop() {
       if (rt.revUi.blinkTimerId != null) {
         clearInterval(rt.revUi.blinkTimerId);
@@ -560,19 +597,67 @@
     }
 
 
+    function pauseBlinkPlayback() {
+      if (state.vcs.blinkPlaying) {
+        rt.resolveDeps().AppStore.patchVcs({ blinkPlaying: false }, { silent: true });
+      }
+      stopBlinkLoop();
+      syncBlinkControls(rt.revUi.panel);
+    }
+
+
+    function stepBlinkFrame() {
+      const nextShowHead = !state.vcs.blinkShowHead;
+      rt.resolveDeps().AppStore.patchVcs({ blinkShowHead: nextShowHead }, { silent: true });
+      syncBlinkControls(rt.revUi.panel);
+      scheduleDraw();
+    }
+
+
+    function bindBlinkEnvListeners() {
+      rt.revUi.disposeBlinkEnvListeners?.();
+      const unsubMotion = BlinkUtils.subscribeReducedMotion((matches) => {
+        if (matches) pauseBlinkPlayback();
+      });
+      const onVisibilityChange = () => {
+        if (typeof document !== 'undefined' && document.hidden) {
+          pauseBlinkPlayback();
+        }
+      };
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', onVisibilityChange);
+      }
+      rt.revUi.disposeBlinkEnvListeners = () => {
+        unsubMotion();
+        if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+          document.removeEventListener('visibilitychange', onVisibilityChange);
+        }
+      };
+    }
+
+
     function startBlinkLoop() {
       if ((state.vcs.diffMode || 'overlay') !== 'blink' || !state.vcs.blinkPlaying) {
         stopBlinkLoop();
         return;
       }
+      if (typeof document !== 'undefined' && document.hidden) {
+        pauseBlinkPlayback();
+        return;
+      }
       if (rt.revUi.blinkTimerId != null) return;
+      rt.resolveDeps().AppStore.patchVcs({ lastBlinkTick: performance.now() }, { silent: true });
       rt.revUi.blinkTimerId = setInterval(() => {
         if (Router.current() !== 'review' || state.vcs.diffMode !== 'blink' || !state.vcs.blinkPlaying) {
           stopBlinkLoop();
           return;
         }
+        if (typeof document !== 'undefined' && document.hidden) {
+          pauseBlinkPlayback();
+          return;
+        }
         const now = performance.now();
-        const intervalMs = 500 / Math.max(0.25, state.vcs.blinkHz || 1.5);
+        const intervalMs = BlinkUtils.blinkHalfCycleMs(state.vcs.blinkHz);
         if (now - (state.vcs.lastBlinkTick || 0) >= intervalMs) {
           rt.resolveDeps().AppStore.patchVcs({
             lastBlinkTick: now,
@@ -596,6 +681,7 @@
       const pins = rt.currentReviewData().pins || [];
       for (let i = pins.length - 1; i >= 0; i--) {
         const p = pins[i];
+        if (rt.revUi.hideResolvedPins && p.status === 'resolved') continue;
         if (Math.hypot(wx - Number(p.x_mm || 0), wy - Number(p.y_mm || 0)) <= pinTol) {
           return { kind: 'pin', item: p, index: i + 1 };
         }
@@ -678,7 +764,11 @@
         drawFrame,
         scheduleDraw,
         refitAndDrawCanvas,
+        syncBlinkControls,
         stopBlinkLoop,
+        pauseBlinkPlayback,
+        stepBlinkFrame,
+        bindBlinkEnvListeners,
         startBlinkLoop,
         hitTestCanvas,
       };

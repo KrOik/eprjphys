@@ -17,6 +17,11 @@
 
       const cvA = panel.querySelector('#wsRevCanvasA');
       const cvB = panel.querySelector('#wsRevCanvasB');
+      if (typeof EDS !== 'undefined' && EDS && typeof EDS.attachCanvasSemantics === 'function') {
+        EDS.attachCanvasSemantics(cv, { label: 'PCB 设计差异对比画布', focusable: true });
+        if (cvA) EDS.attachCanvasSemantics(cvA, { label: '基准版本 A 对比画布', focusable: true });
+        if (cvB) EDS.attachCanvasSemantics(cvB, { label: '目标版本 B 对比画布', focusable: true });
+      }
       const boundCanvases = [cv, cvA, cvB].filter(Boolean);
       let cachedStageRect = null;
       const cachedCanvasRects = new WeakMap();
@@ -47,6 +52,10 @@
         window.addEventListener('scroll', invalidateRects, { passive: true, capture: true });
       }
       rt.revUi.disposeCanvasInteraction = () => {
+        if (rt.revUi.swipeSlider && typeof rt.revUi.swipeSlider.destroy === 'function') {
+          rt.revUi.swipeSlider.destroy();
+        }
+        rt.revUi.swipeSlider = null;
         for (let i = 0; i < cancelPendingMoves.length; i++) {
           cancelPendingMoves[i]();
         }
@@ -94,14 +103,14 @@
         rt.resolveDeps().AppStore.patchVcs({
           diffTargetCam: null,
           diffCam: Object.assign({}, state.vcs.diffCam, { ox: snap.ox, oy: snap.oy, scale: snap.scale }),
-        });
+        }, { silent: true });
         rt.scheduleDraw();
       };
       const runRevAuxAction = (action) => {
         if (!action || action === 'none') return;
         if (action === 'fit_view') {
           pushRevHist();
-          rt.resolveDeps().AppStore.patchVcs({ diffFocusBox: null });
+          rt.resolveDeps().AppStore.patchVcs({ diffFocusBox: null }, { silent: true });
           rt.fitBbox(state.vcs.diffBoardBbox, true);
           rt.scheduleDraw();
           pushRevHist();
@@ -147,11 +156,11 @@
                 ox: rt.revUi.dragStart.ox + dx,
                 oy: rt.revUi.dragStart.oy - dy,
               }),
-            });
+            }, { silent: true });
             rt.scheduleDraw();
           }
           const [wx, wy] = rt.screenToWorld(sx, sy, rect.height);
-          rt.resolveDeps().AppStore.patchVcs({ diffCursorWorld: [wx, wy] });
+          rt.resolveDeps().AppStore.patchVcs({ diffCursorWorld: [wx, wy] }, { silent: true });
           if (coordEl) coordEl.textContent = 'X ' + wx.toFixed(2) + ' mm  Y ' + wy.toFixed(2) + ' mm';
 
           const ruler = rt.ensureRulerState();
@@ -211,7 +220,7 @@
           if (!isPanBtn) return;
           pushRevHist();
           rt.revUi.dragging = true;
-          rt.resolveDeps().AppStore.patchVcs({ diffTargetCam: null });
+          rt.resolveDeps().AppStore.patchVcs({ diffTargetCam: null }, { silent: true });
           stage.classList.add('dragging');
           rt.revUi.dragStart = {
             x: ev.clientX,
@@ -267,9 +276,14 @@
           cancelPendingMove();
           lastHudKey = null;
           lastHudItem = null;
-          rt.resolveDeps().AppStore.patchVcs({ diffCursorWorld: null });
+          rt.resolveDeps().AppStore.patchVcs({ diffCursorWorld: null }, { silent: true });
           if (hud) hud.classList.remove('show');
-          if ((state.vcs.diffMode || 'overlay') === 'side-by-side' || rt.ensureRulerState().active) {
+          const ruler = rt.ensureRulerState();
+          if (ruler.active) {
+            ruler.snapPoint = null;
+            rt.updateRulerStatus();
+          }
+          if ((state.vcs.diffMode || 'overlay') === 'side-by-side' || ruler.active) {
             rt.scheduleDraw();
           }
         });
@@ -334,7 +348,7 @@
         targetCv.addEventListener('wheel', (ev) => {
           if (!state.vcs.diffData) return;
           ev.preventDefault();
-          rt.resolveDeps().AppStore.patchVcs({ diffTargetCam: null });
+          rt.resolveDeps().AppStore.patchVcs({ diffTargetCam: null }, { silent: true });
           rt.revUi.wheelInteracting = true;
           rt.clearWheelSettleTimer();
           rt.revUi.wheelSettleTimer = setTimeout(() => {
@@ -357,16 +371,95 @@
               ox: sx - wx * nextScale,
               oy: (rect.height - sy) - wy * nextScale,
             }),
-          });
+          }, { silent: true });
+          if (coordEl) coordEl.textContent = 'X ' + wx.toFixed(2) + ' mm  Y ' + wy.toFixed(2) + ' mm';
           rt.scheduleDraw();
         }, { passive: false });
+
+        targetCv.addEventListener('keydown', (ev) => {
+          if (!state.vcs.diffData) return;
+          if (ev.defaultPrevented || ev.isComposing || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+          const shortcutsApi = (typeof EDS !== 'undefined' && EDS && EDS.Shortcuts)
+            || (typeof globalThis !== 'undefined' && globalThis.__EDS_SHORTCUTS__)
+            || null;
+          if (shortcutsApi && typeof shortcutsApi.isEditableTarget === 'function') {
+            if (shortcutsApi.isEditableTarget(ev.target)) return;
+          }
+          if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight' || ev.key === 'ArrowUp' || ev.key === 'ArrowDown') {
+            ev.preventDefault();
+            const panStep = ev.shiftKey ? 120 : 40;
+            const dx = ev.key === 'ArrowLeft' ? panStep : (ev.key === 'ArrowRight' ? -panStep : 0);
+            const dy = ev.key === 'ArrowUp' ? -panStep : (ev.key === 'ArrowDown' ? panStep : 0);
+            pushRevHist();
+            rt.resolveDeps().AppStore.patchVcs({
+              diffTargetCam: null,
+              diffCam: Object.assign({}, state.vcs.diffCam, {
+                ox: (state.vcs.diffCam.ox || 0) + dx,
+                oy: (state.vcs.diffCam.oy || 0) + dy,
+              }),
+            });
+            pushRevHist();
+            rt.scheduleDraw();
+            return;
+          }
+          if (ev.key === '+' || ev.key === '=' || ev.code === 'NumpadAdd' || ev.key === '-' || ev.code === 'NumpadSubtract') {
+            ev.preventDefault();
+            const zoomIn = ev.key === '+' || ev.key === '=' || ev.code === 'NumpadAdd';
+            const rect = targetCv.getBoundingClientRect();
+            const cw = rect.width || targetCv.clientWidth || targetCv.width || 400;
+            const ch = rect.height || targetCv.clientHeight || targetCv.height || 300;
+            const sx = cw * 0.5;
+            const sy = ch * 0.5;
+            const [wx, wy] = rt.screenToWorld(sx, sy, ch);
+            const factor = zoomIn ? 1.25 : 1 / 1.25;
+            const nextScale = Math.max(0.4, Math.min(240, (state.vcs.diffCam.scale || 1) * factor));
+            pushRevHist();
+            rt.resolveDeps().AppStore.patchVcs({
+              diffTargetCam: null,
+              diffCam: Object.assign({}, state.vcs.diffCam, {
+                scale: nextScale,
+                ox: sx - wx * nextScale,
+                oy: (ch - sy) - wy * nextScale,
+              }),
+            });
+            pushRevHist();
+            rt.scheduleDraw();
+            return;
+          }
+          if (ev.key === '0' || ev.code === 'Digit0' || ev.code === 'Numpad0') {
+            ev.preventDefault();
+            pushRevHist();
+            rt.resolveDeps().AppStore.patchVcs({ diffFocusBox: null }, { silent: true });
+            rt.fitBbox(state.vcs.diffBoardBbox, true);
+            pushRevHist();
+            rt.scheduleDraw();
+          }
+        });
       };
 
       boundCanvases.forEach(bindSingleCanvas);
 
       if (swipeHandle) {
+        if (typeof EDS !== 'undefined' && EDS && typeof EDS.attachSwipeSlider === 'function') {
+          rt.revUi.swipeSlider = EDS.attachSwipeSlider(swipeHandle, {
+            trackEl: stage,
+            min: 5,
+            max: 95,
+            defaultValue: 50,
+            value: Math.round(Math.max(5, Math.min(95, (state.vcs.swipeFrac || 0.5) * 100))),
+            label: '对比分割线位置',
+            stepLeftBtn: panel.querySelector('#wsRevSwipeLeft'),
+            centerBtn: panel.querySelector('#wsRevSwipeCenter'),
+            stepRightBtn: panel.querySelector('#wsRevSwipeRight'),
+            onChange: (_pct, frac) => {
+              rt.resolveDeps().AppStore.patchVcs({ swipeFrac: frac }, { silent: true });
+              rt.scheduleDraw();
+            },
+          });
+        }
         swipeHandle.addEventListener('mousedown', (ev) => {
           ev.stopPropagation();
+          ev.preventDefault();
           rt.revUi.swipeDragging = true;
         });
       }
@@ -374,32 +467,35 @@
 
 
     // Global mouseup/mousemove & theme/vcs bus hooks (registered once)
-    window.addEventListener('mouseup', () => {
-      const wasPanInteracting = rt.revUi.panInteracting;
-      rt.revUi.dragging = false;
-      rt.revUi.panInteracting = false;
-      rt.revUi.swipeDragging = false;
-      const stage = rt.revUi.panel && rt.revUi.panel.querySelector('#wsRevStage');
-      if (stage) stage.classList.remove('dragging');
-      if (wasPanInteracting && !rt.revUi.wheelInteracting && !state.vcs.diffTargetCam && Router.current() === 'review') {
-        rt.scheduleDraw();
-      }
-    });
+    if (typeof window !== 'undefined') {
+      window.addEventListener('mouseup', () => {
+        const wasPanInteracting = rt.revUi.panInteracting;
+        rt.revUi.dragging = false;
+        rt.revUi.panInteracting = false;
+        rt.revUi.swipeDragging = false;
+        const stage = rt.revUi.panel && rt.revUi.panel.querySelector('#wsRevStage');
+        if (stage) stage.classList.remove('dragging');
+        if (wasPanInteracting && !rt.revUi.wheelInteracting && !state.vcs.diffTargetCam && Router.current() === 'review') {
+          rt.scheduleDraw();
+        }
+      });
 
-    window.addEventListener('mousemove', (ev) => {
-      if (!rt.revUi.swipeDragging || !rt.revUi.panel) return;
-      const stage = rt.revUi.panel.querySelector('#wsRevStage');
-      if (!stage) return;
-      const rect = stage.getBoundingClientRect();
-      rt.resolveDeps().AppStore.patchVcs({
-        swipeFrac: Math.max(0.05, Math.min(0.95, (ev.clientX - rect.left) / Math.max(rect.width, 1))),
-      }, { silent: true });
-      rt.scheduleDraw();
-    });
+      window.addEventListener('mousemove', (ev) => {
+        if (!rt.revUi.swipeDragging || !rt.revUi.panel) return;
+        const stage = rt.revUi.panel.querySelector('#wsRevStage');
+        if (!stage) return;
+        const rect = stage.getBoundingClientRect();
+        rt.resolveDeps().AppStore.patchVcs({
+          swipeFrac: Math.max(0.05, Math.min(0.95, (ev.clientX - rect.left) / Math.max(rect.width, 1))),
+        }, { silent: true });
+        rt.scheduleDraw();
+      });
+    }
 
 
     // Review-scoped keyboard shortcuts (ECN step, ruler, Escape clear ruler/isolation)
-    document.addEventListener('keydown', (ev) => {
+    if (typeof document !== 'undefined') {
+      document.addEventListener('keydown', (ev) => {
       if (Router.current() !== 'review') return;
       if (ev.defaultPrevented || ev.isComposing) return;
       const shortcutsApi = (typeof EDS !== 'undefined' && EDS && EDS.Shortcuts)
@@ -475,7 +571,8 @@
         ev.preventDefault();
         rt.toggleRulerMode();
       }
-    });
+      });
+    }
 
 
     Bus.on('theme', () => {
@@ -496,6 +593,18 @@
       if (invalidated) {
         rt.revUi.selectedEcnId = null;
         rt.revUi.selectedPinId = null;
+        rt.revUi.editingPinId = null;
+        rt.revUi.editingChecklistId = null;
+      } else if (reason === 'review-updated' && rt.revUi.selectedPinId) {
+        const pins = rt.currentReviewData().pins || [];
+        if (!pins.some((p) => p.pin_id === rt.revUi.selectedPinId)) {
+          const prevPinId = rt.revUi.selectedPinId;
+          rt.revUi.selectedPinId = null;
+          const sel = AppStore.selection;
+          if (sel && sel.kind === 'pin' && sel.id === prevPinId) {
+            AppStore.clearSelection('review');
+          }
+        }
       }
       if (invalidated || reason === 'refresh-end' || reason === 'diff-end' ||
           reason === 'diff-start' || reason === 'review-updated' || reason === 'diff-cancelled') {

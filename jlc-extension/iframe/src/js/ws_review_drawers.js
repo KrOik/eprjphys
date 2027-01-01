@@ -76,23 +76,73 @@
       const rev = rt.currentReviewData();
       const pins = Array.isArray(rev.pins) ? rev.pins : [];
       const openPins = pins.filter((p) => p.status !== 'resolved').length;
+      const pinFilter = rt.revUi.pinStatusFilter || 'all';
+      const filteredPins = pins
+        .map((p, i) => ({ pin: p, idx: i + 1 }))
+        .filter(({ pin }) => {
+          if (pinFilter === 'open') return pin.status !== 'resolved';
+          if (pinFilter === 'resolved') return pin.status === 'resolved';
+          return true;
+        });
       const cl = Array.isArray(rev.checklist) ? rev.checklist : [];
       const clDone = cl.filter((c) => c.checked).length;
       const sigs = Array.isArray(rev.signoffs) ? rev.signoffs : [];
       const authorDefault = String(state.vcs.owner || 'human:engineer').trim() || 'human:engineer';
 
-      const pinsHtml = pins.length > 0
-        ? pins.map((p, i) => rt.renderPinCardHtml(p, i + 1)).join('')
-        : '<div class="ws-rev-ins-desc">尚无空间图钉批注。点击工具栏「图钉批注」并在画布任意坐标点击即可添加。</div>';
+      const pinFilters = [
+        { k: 'all', l: '全部' },
+        { k: 'open', l: '待处理' },
+        { k: 'resolved', l: '已解决' },
+      ];
+      const pinFilterBarHtml =
+        '<div class="ws-rev-pin-header">' +
+          '<h4>空间图钉批注（待处理 ' + openPins + ' / 共 ' + pins.length + '）</h4>' +
+          '<div class="ws-rev-chip-row" role="group" aria-label="图钉状态筛选">' +
+            pinFilters.map((f) =>
+              '<button type="button" class="ws-rev-chip' + (pinFilter === f.k ? ' active' : '') + '" data-pin-filter="' + f.k + '" aria-pressed="' + String(pinFilter === f.k) + '">' + f.l + '</button>'
+            ).join('') +
+          '</div>' +
+        '</div>' +
+        '<label class="ws-rev-chk ws-rev-hide-resolved-toggle">' +
+          '<input type="checkbox" id="wsRevHideResolvedPins"' + (rt.revUi.hideResolvedPins ? ' checked' : '') + '>' +
+          '<span>隐藏画布已解决图钉</span>' +
+        '</label>';
+
+      const pinsHtml = pins.length === 0
+        ? '<div class="ws-rev-ins-desc">尚无空间图钉批注。点击工具栏「图钉批注」并在画布任意坐标点击即可添加。</div>'
+        : (filteredPins.length > 0
+            ? filteredPins.map(({ pin, idx }) => rt.renderPinCardHtml(pin, idx)).join('')
+            : '<div class="ws-rev-ins-desc">当前筛选条件下无图钉批注。</div>');
 
       const clHtml = cl.length > 0
-        ? cl.map((item) =>
-            '<label class="ws-rev-checklist-item">' +
-              '<input type="checkbox" data-rev-chk="' + escapeHtml(item.item_id) + '"' + (item.checked ? ' checked' : '') + '>' +
-              '<span>' + escapeHtml(item.label || item.item_id) + '</span>' +
-            '</label>'
-          ).join('')
-        : '<div class="ws-rev-ins-desc">加载审查数据后将显示审查清单。</div>';
+        ? '<div class="ws-rev-checklist-list">' + cl.map((item) => {
+            const safeItemId = escapeHtml(item.item_id);
+            const itemLabel = item.label || item.item_id;
+            if (rt.revUi.editingChecklistId === item.item_id) {
+              return '<div class="ws-rev-checklist-row is-editing" data-chk-row="' + safeItemId + '">' +
+                '<input type="text" class="ws-rev-input" data-chk-rename-input="' + safeItemId + '" value="' + escapeHtml(itemLabel) + '" style="flex:1;">' +
+                '<button type="button" class="btn btn-xs btn-primary" data-chk-rename-save="' + safeItemId + '">保存</button>' +
+                '<button type="button" class="btn btn-xs" data-chk-rename-cancel="' + safeItemId + '">取消</button>' +
+              '</div>';
+            }
+            return '<div class="ws-rev-checklist-row" data-chk-row="' + safeItemId + '">' +
+              '<label class="ws-rev-checklist-item' + (item.checked ? ' is-checked' : '') + '">' +
+                '<input type="checkbox" data-rev-chk="' + safeItemId + '"' + (item.checked ? ' checked' : '') + '>' +
+                '<span>' + escapeHtml(itemLabel) + '</span>' +
+              '</label>' +
+              '<div class="ws-rev-checklist-actions">' +
+                '<button type="button" class="btn btn-xs ws-rev-icon-btn" data-chk-rename="' + safeItemId + '" title="重命名" aria-label="重命名">✎</button>' +
+                '<button type="button" class="btn btn-xs ws-rev-icon-btn ws-rev-btn-danger" data-chk-delete="' + safeItemId + '" title="删除" aria-label="删除">×</button>' +
+              '</div>' +
+            '</div>';
+          }).join('') + '</div>'
+        : '<div class="ws-rev-ins-desc">暂无审查清单项，可在下方新增自定义检查项。</div>';
+
+      const clAddHtml =
+        '<div class="ws-rev-inline-row ws-rev-chk-add-row">' +
+          '<input type="text" id="wsRevChecklistAddInput" class="ws-rev-input" placeholder="新增检查项…" style="flex:1;">' +
+          '<button type="button" class="btn btn-xs" id="wsRevChecklistAddBtn">添加</button>' +
+        '</div>';
 
       const sigsHtml = sigs.length > 0
         ? sigs.map((s) =>
@@ -108,18 +158,20 @@
 
       return '<div class="ws-rev-review-grid">' +
         '<div class="ws-rev-review-box">' +
-          '<h4>空间图钉批注（待处理 ' + openPins + ' / 共 ' + pins.length + '）</h4>' +
+          pinFilterBarHtml +
           pinsHtml +
         '</div>' +
         '<div class="ws-rev-review-box">' +
           '<h4>审查清单（' + clDone + ' / ' + cl.length + '）</h4>' +
           clHtml +
+          clAddHtml +
           '<h4 style="margin-top:8px;">' + rt.REVIEW_SIGNOFF_COPY.heading + '</h4>' +
           '<input type="text" id="wsRevSignoffAuthor" class="ws-rev-input" placeholder="' + rt.REVIEW_SIGNOFF_COPY.authorPlaceholder + '" value="' + escapeHtml(authorDefault) + '">' +
           '<input type="text" id="wsRevSignoffNote" class="ws-rev-input" placeholder="' + rt.REVIEW_SIGNOFF_COPY.notePlaceholder + '">' +
           '<div class="ws-rev-inline-row">' +
             '<button type="button" class="btn btn-xs btn-primary" id="wsRevSignoffApprove">批准 (Approve)</button>' +
             '<button type="button" class="btn btn-xs" id="wsRevSignoffChanges">退回修改 (Request Changes)</button>' +
+            '<button type="button" class="btn btn-xs" id="wsRevExportBundleBtn">导出审查包</button>' +
             '<label class="btn btn-xs" style="cursor:pointer;">导入离线审查包<input type="file" id="wsRevImportBundleInput" accept=".json,application/json" style="display:none;"></label>' +
           '</div>' +
           '<h4 style="margin-top:6px;">签核历史</h4>' +
@@ -261,6 +313,7 @@
             });
       }
       if (rt.revUi.activeTab === 'ecn') return renderEcnDrawerHtml(diff);
+      if (rt.revUi.activeTab === 'schematic') return rt.renderSchematicDrawerHtml(diff);
       if (rt.revUi.activeTab === 'physics') return renderPhysicsDrawerHtml(diff, ctx);
       if (rt.revUi.activeTab === 'reviews') return renderReviewsDrawerHtml();
       return renderBomDrawerHtml(diff);
@@ -316,6 +369,20 @@
           }, 120);
           return;
         }
+        if (input.id === 'wsRevSchSearch') {
+          rt.revUi.schQuery = input.value;
+          clearTimeout(rt.revUi.schSearchTimer);
+          const diff = vcsCurrentDiff();
+          rt.revUi.schSearchTimer = setTimeout(() => {
+            if (!diff || diff !== state.vcs.diffData || !input.isConnected || !body.contains(input)) return;
+            const focus = document.activeElement === input;
+            const start = input.selectionStart, end = input.selectionEnd;
+            body.innerHTML = rt.renderSchematicDrawerHtml(diff);
+            const next = body.querySelector('#wsRevSchSearch');
+            if (focus && next) { next.focus(); next.setSelectionRange(start, end); }
+          }, 100);
+          return;
+        }
         if (input.id === 'wsRevBomSearch') {
           rt.revUi.bomQuery = input.value;
           clearTimeout(rt.revUi.bomSearchTimer);
@@ -333,6 +400,19 @@
       });
       body.addEventListener('change', (ev) => {
         const target = ev.target;
+        if (target && target.id === 'wsRevSchSheet') {
+          clearTimeout(rt.revUi.schSearchTimer);
+          rt.revUi.schSheet = target.value || 'all';
+          const diff = vcsCurrentDiff();
+          if (diff) body.innerHTML = rt.renderSchematicDrawerHtml(diff);
+          const nextSel = body.querySelector('#wsRevSchSheet');
+          if (nextSel && typeof nextSel.focus === 'function') nextSel.focus();
+        }
+        if (target && target.id === 'wsRevHideResolvedPins') {
+          rt.revUi.hideResolvedPins = Boolean(target.checked);
+          rt.scheduleDraw();
+          return;
+        }
         if (target && target.hasAttribute && target.hasAttribute('data-rev-chk')) {
           const itemId = target.getAttribute('data-rev-chk');
           if (itemId) {
@@ -355,14 +435,75 @@
           target.value = '';
         }
       });
+      body.addEventListener('keydown', (ev) => {
+        const target = ev.target;
+        if (!target || !target.hasAttribute) return;
+        if (target.hasAttribute('data-pin-edit-input')) {
+          const pid = target.getAttribute('data-pin-edit-input');
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            if (pid) rt.savePinEdit(pid, target.value);
+          } else if (ev.key === 'Escape') {
+            ev.preventDefault();
+            rt.revUi.editingPinId = null;
+            body.innerHTML = renderReviewsDrawerHtml();
+          }
+          return;
+        }
+        if (target.hasAttribute('data-chk-rename-input')) {
+          const itemId = target.getAttribute('data-chk-rename-input');
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            if (itemId) rt.saveChecklistRename(itemId, target.value);
+          } else if (ev.key === 'Escape') {
+            ev.preventDefault();
+            rt.revUi.editingChecklistId = null;
+            body.innerHTML = renderReviewsDrawerHtml();
+          }
+          return;
+        }
+        if (target.id === 'wsRevChecklistAddInput' && ev.key === 'Enter') {
+          ev.preventDefault();
+          const text = target.value.trim();
+          if (text) {
+            target.value = '';
+            rt.handleAddChecklistItem(text);
+          }
+        }
+      });
       body.addEventListener('click', ev => {
-        const pinBtn = ev.target.closest('[data-pin-toggle],[data-pin-focus],[data-pin-reply-save],#wsRevSignoffApprove,#wsRevSignoffChanges');
+        const pinBtn = ev.target.closest(
+          '[data-pin-filter],[data-pin-toggle],[data-pin-focus],[data-pin-edit],[data-pin-edit-save],[data-pin-edit-cancel],[data-pin-delete],[data-pin-reply-save],' +
+          '[data-chk-rename],[data-chk-rename-save],[data-chk-rename-cancel],[data-chk-delete],#wsRevChecklistAddBtn,' +
+          '#wsRevExportBundleBtn,#wsRevSignoffApprove,#wsRevSignoffChanges'
+        );
         if (pinBtn && body.contains(pinBtn)) {
           ev.stopPropagation();
-          if (pinBtn.hasAttribute('data-pin-toggle')) {
+          if (pinBtn.hasAttribute('data-pin-filter')) {
+            rt.revUi.pinStatusFilter = pinBtn.getAttribute('data-pin-filter') || 'all';
+            body.innerHTML = renderReviewsDrawerHtml();
+          } else if (pinBtn.hasAttribute('data-pin-toggle')) {
             vcsSetReviewPinStatus(pinBtn.getAttribute('data-pin-toggle'), pinBtn.getAttribute('data-pin-next') || 'resolved');
           } else if (pinBtn.hasAttribute('data-pin-focus')) {
             rt.selectPinById(pinBtn.getAttribute('data-pin-focus'), true);
+          } else if (pinBtn.hasAttribute('data-pin-edit')) {
+            const pid = pinBtn.getAttribute('data-pin-edit');
+            if (pid) {
+              rt.revUi.editingPinId = pid;
+              body.innerHTML = renderReviewsDrawerHtml();
+              const inp = body.querySelector('[data-pin-edit-input="' + pid + '"]');
+              if (inp) { inp.focus(); inp.select(); }
+            }
+          } else if (pinBtn.hasAttribute('data-pin-edit-save')) {
+            const pid = pinBtn.getAttribute('data-pin-edit-save');
+            const inp = body.querySelector('[data-pin-edit-input="' + pid + '"]');
+            if (pid && inp) rt.savePinEdit(pid, inp.value);
+          } else if (pinBtn.hasAttribute('data-pin-edit-cancel')) {
+            rt.revUi.editingPinId = null;
+            body.innerHTML = renderReviewsDrawerHtml();
+          } else if (pinBtn.hasAttribute('data-pin-delete')) {
+            const pid = pinBtn.getAttribute('data-pin-delete');
+            if (pid) rt.handleDeletePin(pid);
           } else if (pinBtn.hasAttribute('data-pin-reply-save')) {
             const pid = pinBtn.getAttribute('data-pin-reply-save');
             const inp = body.querySelector('[data-pin-reply-input="' + pid + '"]');
@@ -371,6 +512,39 @@
               if (inp) inp.value = '';
               vcsReplyReviewPin(pid, text);
             }
+          } else if (pinBtn.hasAttribute('data-chk-rename')) {
+            const itemId = pinBtn.getAttribute('data-chk-rename');
+            if (itemId) {
+              rt.revUi.editingChecklistId = itemId;
+              body.innerHTML = renderReviewsDrawerHtml();
+              const inp = body.querySelector('[data-chk-rename-input="' + itemId + '"]');
+              if (inp) { inp.focus(); inp.select(); }
+            }
+          } else if (pinBtn.hasAttribute('data-chk-rename-save')) {
+            const itemId = pinBtn.getAttribute('data-chk-rename-save');
+            const inp = body.querySelector('[data-chk-rename-input="' + itemId + '"]');
+            if (itemId && inp) rt.saveChecklistRename(itemId, inp.value);
+          } else if (pinBtn.hasAttribute('data-chk-rename-cancel')) {
+            rt.revUi.editingChecklistId = null;
+            body.innerHTML = renderReviewsDrawerHtml();
+          } else if (pinBtn.hasAttribute('data-chk-delete')) {
+            const itemId = pinBtn.getAttribute('data-chk-delete');
+            if (itemId) {
+              if (rt.revUi.editingChecklistId === itemId) rt.revUi.editingChecklistId = null;
+              vcsDeleteReviewChecklistItem(itemId);
+            }
+          } else if (pinBtn.id === 'wsRevChecklistAddBtn') {
+            const inp = body.querySelector('#wsRevChecklistAddInput');
+            const text = inp ? inp.value.trim() : '';
+            if (text) {
+              if (inp) inp.value = '';
+              rt.handleAddChecklistItem(text);
+            }
+          } else if (pinBtn.id === 'wsRevExportBundleBtn') {
+            vcsExportReviewBundle({
+              baseLabel: rt.shortRef(state.vcs.diffBaseRef),
+              headLabel: rt.shortRef(state.vcs.diffHeadRef),
+            });
           } else if (pinBtn.id === 'wsRevSignoffApprove' || pinBtn.id === 'wsRevSignoffChanges') {
             const authorEl = body.querySelector('#wsRevSignoffAuthor');
             const noteEl = body.querySelector('#wsRevSignoffNote');
@@ -379,11 +553,28 @@
           }
           return;
         }
-        const el = ev.target.closest('#wsRevIsolateSearch,[data-ecn-sev],[data-bom-domain],[data-bom-kind],#wsRevExportBomCsv,#wsRevExportBomCsvAll,[data-open-physics],[data-cause-ecn],tr[data-ecn-id],tr[data-bom-ref]');
+        const el = ev.target.closest('#wsRevIsolateSearch,[data-ecn-sev],[data-sch-kind],[data-sch-locate],[data-bom-domain],[data-bom-kind],#wsRevExportBomCsv,#wsRevExportBomCsvAll,[data-open-physics],[data-cause-ecn],tr[data-ecn-id],tr[data-sch-id],tr[data-bom-ref]');
         if (!el || !body.contains(el)) return;
         const diff = vcsCurrentDiff();
         const tblCtrl = typeof PhysicsTableController !== 'undefined' ? PhysicsTableController : null;
-        if (el.id === 'wsRevIsolateSearch') {
+        if (el.hasAttribute('data-sch-locate')) {
+          ev.stopPropagation();
+          rt.locateSchematicItemInEda(el.getAttribute('data-sch-locate'));
+        } else if (el.hasAttribute('data-sch-kind')) {
+          clearTimeout(rt.revUi.schSearchTimer);
+          const kind = el.getAttribute('data-sch-kind') || 'all';
+          rt.revUi.schKind = kind;
+          const rerender = () => {
+            if (diff) body.innerHTML = rt.renderSchematicDrawerHtml(diff);
+          };
+          if (tblCtrl && typeof tblCtrl.preserveFocus === 'function') {
+            tblCtrl.preserveFocus(body, '[data-sch-kind="' + kind + '"]', rerender);
+          } else {
+            rerender();
+          }
+        } else if (el.hasAttribute('data-sch-id')) {
+          rt.selectSchematicItemById(el.getAttribute('data-sch-id'), true);
+        } else if (el.id === 'wsRevIsolateSearch') {
           const iso = rt.ensureIsolationState();
           if (iso.active && iso.source === 'search') {
             iso.active = false;

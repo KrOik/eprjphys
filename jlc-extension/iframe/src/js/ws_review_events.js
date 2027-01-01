@@ -105,7 +105,11 @@
       const applyDiffMode = (nextMode, activeBtn, preserveFocus) => {
         const d = rt.resolveDeps();
         const prevMode = d.state.vcs.diffMode || 'overlay';
-        d.AppStore.patchVcs({ diffMode: nextMode });
+        const modePatch = { diffMode: nextMode };
+        if (nextMode === 'blink' && BlinkUtils.prefersReducedMotion()) {
+          modePatch.blinkPlaying = false;
+        }
+        d.AppStore.patchVcs(modePatch);
         rt.revUi.invalidateRects?.();
         if ((prevMode === 'side-by-side') !== (nextMode === 'side-by-side')) {
           if (nextMode !== 'blink') rt.stopBlinkLoop();
@@ -139,8 +143,12 @@
         if (swipeHandle) swipeHandle.classList.toggle('show', nextMode === 'swipe' && hasDiff);
         const modeStatus = panel.querySelector('#wsRevModeStatus');
         if (modeStatus) modeStatus.textContent = '模式 ' + nextMode.toUpperCase();
-        if (nextMode === 'blink') rt.startBlinkLoop();
-        else rt.stopBlinkLoop();
+        if (nextMode === 'blink') {
+          rt.syncBlinkControls(panel);
+          rt.startBlinkLoop();
+        } else {
+          rt.stopBlinkLoop();
+        }
         rt.scheduleDraw();
       };
       panel.querySelectorAll('[data-rev-mode]').forEach((btn) => {
@@ -191,20 +199,30 @@
         });
       }
 
+      rt.bindBlinkEnvListeners();
+
       const blinkToggle = panel.querySelector('#wsRevBlinkToggle');
       if (blinkToggle) {
         blinkToggle.addEventListener('click', () => {
           const nextPlaying = !state.vcs.blinkPlaying;
           rt.resolveDeps().AppStore.patchVcs({ blinkPlaying: nextPlaying }, { silent: true });
-          blinkToggle.textContent = nextPlaying ? '暂停' : '播放';
+          rt.syncBlinkControls(panel);
           if (nextPlaying) rt.startBlinkLoop();
           else rt.stopBlinkLoop();
+        });
+      }
+      const blinkStep = panel.querySelector('#wsRevBlinkStep');
+      if (blinkStep) {
+        blinkStep.addEventListener('click', () => {
+          rt.stepBlinkFrame();
         });
       }
       const blinkHz = panel.querySelector('#wsRevBlinkHz');
       if (blinkHz) {
         blinkHz.addEventListener('input', () => {
-          rt.resolveDeps().AppStore.patchVcs({ blinkHz: parseFloat(blinkHz.value) || 1.5 }, { silent: true });
+          const clampedHz = BlinkUtils.clampBlinkHz(blinkHz.value);
+          rt.resolveDeps().AppStore.patchVcs({ blinkHz: clampedHz }, { silent: true });
+          rt.syncBlinkControls(panel);
         });
       }
 
@@ -230,28 +248,31 @@
       }
       const diffOnlyBtn = panel.querySelector('#wsRevDiffOnly');
       if (diffOnlyBtn) {
+        EDS.syncToggleButton(diffOnlyBtn, Boolean(state.vcs.diffOnly));
         diffOnlyBtn.addEventListener('click', () => {
           const nextDiffOnly = !state.vcs.diffOnly;
           rt.resolveDeps().AppStore.patchVcs({ diffOnly: nextDiffOnly });
-          diffOnlyBtn.classList.toggle('active', nextDiffOnly);
+          EDS.syncToggleButton(diffOnlyBtn, nextDiffOnly);
           rt.invalidateOffscreenCaches(false);
           rt.scheduleDraw();
         });
       }
       const labelsBtn = panel.querySelector('#wsRevLabels');
       if (labelsBtn) {
+        EDS.syncToggleButton(labelsBtn, Boolean(rt.revUi.showLabels));
         labelsBtn.addEventListener('click', () => {
           rt.revUi.showLabels = !rt.revUi.showLabels;
-          labelsBtn.classList.toggle('active', rt.revUi.showLabels);
+          EDS.syncToggleButton(labelsBtn, rt.revUi.showLabels);
           rt.invalidateOffscreenCaches(false);
           rt.scheduleDraw();
         });
       }
       const pinModeBtn = panel.querySelector('#wsRevPinMode');
       if (pinModeBtn) {
+        EDS.syncToggleButton(pinModeBtn, Boolean(rt.revUi.pinMode));
         pinModeBtn.addEventListener('click', () => {
           rt.revUi.pinMode = !rt.revUi.pinMode;
-          pinModeBtn.classList.toggle('active', rt.revUi.pinMode);
+          EDS.syncToggleButton(pinModeBtn, rt.revUi.pinMode);
           const stageEl = panel.querySelector('#wsRevStage');
           if (stageEl) stageEl.classList.toggle('pin-mode', rt.revUi.pinMode);
           if (!rt.revUi.pinMode) {
