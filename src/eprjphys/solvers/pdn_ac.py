@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import re
 from collections import OrderedDict
 from contextlib import nullcontext
 from threading import RLock
@@ -15,13 +14,23 @@ from scipy.sparse.linalg import splu
 from scipy.spatial import cKDTree
 
 from eprjphys.core.capacitor_derating import is_non_mlcc_dielectric, resolve_capacitor_derating
+from eprjphys.core.component_catalog import is_capacitor_component
 from eprjphys.core.component_models import CapacitorModelSpec
 from eprjphys.core.passive_fields import capacitor_fields
 from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.core.power_components import supply_contacts
 from eprjphys.core.spice_passive import parse_spice
 from eprjphys.core.touchstone import parse_touchstone
-from eprjphys.core.units import CU_SIGMA_20C, NOMINAL_1OZ_COPPER_M
+from eprjphys.core.units import (
+    CU_SIGMA_20C,
+    NOMINAL_1OZ_COPPER_M,
+)
+from eprjphys.core.units import (
+    EPS0 as _EPS0,
+)
+from eprjphys.core.units import (
+    MU0 as _MU0,
+)
 
 from .dc_contacts import effective_radius_mm
 from .gnd_decap_helpers import (
@@ -45,17 +54,6 @@ from .pdn_transient import step_response
 from .power_tree import diode_for, terminals
 from .return_planes import SheetCoupling
 
-_MU0 = 1.25663706212e-6
-_EPS0 = 8.8541878128e-12
-_CAP_REF_RE = re.compile(r"^C\d+[A-Z]?$", re.I)
-_NON_CAP_C_REF_RE = re.compile(
-    r"^(?:CN|CON|CONN|CARD|CH|CLK|COM|CPU|CRYS|CAP)\d*$", re.I
-)
-_NON_CAP_FP_RE = re.compile(
-    r"(?:^|[\s_./-])(?:CONN|HDR|HEADER|WAFER|AUDIO|JACK|USB|RJ45|TF-|FPC|FFC|"
-    r"R0201|R0402|R0603|R0805|R1206|R2512|RES|IND|SOD|SOT|QFN|QFP|SOIC|SOP|DIP)(?:$|[\s_./\d-])",
-    re.I,
-)
 _CACHE_LOCK = RLock()
 _AC_GRID_CACHE: OrderedDict[tuple[int, float], tuple[object, BoardDiscretization]] = OrderedDict()
 _RAIL_CU_CACHE: OrderedDict[tuple, tuple[object, object, dict[str, int], int, np.ndarray, dict]] = (
@@ -65,16 +63,15 @@ _RAIL_CU_CACHE: OrderedDict[tuple, tuple[object, object, dict[str, int], int, np
 
 def _is_capacitor_component(ref: str, comp) -> bool:
     """Return True for standard `C1` and named capacitors (`CL1`, `CR2`, `CE1`), excluding connectors/resistors."""
-    if comp is None or comp.dnp or _NON_CAP_C_REF_RE.match(ref):
-        return False
-    if _CAP_REF_RE.match(ref):
-        return True
-    if not ref.upper().startswith("C"):
-        return False
-    fp_txt = (comp.footprint_name or comp.footprint or "").strip()
-    if fp_txt and _NON_CAP_FP_RE.search(fp_txt):
-        return False
-    return capacitor_fields(comp).nominal is not None
+    return is_capacitor_component(
+        ref,
+        comp,
+        allow_unannotated=False,
+        allow_safety_cx=True,
+        exclude_dnp=True,
+        require_component=True,
+        has_capacitance=lambda c: capacitor_fields(c).nominal is not None,
+    )
 
 
 def _get_ac_discretization(
