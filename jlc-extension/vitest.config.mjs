@@ -120,6 +120,8 @@ const groups = {
       'formatRunningEngineVersion', 'computeSha256Hex', 'verifyBundledArchiveBuffer',
       'evaluateEngineUpgradeNeed', 'bridgeRequest', 'normalizeError', 'setConnStatus',
       'showBanner', 'showErrorBanner', 'hideBanner', 'buildSanitizedDiagnosticReport',
+      'buildSanitizedDiagnosticBundle', 'buildDiagnosticIssueUrl', 'openExternalIssueUrl',
+      'exportDiagnosticBundle', 'DIAGNOSTIC_ISSUE_URL', 'MAX_ISSUE_URL_CHARS',
       'sanitizeDiagnosticText', 'TRANSIENT_RETRY_ERROR_CODES', 'MAX_DIAGNOSTIC_DETAIL_CHARS',
       'hasPendingBridgeWork', 'state', 'VaultSecurity', 'initBridgeUrl',
       'getValidatedBridgeBase', 'confirmAndApplyBridgeUrl', 'parseEngineEndpointUrl',
@@ -197,15 +199,15 @@ const groups = {
   },
   'panel:teardown-viewport': {
     files: ['core_state', 'store', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
-      'pcb_canvas_engine', 'pcb_viewport', 'physics_heatmap', 'thermal_section', 'thermal_canvas'],
+      'pcb_canvas_engine', 'pcb_viewport', 'physics_heatmap', 'thermal_section', 'thermal_viewer_3d', 'thermal_canvas'],
     exports: ['Bus', 'state', 'PcbCanvasEngine', 'bindPcbViewport', 'getPcbCanvasEngine',
-      'bindCanvasLegend', 'createThermalSectionDrawer', 'createThermalCanvas'],
+      'bindCanvasLegend', 'createThermalSectionDrawer', 'createThermalViewer3D', 'createThermalCanvas'],
   },
   'panel:thermal-canvas': {
     files: ['core_state', 'store', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
-      'pcb_canvas_engine', 'pcb_viewport', 'thermal_section', 'thermal_canvas'],
+      'pcb_canvas_engine', 'pcb_viewport', 'thermal_section', 'thermal_viewer_3d', 'thermal_canvas'],
     exports: ['Bus', 'state', 'PcbCanvasEngine', 'getPcbCanvasEngine', 'setViewportScene',
-      'renderProbeFooter', 'createThermalSectionDrawer', 'createThermalCanvas'],
+      'renderProbeFooter', 'createThermalSectionDrawer', 'createThermalViewer3D', 'createThermalCanvas'],
   },
   'panel:teardown-topology': {
     files: ['core_state', 'store', 'topology_styles', 'topology_filters', 'topology_layout',
@@ -323,6 +325,19 @@ const groups = {
     files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine'],
     exports: ['PcbCanvasEngine'],
   },
+  'panel:dc-vectors': {
+    files: [
+      'core_state', 'store', 'components', 'router',
+      'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine',
+      'pcb_viewport', 'physics_heatmap_overlays', 'physics_heatmap', 'physics_standard',
+    ],
+    exports: [
+      'state', 'PcbCanvasEngine', 'PhysicsHeatmapOverlays', 'PhysicsPanel',
+      'samplePcbViewport', 'syncCurrentVectorsToggle', 'drawCurrentVectorsOverlay',
+    ],
+    private: ['populateMenu'],
+    mocks: ['scheduleHeatmapRender'],
+  },
   'panel:readiness': {
     files: [
       'core_state', 'store', 'components', 'menu_button', 'router', 'config_hot_reload',
@@ -353,13 +368,17 @@ const groups = {
       'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
       'vcs_client', 'ws_review',
     ],
-    exports: ['state', 'Router', 'AppStore', 'Bus', 'PcbCanvasRender'],
+    exports: ['state', 'Router', 'AppStore', 'Bus', 'PcbCanvasRender', 'BlinkUtils'],
     mocks: ['vcsCurrentDiff'],
     private: ['findSnapPoint', 'hitTestCanvas'],
   },
   'panel:review-bom-branches': {
     files: ['core_state', 'store', 'core_theme', 'components', 'router', 'table_controller', 'vcs_client', 'ws_versions', 'ws_review'],
-    exports: ['state', 'Router', 'AppStore', 'Bus', 'PhysicsTableController', 'vcsDiffKey'],
+    exports: [
+      'state', 'Router', 'AppStore', 'Bus', 'PhysicsTableController',
+      'VcsClient', 'normalizeBranchRef', 'resolveRefToCommit', 'formatRefFilenameSegment',
+      'vcsDiffKey', 'vcsSyncDiffState', 'vcsRefreshAll',
+    ],
     mocks: ['vcsCurrentDiff', 'downloadTextBlob', 'vcsDiffResultKey'],
     private: ['bindPair'],
   },
@@ -385,6 +404,7 @@ const groups = {
     ],
     exports: [
       'state', 'EDS', 'downloadTextBlob', 'PhysicsExport', 'exportPhysicsHeatmapPng',
+      'exportPhysicsHtmlReport', 'syncPhysicsCanvasExportButton',
       'renderRightPane', 'ThermalStudy',
     ],
     mocks: ['downloadTextBlob'],
@@ -412,7 +432,7 @@ const groups = {
     ],
     host: ['task_module.js'],
     exports: [
-      'LayerUtils', 'UnitUtils', 'EscapeUtils',
+      'LayerUtils', 'UnitUtils', 'EscapeUtils', 'BlinkUtils',
       'MIL_PER_MM', 'escapeHtml', 'formatLayerDisplay',
       'PcbCanvasPalette', 'PhysicsHeatmapOverlays',
       'AboutGeometryUtils', 'AboutPanelDrawingCutouts', 'AboutScalePreviewScene',

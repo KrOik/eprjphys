@@ -31,6 +31,9 @@ interface PanelTags {
   "btnCancelPanelModal": "button";
   "btnCancelSettingsDrawer": "button";
   "btnCanvasExportPng": "button";
+  "btnCanvasExportReport": "button";
+  "btnCanvasExportReportHtml": "button";
+  "btnCanvasExportReportPdf": "button";
   "btnCanvasFit": "button";
   "btnCanvasProbe": "button";
   "btnCanvasSearch": "button";
@@ -116,6 +119,12 @@ interface PanelTags {
   "btnGndTrialExit": "button";
   "btnGndTrialRun": "button";
   "btnGndTrialUndo": "button";
+  "btnHelpActiveWorkspace": "button";
+  "btnHelpBenchmarks": "button";
+  "btnHelpFullGuide": "button";
+  "btnHelpReplayGuide": "button";
+  "btnHelpReportIssue": "button";
+  "btnHelpShortcuts": "button";
   "btnInsPhyGoPatches": "button";
   "btnInsPhyLocate": "button";
   "btnInsRevFocus": "button";
@@ -151,6 +160,7 @@ interface PanelTags {
   "btnOfflineDemoConnect": "button";
   "btnOpenCal": "button";
   "btnOpenEngineDrawer": "button";
+  "btnOpenHelp": "button";
   "btnOpenPanelModal": "button";
   "btnOpenScalePreview": "button";
   "btnOpenSettings": "button";
@@ -415,6 +425,7 @@ interface PanelTags {
   "cfgWorkspaceModeHint": "p";
   "chkCalibrateVias": "input";
   "chkCoupled": "input";
+  "chkCurrentVectors": "input";
   "chkFieldContours": "input";
   "chkFltCmc": "input";
   "chkFltSeriesR": "input";
@@ -493,6 +504,10 @@ interface PanelTags {
   "edsConnectTitle": "h2";
   "edsContextBar": "header";
   "edsCtxCrumbs": "div";
+  "edsHelpActiveWorkspaceLabel": "span";
+  "edsHelpGrpDocs": "div";
+  "edsHelpGrpSupport": "div";
+  "edsHelpPopover": "div";
   "edsInspector": "aside";
   "edsInspectorBody": "div";
   "edsInspectorTitle": "span";
@@ -548,14 +563,17 @@ interface PanelTags {
   "engineCopyCodex": "button";
   "engineCopyCommand": "button";
   "engineCopyConfig": "button";
+  "engineCopyDiagnostics": "button";
   "engineCopyPip": "button";
   "engineCopyUv": "button";
   "engineCopyWheel": "button";
   "engineDiagnosticsDetails": "details";
+  "engineDiagnosticsHint": "p";
   "engineDownloadSkills": "button";
   "engineDownloadWheel": "button";
   "engineDrawer": "dialog";
   "engineEndpointDetails": "details";
+  "engineExportDiagnostics": "button";
   "engineHint": "p";
   "engineInstall": "button";
   "engineInstallGuide": "p";
@@ -572,6 +590,7 @@ interface PanelTags {
   "enginePanelSetup": "div";
   "enginePhase": "strong";
   "engineRepair": "button";
+  "engineReportIssue": "button";
   "engineRestart": "button";
   "engineRetry": "button";
   "engineSetup": "details";
@@ -827,11 +846,14 @@ interface PanelTags {
   "kpiCardJ": "div";
   "kpiCardTmax": "div";
   "layerTabs": "div";
+  "lblCurrentVectors": "label";
   "lblLockTempScale": "label";
   "leftRulerCanvas": "canvas";
   "legendMax": "span";
   "legendMin": "span";
   "legendPointer": "span";
+  "lnkShortcutsDocs": "a";
+  "lnkShortcutsIssues": "a";
   "mfCBomFields": "input";
   "mfCDnpNets": "input";
   "mfCEdge": "input";
@@ -882,6 +904,7 @@ interface PanelTags {
   "phyKpiStrip": "div";
   "phyKpiWaiting": "span";
   "phyProgressiveBar": "div";
+  "phyReportExportMenu": "div";
   "phySplitHandle": "div";
   "piAmbient": "input";
   "piGndNets": "input";
@@ -1074,6 +1097,15 @@ interface PanelTags {
   "tabCntRails": "span";
   "tabCntSplits": "span";
   "tabCntVias": "span";
+  "th3dCanvas": "canvas";
+  "th3dClipBar": "div";
+  "th3dClipX": "input";
+  "th3dClipY": "input";
+  "th3dClipZ": "input";
+  "th3dReadout": "div";
+  "th3dResetCam": "button";
+  "th3dWrap": "div";
+  "th3dZScale": "input";
   "thAdd": "select";
   "thAddChassis": "button";
   "thAddClamp": "button";
@@ -1111,6 +1143,9 @@ interface PanelTags {
   "thEmissivity": "input";
   "thExportDeratingSvg": "button";
   "thExportPng": "button";
+  "thExportReport": "button";
+  "thExportReportHtml": "button";
+  "thExportReportPdf": "button";
   "thExportTable": "button";
   "thFit": "button";
   "thFold": "button";
@@ -1147,6 +1182,7 @@ interface PanelTags {
   "thRadiation": "input";
   "thRank": "section";
   "thReadout": "span";
+  "thReportExportMenu": "div";
   "thReset": "button";
   "thResistanceStatus": "span";
   "thRestore": "button";
@@ -1170,6 +1206,7 @@ interface PanelTags {
   "thSectionMode1d": "button";
   "thSectionMode2d": "button";
   "thSectionPins": "div";
+  "thSectionSamples": "select";
   "thSectionToggle": "button";
   "thShowInspector": "button";
   "thShowSources": "button";
@@ -1186,6 +1223,7 @@ interface PanelTags {
   "thTransientSummary": "span";
   "thUseSuggested": "button";
   "thVias": "input";
+  "thView3dToggle": "button";
   "thWind": "input";
   "thWindBox": "label";
   "thermalStudy": "section";
@@ -1251,6 +1289,7 @@ interface PanelTags {
   "wsPanelReview": "section";
   "wsPanelSignoff": "section";
   "wsPanelVersions": "section";
+  "wsRevBlinkStep": "button";
   "wsRevBlinkToggle": "button";
   "wsRevCanvas": "canvas";
   "wsRevCanvasA": "canvas";

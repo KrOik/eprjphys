@@ -1847,9 +1847,150 @@
     }
   }
 
+  function getActiveHelpWorkspaceId() {
+    const rulesModal = $('rulesModalBackdrop');
+    if (rulesModal && (rulesModal.open || rulesModal.classList.contains('open') || rulesModal.hasAttribute('open'))) {
+      return 'rules';
+    }
+    if (typeof Router !== 'undefined' && Router && typeof Router.current === 'function') {
+      return Router.current() || 'physics';
+    }
+    return 'physics';
+  }
+
+  function openExternalHelpUrl(url) {
+    if (typeof EDS !== 'undefined' && EDS?.ExternalLinks && typeof EDS.ExternalLinks.openExternalUrl === 'function') {
+      return EDS.ExternalLinks.openExternalUrl(url);
+    }
+    try {
+      const parsed = new URL(String(url || '').trim());
+      if (parsed.protocol !== 'https:') return Promise.resolve({ ok: false, opened: false, copied: false });
+      const host = parsed.hostname.toLowerCase();
+      const allowed = host === 'eprjphys.netlify.app'
+        || (host === 'github.com' && (parsed.pathname === '/KrOik/eprjphys' || parsed.pathname.startsWith('/KrOik/eprjphys/')));
+      if (!allowed) return Promise.resolve({ ok: false, opened: false, copied: false });
+      const win = typeof window !== 'undefined' && typeof window.open === 'function'
+        ? window.open(parsed.href, '_blank', 'noopener,noreferrer')
+        : null;
+      return Promise.resolve({ ok: true, opened: Boolean(win), copied: false, href: parsed.href });
+    } catch (_err) {
+      return Promise.resolve({ ok: false, opened: false, copied: false });
+    }
+  }
+
+  function syncHelpMenuWorkspaceItem() {
+    const item = $('btnHelpActiveWorkspace');
+    const labelEl = $('edsHelpActiveWorkspaceLabel');
+    if (!item) return;
+    const wsId = getActiveHelpWorkspaceId();
+    const guide = (typeof EDS !== 'undefined' && EDS?.ExternalLinks && typeof EDS.ExternalLinks.getWorkspaceGuide === 'function')
+      ? EDS.ExternalLinks.getWorkspaceGuide(wsId)
+      : { id: 'physics', label: '物理预检与电热分析', url: 'https://eprjphys.netlify.app/physics/heatmap-and-layers.html' };
+    const text = '当前工作空间：' + guide.label;
+    if (labelEl) labelEl.textContent = text;
+    else item.textContent = text;
+    item.setAttribute('data-help-url', guide.url);
+    item.setAttribute('data-help-workspace', guide.id);
+    item.title = text + '（打开在线指南）';
+  }
+
+  function setHelpPopoverOpen(open, opts) {
+    const popover = $('edsHelpPopover');
+    const btn = $('btnOpenHelp');
+    if (!popover || !btn) return false;
+    const next = Boolean(open);
+    if (next) syncHelpMenuWorkspaceItem();
+    if (typeof EDS !== 'undefined' && EDS?.MenuButton) {
+      if (next) return EDS.MenuButton.open(popover, btn, opts);
+      EDS.MenuButton.close(popover, opts);
+      return false;
+    }
+    const wasOpen = !popover.hidden;
+    if (wasOpen === next) return wasOpen;
+    popover.hidden = !next;
+    btn.setAttribute('aria-expanded', next ? 'true' : 'false');
+    if (!next && opts && opts.restoreFocus && popover.contains(document.activeElement)) {
+      btn.focus({ preventScroll: true });
+    }
+    return next;
+  }
+
+  function isHelpPopoverOpen() {
+    const popover = $('edsHelpPopover');
+    if (popover && typeof EDS !== 'undefined' && EDS?.MenuButton) {
+      return EDS.MenuButton.isOpen(popover);
+    }
+    return Boolean(popover && !popover.hidden);
+  }
+
+  function replayQuickTourFromChrome(trigger) {
+    if (typeof Router !== 'undefined' && Router && typeof Router.current === 'function' && Router.current() !== 'physics' && typeof Router.navigate === 'function') {
+      Router.navigate('physics', { trigger: trigger || 'help_guide' });
+    }
+    if (typeof showPhysicsGuide === 'function') {
+      showPhysicsGuide(true);
+    }
+  }
+
+  function bindHelpMenu() {
+    const btn = $('btnOpenHelp');
+    const popover = $('edsHelpPopover');
+    if (!btn || !popover) return;
+    syncHelpMenuWorkspaceItem();
+    const handleMenuClick = (ev) => {
+      const target = ev.target instanceof Element ? ev.target.closest('[role="menuitem"]') : null;
+      if (!target || !popover.contains(target)) return;
+      const action = target.getAttribute('data-help-action') || '';
+      const url = target.getAttribute('data-help-url') || '';
+      setHelpPopoverOpen(false);
+      if (action === 'shortcuts') {
+        openShortcutsDialog();
+        return;
+      }
+      if (action === 'replay_guide') {
+        replayQuickTourFromChrome('help_menu');
+        return;
+      }
+      if (url) {
+        void openExternalHelpUrl(url);
+      }
+    };
+    if (typeof EDS !== 'undefined' && EDS?.MenuButton) {
+      EDS.MenuButton.configure(popover, {
+        trigger: btn,
+        visibility: 'hidden',
+        onOpen: () => syncHelpMenuWorkspaceItem(),
+      });
+      if (!popover.dataset.helpBound) {
+        popover.dataset.helpBound = '1';
+        popover.addEventListener('click', handleMenuClick);
+      }
+    } else if (!popover.dataset.helpBound) {
+      popover.dataset.helpBound = '1';
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        setHelpPopoverOpen(!isHelpPopoverOpen());
+      });
+      popover.addEventListener('click', handleMenuClick);
+      document.addEventListener('pointerdown', (ev) => {
+        if (!isHelpPopoverOpen()) return;
+        const target = ev.target;
+        if (target instanceof Node && (popover.contains(target) || btn.contains(target))) return;
+        setHelpPopoverOpen(false);
+      }, true);
+    }
+    if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
+      Bus.on('navigate', () => {
+        syncHelpMenuWorkspaceItem();
+        if (isHelpPopoverOpen()) setHelpPopoverOpen(false);
+      });
+    }
+  }
+
   function bindShellChrome() {
     bindReturnToPcb();
     bindToolsLauncher();
+    bindHelpMenu();
     // Rail workspace navigation
     const rail = $('edsRail');
     if (rail) {
@@ -1910,6 +2051,11 @@
         if (settingsBd && settingsBd.classList.contains('open')) {
           ev.preventDefault();
           void requestCloseSettingsDrawer();
+          return;
+        }
+        if (isHelpPopoverOpen()) {
+          ev.preventDefault();
+          setHelpPopoverOpen(false, { restoreFocus: true });
           return;
         }
         if (isToolsPopoverOpen()) {
@@ -2095,12 +2241,7 @@
     if ($('btnShortcutsReplayGuide')) {
       $('btnShortcutsReplayGuide').addEventListener('click', () => {
         closeShortcutsDialog();
-        if (typeof Router !== 'undefined' && Router && typeof Router.current === 'function' && Router.current() !== 'physics' && typeof Router.navigate === 'function') {
-          Router.navigate('physics', { trigger: 'shortcuts_guide' });
-        }
-        if (typeof showPhysicsGuide === 'function') {
-          showPhysicsGuide(true);
-        }
+        replayQuickTourFromChrome('shortcuts_guide');
       });
     }
     if ($('edsShortcutsDialog')) {
@@ -2109,6 +2250,13 @@
         EDS.DialogFocus.configure(shortcutsDlg, 'btnDismissShortcutsDialog', 'btnOpenShortcuts', closeShortcutsDialog, { visibility: 'class' });
       }
       shortcutsDlg.addEventListener('click', (ev) => {
+        const extLink = ev.target instanceof Element ? ev.target.closest('a[data-ext-url]') : null;
+        if (extLink) {
+          ev.preventDefault();
+          const url = extLink.getAttribute('data-ext-url') || extLink.getAttribute('href') || '';
+          if (url) void openExternalHelpUrl(url);
+          return;
+        }
         if (ev.target === shortcutsDlg) closeShortcutsDialog();
       });
       shortcutsDlg.addEventListener('cancel', (ev) => {

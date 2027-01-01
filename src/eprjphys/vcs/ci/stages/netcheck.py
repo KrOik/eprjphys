@@ -46,7 +46,13 @@ def _archive_diagnosis(ctx: CiRunContext, schematic: Any) -> dict[str, Any]:
         }
     from eprjphys.adapters.jlc_schematic import diagnose_archive_schematic_absence
 
-    arc_diag = diagnose_archive_schematic_absence(ctx.board_path if ctx.is_jlc_container else None)
+    is_kicad_path = (
+        ctx.board_path is not None
+        and ctx.board_path.suffix.lower() in {".kicad_pcb", ".kicad_pro"}
+    )
+    arc_diag = diagnose_archive_schematic_absence(
+        ctx.board_path if (ctx.is_jlc_container or is_kicad_path) else None
+    )
     sch_diag = {
         **arc_diag,
         **(dict(ctx.host_schematic_diag) if ctx.host_schematic_diag else {}),
