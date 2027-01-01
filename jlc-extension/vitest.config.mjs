@@ -94,7 +94,7 @@ const groups = {
   },
   'panel:thermal': {
     files: ['core_state', 'shell_chrome', 'intent_presets', 'physics_intent', 'physics_heatmap_overlays', 'physics_thermal'],
-    exports: ['state', 'ThermalStudy', 'PhysicsHeatmapOverlays', 'devicePowerOrigin', 'applyIntentResponseToState',
+    exports: ['state', 'ThermalStudy', 'SeriesStyles', 'PhysicsHeatmapOverlays', 'devicePowerOrigin', 'applyIntentResponseToState',
       'buildIntentPayloadForSave', 'getActiveBoundaryOverrides', 'renderConditionsChip',
       'renderRoleEditor', 'saveIntentToBridge'],
     mocks: ['renderIntentDrawer', 'renderDevicePowerEditor'],
@@ -189,7 +189,7 @@ const groups = {
   'panel:thermal-canvas': {
     files: ['core_state', 'store', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
       'pcb_canvas_engine', 'pcb_viewport', 'thermal_section', 'thermal_canvas'],
-    exports: ['Bus', 'state', 'PcbCanvasEngine', 'getPcbCanvasEngine', 'setViewportScene',
+    exports: ['Bus', 'state', 'SeriesStyles', 'PcbCanvasEngine', 'getPcbCanvasEngine', 'setViewportScene',
       'renderProbeFooter', 'createThermalSectionDrawer', 'createThermalCanvas'],
   },
   'panel:teardown-topology': {
@@ -435,7 +435,11 @@ export default defineConfig({
       const needsShortcuts = [
         'components', 'shell_chrome', 'rules_config', 'pcb_canvas_engine', 'ws_review',
       ].some(name => group.files.includes(name));
+      const needsSeriesStyles = [
+        'gnd_charts', 'thermal_section', 'physics_thermal',
+      ].some(name => group.files.includes(name));
       const wanted = [...group.files];
+      if (needsSeriesStyles && !wanted.includes('series_styles')) wanted.unshift('series_styles');
       if (needsShortcuts && !wanted.includes('shortcuts')) wanted.unshift('shortcuts');
       if (needsCoreUtils && !wanted.includes('core_utils')) wanted.unshift('core_utils');
       if (needsProtocol && !wanted.includes('bridge_protocol')) wanted.unshift('bridge_protocol');

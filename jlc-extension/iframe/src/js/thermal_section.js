@@ -196,7 +196,10 @@
         del.className = 'th-pin-del';
         del.title = '移除固定测点 ' + pin.name;
         del.setAttribute('aria-label', '移除固定测点 ' + pin.name);
-        del.textContent = '×';
+        const delGlyph = document.createElement('span');
+        delGlyph.setAttribute('aria-hidden', 'true');
+        delGlyph.textContent = '×';
+        del.appendChild(delGlyph);
         del.onclick = () => {
           if (typeof cfg.onRemovePin === 'function') cfg.onRemovePin(pin.id);
         };
@@ -205,6 +208,42 @@
         return chip;
       });
       bar.replaceChildren(...nodes);
+    }
+
+    function renderSectionLegend(slice, viewMode) {
+      const legendEl = $('thSectionLegend');
+      if (!legendEl) return;
+      if (!slice || !Array.isArray(slice.layers) || !slice.layers.length || slice.minTempC === null || slice.maxTempC === null) {
+        legendEl.hidden = true;
+        legendEl.textContent = '尚未选取 A、B 剖面线段，使用差分探针 (M) 在板面选取两点后生成温度剖面。';
+        return;
+      }
+      const is1d = viewMode === '1d' || slice.layers.length < 2;
+      if (!is1d) {
+        legendEl.hidden = true;
+        legendEl.textContent = '2D Z向温度截面 A→B ' + slice.lengthMm.toFixed(2) + ' mm，共 ' +
+          slice.layers.length + ' 层，温度范围 ' + slice.minTempC.toFixed(1) + ' ~ ' + slice.maxTempC.toFixed(1) + ' °C。';
+        return;
+      }
+      legendEl.hidden = false;
+      const ss = typeof SeriesStyles !== 'undefined' && SeriesStyles ? SeriesStyles : null;
+      const nodes = slice.layers.map((layerRow, li) => {
+        const isActive = !activeLayer || layerRow.layer === activeLayer;
+        const item = document.createElement('span');
+        item.className = 'th-lg-item' + (isActive ? ' is-active' : '');
+        item.dataset.layer = layerRow.layer;
+        if (ss) {
+          const swatchWrap = document.createElement('span');
+          swatchWrap.innerHTML = ss.legendSwatchSvg(li, { inlineStyle: true });
+          const svg = swatchWrap.firstElementChild;
+          if (svg) item.appendChild(svg);
+        }
+        const text = document.createElement('span');
+        text.textContent = 'L' + (li + 1) + ' ' + layerRow.layer + ' (Z ' + layerRow.zMm.toFixed(2) + ' mm)';
+        item.appendChild(text);
+        return item;
+      });
+      legendEl.replaceChildren(...nodes);
     }
 
     function draw() {
@@ -229,6 +268,7 @@
         }
       }
       renderPinsBar();
+      renderSectionLegend(lastSlice, mode);
       if (!open || !drawer || drawer.hidden || !canvas) return;
       const ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
       if (!ctx) return;
@@ -283,10 +323,29 @@
           ctx.fillText(tv.toFixed(1) + '°', padL - 6, y);
         }
 
-        const palette = [th.accent, th.warn, 'rgb(82, 232, 152)', 'rgb(192, 132, 252)', 'rgb(248, 113, 113)'];
+        const ss = typeof SeriesStyles !== 'undefined' && SeriesStyles ? SeriesStyles : null;
+        const cs = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function' && typeof document !== 'undefined' && document.documentElement
+          ? window.getComputedStyle(document.documentElement)
+          : null;
+        const fallbackTokens = ['--series-1', '--series-2', '--series-3', '--series-4', '--series-5', '--series-6'];
+        const fallbackDashes = [[], [6, 3], [2, 2], [8, 3, 2, 3], [10, 3], [4, 2, 2, 2]];
+        const fallbackMarkers = ['circle', 'square', 'diamond', 'triangle', 'circle', 'square'];
         for (let li = 0; li < lastSlice.layers.length; li += 1) {
           const layerRow = lastSlice.layers[li];
           const isActive = !activeLayer || layerRow.layer === activeLayer;
+          const style = ss
+            ? ss.getStyle(li)
+            : {
+                token: fallbackTokens[li % fallbackTokens.length],
+                cssVar: 'var(' + fallbackTokens[li % fallbackTokens.length] + ')',
+                dashArray: fallbackDashes[li % fallbackDashes.length],
+                marker: fallbackMarkers[li % fallbackMarkers.length],
+              };
+          const resolved = ss
+            ? ss.resolveColor(li, cs)
+            : ((cs ? cs.getPropertyValue(style.token).trim() : '') || style.cssVar);
+          const validPts = [];
+          ctx.save();
           ctx.beginPath();
           let started = false;
           for (let k = 0; k < layerRow.tempC.length; k += 1) {
@@ -297,6 +356,7 @@
             }
             const x = padL + (plotW * k) / Math.max(1, layerRow.tempC.length - 1);
             const y = padT + plotH * (1 - clamp((v - tMin) / Math.max(1e-6, tMax - tMin), 0, 1));
+            validPts.push({ x, y });
             if (!started) {
               ctx.moveTo(x, y);
               started = true;
@@ -304,11 +364,35 @@
               ctx.lineTo(x, y);
             }
           }
-          ctx.strokeStyle = palette[li % palette.length];
+          if (typeof ctx.setLineDash === 'function') {
+            ctx.setLineDash(style.dashArray);
+          }
+          ctx.strokeStyle = resolved;
           ctx.lineWidth = isActive ? 2.2 : 1.2;
           ctx.globalAlpha = isActive ? 1.0 : 0.65;
           ctx.stroke();
-          ctx.globalAlpha = 1.0;
+          ctx.restore();
+
+          if (validPts.length) {
+            const markerCount = Math.min(6, validPts.length);
+            ctx.save();
+            ctx.globalAlpha = isActive ? 1.0 : 0.75;
+            for (let m = 0; m < markerCount; m += 1) {
+              const ptIdx = markerCount === 1
+                ? 0
+                : Math.round((m * (validPts.length - 1)) / (markerCount - 1));
+              const pt = validPts[ptIdx];
+              if (ss) {
+                ss.drawCanvasMarker(ctx, style.marker, pt.x, pt.y, isActive ? 3.4 : 2.6, resolved, th.bg);
+              } else {
+                ctx.beginPath();
+                ctx.fillStyle = resolved;
+                ctx.arc(pt.x, pt.y, isActive ? 3.4 : 2.6, 0, Math.PI * 2);
+                ctx.fill();
+              }
+            }
+            ctx.restore();
+          }
         }
       } else {
         // 2D T(s, z) cross-section at true physical layer_z_mm spacing

@@ -1117,6 +1117,7 @@ interface PanelTags {
   "thInitialTempC": "input";
   "thInitialTempWrap": "label";
   "thInspectorFold": "button";
+  "thInspectorPanel": "aside";
   "thJoule": "input";
   "thLayer": "select";
   "thList": "div";
@@ -1158,6 +1159,7 @@ interface PanelTags {
   "thSectionClose": "button";
   "thSectionDrawer": "div";
   "thSectionExportCsv": "button";
+  "thSectionLegend": "div";
   "thSectionMeta": "span";
   "thSectionMode1d": "button";
   "thSectionMode2d": "button";
@@ -1168,6 +1170,7 @@ interface PanelTags {
   "thSnapshots": "input";
   "thSolve": "button";
   "thSourcesFold": "button";
+  "thSourcesPanel": "aside";
   "thStatus": "div";
   "thTabTransient": "button";
   "thTable": "div";
