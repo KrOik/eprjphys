@@ -745,7 +745,7 @@
         });
       } else if (!o.replayingUpload) {
         d.AppStore.patchBoard({ lastBoardSyncError: null });
-        if (data.workspace && st.vcs) d.AppStore.patchVcs({ editorPending: false });
+        if (data.workspace && st.vcs) d.AppStore.patchVcs({ editorPending: false, editorPendingCommitId: '' });
         if (typeof clearRecoveredBanner === 'function') {
           clearRecoveredBanner('board-sync');
           if (data.workspace) clearRecoveredBanner('editor-sync');

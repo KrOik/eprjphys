@@ -141,7 +141,7 @@ def test_jobs_list_endpoint_returns_error_code_error_summary_and_mine() -> None:
     server = BridgeServer(("127.0.0.1", 0))
     import threading
 
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         def _boom() -> None:

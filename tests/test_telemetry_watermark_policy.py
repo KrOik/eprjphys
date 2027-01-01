@@ -292,7 +292,7 @@ def test_http_bridge_telemetry_routes_and_request_instrumentation(
     tracker.set_privacy(enabled=True)
     server = BridgeServer("127.0.0.1", 0, quiet=True, telemetry_tracker=tracker)
     port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         base = f"http://127.0.0.1:{port}"

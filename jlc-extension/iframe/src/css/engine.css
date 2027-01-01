@@ -134,6 +134,13 @@
 #engineTechnical {
   white-space: pre-line;
   user-select: text;
+  padding: var(--sp-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--bg-recessed);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-body);
 }
 #engineJobs > strong {
   display: block;
@@ -207,6 +214,16 @@
 .engineEndpointHint {
   font-size: var(--fs-meta);
   color: var(--text-secondary);
+}
+.engineDiagActions {
+  margin-top: var(--sp-2);
+  gap: var(--sp-1);
+}
+.engineDiagHint {
+  margin: var(--sp-1) 0 var(--sp-2);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  user-select: text;
 }
 .engineDiagLog {
   font-size: var(--fs-meta);

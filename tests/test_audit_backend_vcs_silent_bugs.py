@@ -564,6 +564,7 @@ def test_bug07_metric_catalog_and_read_gate_classify_ci_and_review_regressions(
 # ---------------------------------------------------------------------------
 # Bug 8, 9, 10: Cache invalidation, impedance stackup_preset, and geometry_hash
 # ---------------------------------------------------------------------------
+@pytest.mark.integration
 def test_bug08_intent_post_invalidates_rail_solves_and_updates_loop_ground() -> None:
     outline = BoardOutline(exterior_mm=((0.0, 0.0), (20.0, 0.0), (20.0, 10.0), (0.0, 10.0)))
     board = BoardGeometry(
@@ -653,6 +654,7 @@ def test_bug08_intent_post_invalidates_rail_solves_and_updates_loop_ground() -> 
         srv.server_close()
 
 
+@pytest.mark.integration
 def test_bug09_impedance_endpoint_applies_intent_stackup_preset() -> None:
     presets_4l = [
         p.preset_id if hasattr(p, "preset_id") else p.id
@@ -738,6 +740,7 @@ def test_bug10_compute_geometry_hash_distinguishes_via_fill_arc_mid_and_stackup_
 # ---------------------------------------------------------------------------
 # Bug 11 & 12: Recheck/What-If ambient & thermal_env forwarding, coupled ROI temp, worker parity
 # ---------------------------------------------------------------------------
+@pytest.mark.integration
 def test_bug11_recheck_and_whatif_honor_intent_ambient_thermal_env_and_local_roi_temp() -> None:
     outline = BoardOutline(exterior_mm=((0.0, 0.0), (20.0, 0.0), (20.0, 10.0), (0.0, 10.0)))
     board = BoardGeometry(
@@ -875,6 +878,7 @@ def test_bug11_recheck_and_whatif_honor_intent_ambient_thermal_env_and_local_roi
         srv.server_close()
 
 
+@pytest.mark.integration
 def test_bug12_worker_isolation_heatmap_contract_health_level_and_loop_roi_fallback() -> None:
     outline = BoardOutline(exterior_mm=((0.0, 0.0), (20.0, 0.0), (20.0, 10.0), (0.0, 10.0)))
     board = BoardGeometry(

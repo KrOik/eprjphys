@@ -187,6 +187,16 @@
     let transientSnapIdx=-1;
     /** @type {ReturnType<typeof setInterval> | null} */
     let scrubPlayTimer=null;
+    let scrubRafId=0;
+    /** @type {number | null} */
+    let scrubPendingIdx=null;
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    let scrubSettleTimer=null;
+    let scrubActive=false;
+    let transientChartResult=null;
+    /** @type {string | null} */
+    let transientChartSelected=null;
+    const SCRUB_SETTLE_DELAY_MS=150;
     const isTransientMode = () => ($('thMode')?.value || 'steady') === 'transient';
     const fmtTimeS = sec => {
       if (!Number.isFinite(sec)) return '—';
@@ -247,15 +257,59 @@
         for (const d of enabled()) d.spec.waveform = { ...wf };
       }
     }
-    function stopScrubPlay() {
+    function cancelPendingScrub() {
+      if (scrubRafId) {
+        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(scrubRafId);
+        scrubRafId = 0;
+      }
+      scrubPendingIdx = null;
+      if (scrubSettleTimer !== null) {
+        clearTimeout(scrubSettleTimer);
+        scrubSettleTimer = null;
+      }
+    }
+    function scheduleScrubSettle() {
+      if (scrubSettleTimer !== null) clearTimeout(scrubSettleTimer);
+      scrubSettleTimer = setTimeout(() => {
+        scrubSettleTimer = null;
+        settleScrub();
+      }, SCRUB_SETTLE_DELAY_MS);
+    }
+    function settleScrub(explicitIdx) {
+      const hadPending = scrubActive || scrubRafId !== 0 || scrubSettleTimer !== null || scrubPendingIdx !== null;
+      const pendingIdx = scrubPendingIdx;
+      cancelPendingScrub();
+      scrubActive = false;
+      const snaps = result?.mode === 'transient' && Array.isArray(result.transient?.snapshots)
+        ? result.transient.snapshots
+        : [];
+      if (!snaps.length) return;
+      const rawIdx = explicitIdx != null ? explicitIdx : (pendingIdx != null ? pendingIdx : transientSnapIdx);
+      const clampedIdx = Math.max(0, Math.min(snaps.length - 1, Math.round(rawIdx)));
+      if (!hadPending && clampedIdx === transientSnapIdx) return;
+      setScrubIndex(clampedIdx, { scrubbing: false });
+    }
+    function stopScrubPlay(opts) {
+      const wasPlaying = scrubPlayTimer !== null;
+      const wasScrubbing = scrubActive;
       if (scrubPlayTimer !== null) {
         clearInterval(scrubPlayTimer);
         scrubPlayTimer = null;
       }
+      cancelPendingScrub();
+      scrubActive = false;
       const playBtn = $('thScrubPlay');
       if (playBtn) {
         playBtn.setAttribute('aria-pressed', 'false');
         playBtn.textContent = '▶ 播放';
+      }
+      if ((!opts || opts.settle !== false) && (wasPlaying || wasScrubbing)) {
+        const snaps = result?.mode === 'transient' && Array.isArray(result.transient?.snapshots)
+          ? result.transient.snapshots
+          : [];
+        if (snaps.length) {
+          setScrubIndex(transientSnapIdx >= 0 ? transientSnapIdx : snaps.length - 1, { scrubbing: false });
+        }
       }
     }
     function activeCanvasResult() {
@@ -294,7 +348,7 @@
         : [];
       bar.hidden = snaps.length === 0;
       if (!snaps.length) {
-        stopScrubPlay();
+        stopScrubPlay({ settle: false });
         return;
       }
       const idx = transientSnapIdx >= 0 && transientSnapIdx < snaps.length ? transientSnapIdx : snaps.length - 1;
@@ -312,15 +366,46 @@
         lbl.textContent = 't = ' + fmtTimeS(snap.time_s) + ' · 峰值 ' + temp(snap.peak_temp_c) + ' · 帧 ' + (idx + 1) + '/' + snaps.length;
       }
     }
-    function setScrubIndex(nextIdx) {
+    function updateTransientPlayhead() {
+      if (table !== 'transient') return false;
+      if (!result || transientChartResult !== result || transientChartSelected !== (selected || null)) {
+        return false;
+      }
+      const tableEl = $('thTable');
+      const svg = tableEl ? /** @type {SVGElement | null} */ (tableEl.querySelector('.th-transient-svg')) : null;
+      if (!svg) return false;
+      const cursor = svg.querySelector('.th-transient-cursor');
+      if (!cursor) return false;
+      const snaps = result.mode === 'transient' && Array.isArray(result.transient?.snapshots)
+        ? result.transient.snapshots
+        : [];
+      if (!snaps.length) return false;
+      const idx = Math.max(0, Math.min(snaps.length - 1, transientSnapIdx >= 0 ? transientSnapIdx : snaps.length - 1));
+      const snap = snaps[idx];
+      if (!snap || !Number.isFinite(snap.time_s)) return false;
+      const tMin = Number(svg.dataset.tMin);
+      const tMax = Number(svg.dataset.tMax);
+      const plotL = Number(svg.dataset.plotLeft);
+      const plotW = Number(svg.dataset.plotWidth);
+      if (!Number.isFinite(tMin) || !Number.isFinite(tMax) || !(tMax > tMin)
+        || !Number.isFinite(plotL) || !Number.isFinite(plotW) || !(plotW > 0)) {
+        return false;
+      }
+      const xStr = (plotL + ((snap.time_s - tMin) / (tMax - tMin)) * plotW).toFixed(1);
+      cursor.setAttribute('x1', xStr);
+      cursor.setAttribute('x2', xStr);
+      return true;
+    }
+    function setScrubIndex(nextIdx, opts) {
       const snaps = result?.mode === 'transient' && Array.isArray(result.transient?.snapshots)
         ? result.transient.snapshots
         : [];
       if (!snaps.length) return;
+      const scrubbing = Boolean(opts && opts.scrubbing);
       transientSnapIdx = Math.max(0, Math.min(snaps.length - 1, Math.round(nextIdx)));
       syncScrubberUI();
-      view?.update?.(scene, activeCanvasResult(), face, devices, selected);
-      if (table === 'transient') rank();
+      view?.update?.(scene, activeCanvasResult(), face, devices, selected, { scrubbing });
+      if (table === 'transient' && !updateTransientPlayhead()) rank();
     }
     const STATUS_LABELS = {
       component_area:'器件区域均匀入板',
@@ -653,7 +738,7 @@
     function invalidate() {
       revision++;
       clearSolveTimer();
-      stopScrubPlay();
+      stopScrubPlay({ settle: false });
       controller?.abort();
       controller=null;
       if (resistance) resistance.pending=false;
@@ -1059,6 +1144,7 @@
       invalidate();
       result=null; resistance=null; baseline=null; resultStale=false;
       transientSnapIdx=-1;
+      transientChartResult=null; transientChartSelected=null;
       transientDefaultWaveform=null;
       lastSolveElapsedMs=0; userToggledAutoSolve=false; currentByNet.clear();
       filter='all'; table='rank'; face=0;
@@ -1750,7 +1836,7 @@
           ${series.filter(s => s.tReach != null && s.tjMax != null).map(s =>
             `<circle cx="${xOf(s.tReach).toFixed(1)}" cy="${yOf(s.tjMax).toFixed(1)}" r="3.5" fill="var(--verdict-fail)"/>`
           ).join('')}
-          ${cursorX != null ? `<line x1="${cursorX.toFixed(1)}" y1="${T}" x2="${cursorX.toFixed(1)}" y2="${T + ph}" stroke="var(--field-focus)" stroke-width="1.4" stroke-dasharray="2,2"/>` : ''}
+          ${cursorX != null ? `<line class="th-transient-cursor" x1="${cursorX.toFixed(1)}" y1="${T}" x2="${cursorX.toFixed(1)}" y2="${T + ph}" stroke="var(--field-focus)" stroke-width="1.4" stroke-dasharray="2,2"/>` : ''}
         </svg>
       </div>`;
     }
@@ -2025,9 +2111,14 @@
     function rank() {
       if (table==='transient') {
         $('thTable').innerHTML=renderTransientChart();
-        syncTableExportButtons(Boolean($('thTable')?.querySelector('svg')));
+        const mountedSvg=$('thTable')?.querySelector('svg.th-transient-svg');
+        transientChartResult=mountedSvg ? result : null;
+        transientChartSelected=mountedSvg ? (selected || null) : null;
+        syncTableExportButtons(Boolean(mountedSvg));
         return;
       }
+      transientChartResult=null;
+      transientChartSelected=null;
       if (table==='derating') {
         $('thTable').innerHTML=renderDeratingChart();
         syncTableExportButtons(Boolean($('thTable')?.querySelector('svg')));
@@ -2700,6 +2791,7 @@
       const ticket=revision;
       scene=null; catalog=[]; defaults=[]; devices=[]; selected=null;
       result=null; resistance=null; baseline=null; resultStale=false; jouleKey=null;
+      transientChartResult=null; transientChartSelected=null;
       message('正在读取板框、封装和热源…');
       render();
       try {
@@ -2801,15 +2893,17 @@
       if (input.dataset.sinkParam) return;
       if (!scene || ['thTraces','thContours'].includes(input.id)) return;
       if (input.id==='thScrubRange') {
-        setScrubIndex(Number(input.value) || 0);
+        settleScrub(Number(input.value) || 0);
         return;
       }
       if (input.id==='thScrubLockScale') {
+        cancelPendingScrub();
+        scrubActive = false;
         view?.update?.(scene, activeCanvasResult(), face, devices, selected);
         return;
       }
       if (input.id==='thMode') {
-        stopScrubPlay();
+        stopScrubPlay({ settle: false });
         if (isTransientMode() && $('thTabTransient')) table='transient';
         else if (!isTransientMode() && table==='transient') table='rank';
         afterParamEdit();
@@ -3378,10 +3472,43 @@
         }
       };
       if ($('thScrubRange')) {
-        $('thScrubRange').addEventListener('input', ev => {
-          stopScrubPlay();
-          setScrubIndex(Number(/** @type {HTMLInputElement} */ (ev.target).value) || 0);
+        const scrubRange = /** @type {HTMLInputElement} */ ($('thScrubRange'));
+        scrubRange.addEventListener('input', ev => {
+          if (scrubPlayTimer !== null) stopScrubPlay({ settle: false });
+          const snaps = result?.mode === 'transient' && Array.isArray(result.transient?.snapshots)
+            ? result.transient.snapshots
+            : [];
+          if (!snaps.length) return;
+          const rawIdx = Number(/** @type {HTMLInputElement} */ (ev.target).value) || 0;
+          const clampedIdx = Math.max(0, Math.min(snaps.length - 1, Math.round(rawIdx)));
+          transientSnapIdx = clampedIdx;
+          scrubPendingIdx = clampedIdx;
+          scrubActive = true;
+          syncScrubberUI();
+          scheduleScrubSettle();
+          if (typeof requestAnimationFrame === 'function') {
+            if (!scrubRafId) {
+              scrubRafId = requestAnimationFrame(() => {
+                scrubRafId = 0;
+                const idx = scrubPendingIdx;
+                scrubPendingIdx = null;
+                if (idx == null || !scrubActive) return;
+                setScrubIndex(idx, { scrubbing: true });
+              });
+            }
+          } else {
+            scrubPendingIdx = null;
+            setScrubIndex(clampedIdx, { scrubbing: true });
+          }
         });
+        const finishScrub = () => {
+          if (scrubActive || scrubRafId || scrubSettleTimer !== null) {
+            settleScrub(Number(scrubRange.value) || 0);
+          }
+        };
+        scrubRange.addEventListener('pointerup', finishScrub);
+        scrubRange.addEventListener('mouseup', finishScrub);
+        scrubRange.addEventListener('touchend', finishScrub);
       }
       if ($('thScrubPlay')) {
         $('thScrubPlay').onclick = () => {
@@ -3393,6 +3520,8 @@
             stopScrubPlay();
             return;
           }
+          cancelPendingScrub();
+          scrubActive = false;
           const btn = $('thScrubPlay');
           if (btn) {
             btn.setAttribute('aria-pressed', 'true');
@@ -3403,7 +3532,7 @@
               ? result.transient.snapshots
               : [];
             if (list.length <= 1) { stopScrubPlay(); return; }
-            setScrubIndex((transientSnapIdx + 1) % list.length);
+            setScrubIndex((transientSnapIdx + 1) % list.length, { scrubbing: false });
           }, 450);
         };
       }
@@ -3427,8 +3556,8 @@
           const diff = Math.abs(Number(s.time_s) - targetT);
           if (diff < bestDiff) { bestDiff = diff; bestIdx = i; }
         });
-        stopScrubPlay();
-        setScrubIndex(bestIdx);
+        stopScrubPlay({ settle: false });
+        setScrubIndex(bestIdx, { scrubbing: false });
       });
       $('thFold').onclick=()=>{
         const folded=root().querySelector('.th-grid').classList.toggle('folded');
@@ -3492,6 +3621,9 @@
           else if (result) resultStale = true;
         }
       });
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('pagehide', () => stopScrubPlay({ settle: false }));
+      }
       Bus.on('context',sync);
       Bus.on('navigate',sync);
       sync();

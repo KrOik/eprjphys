@@ -526,10 +526,10 @@ def analyze_test_file(file_path: Path, rel_path: str | None = None) -> FileTierA
 
 
 def check_test_tiers(repo_root: Path) -> dict[str, Any]:
-    """Run the static tier marker guard across ``tests/test_*.py`` under *repo_root*."""
+    """Run the static tier marker guard recursively across ``tests/**/test_*.py`` under *repo_root*."""
     repo_root = repo_root.resolve()
     tests_dir = repo_root / "tests"
-    test_files = sorted(tests_dir.glob("test_*.py")) if tests_dir.is_dir() else []
+    test_files = sorted(tests_dir.rglob("test_*.py")) if tests_dir.is_dir() else []
 
     violations: list[dict[str, Any]] = []
     tests_scanned = 0
@@ -550,7 +550,7 @@ def check_test_tiers(repo_root: Path) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     default_root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(
-        description="Verify pytest execution-tier markers across tests/test_*.py."
+        description="Verify pytest execution-tier markers recursively across tests/**/test_*.py."
     )
     parser.add_argument(
         "--root",

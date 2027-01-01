@@ -12,6 +12,7 @@
     let scaleLow = 25, scaleHigh = 26, texLow = 25, texHigh = 26;
     let scaleLog = false, overlayOpacity = 0.78, overlayRamp = null;
     let cachedHm = null, cachedHmField = null, cachedHmLayer = '';
+    let scrubbing = false;
     let frame = 0, hits = [], hoveredRef = null, externalHoverTemp = null;
     let moveFrame = 0, pendingMove = null;
     let cachedCanvasRect = null, cachedBadgeRects = [];
@@ -557,6 +558,7 @@
             };
           }
           cachedHm.logScale = scaleLog;
+          cachedHm.scrubbing = scrubbing;
           plot = {
             hm: cachedHm,
             mode: 'temp_c',
@@ -856,6 +858,8 @@
         moveFrame = 0;
       }
       pendingMove = null;
+      scrubbing = false;
+      if (cachedHm) cachedHm.scrubbing = false;
       if (typeof offTheme === 'function') {
         offTheme();
         offTheme = null;
@@ -1137,11 +1141,12 @@
         externalHoverTemp = Number.isFinite(num) ? num : null;
         paintPointer(externalHoverTemp !== null ? externalHoverTemp : NaN);
       },
-      update(board, data, side, items, ref) {
+      update(board, data, side, items, ref, opts) {
         const nextBoard = board || null;
         const boardChanged = scene !== nextBoard;
         scene = nextBoard;
         result = data || null;
+        scrubbing = Boolean(opts && opts.scrubbing);
         const layers = Array.isArray(scene?.layers) ? scene.layers : [];
         const layerCount = layers.length;
         face = (Number.isInteger(side) && side >= 0 && (!layerCount || side < layerCount))

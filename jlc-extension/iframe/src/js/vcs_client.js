@@ -330,7 +330,7 @@
     d.AppStore.patchVcs({
       repoRoot: '', boardPath: '', managedRepoRoot: '', managedBoardPath: '',
       projectName: '', projectKey: '', initialized: false, headCommit: null,
-      commits: [], ledger: [], status: null, syncedSource: '', editorPending: false, historyOnly: false,
+      commits: [], ledger: [], status: null, syncedSource: '', editorPending: false, editorPendingCommitId: '', historyOnly: false,
       statusBusy: false, branch: null, boardStatus: null, branches: [], tags: [], locks: [],
       reviewData: null, reviewBusy: false, reviewPairKey: null,
     });
@@ -777,10 +777,12 @@
       });
       if (prevHeadId !== nextHeadId) invalidateSignoff();
       const wasPending = curState.vcs.editorPending;
+      const isPending = Boolean(st.editor_pending);
       const statusPatch = {
         headCommit: st.head_commit || null,
         boardStatus: st.board_status || null,
-        editorPending: Boolean(st.editor_pending),
+        editorPending: isPending,
+        editorPendingCommitId: isPending ? String(nextHeadId || '') : '',
         locks: Array.isArray(st.locks) ? st.locks : [],
         branches: Array.isArray(st.branches) ? st.branches : [],
         tags: Array.isArray(st.tags) ? st.tags : [],
@@ -889,6 +891,7 @@
     d.AppStore.patchVcs({ statusBusy: true, conflictAlert: null });
     d.notifyVcsUpdated('branch-switch-start');
     let switched = false;
+    let mutated = false;
     try {
       if (hasUncommitted) {
         if (!await ensureFreshBoardSyncedForVcs()) return false;
@@ -910,6 +913,7 @@
           snapPayload.lock_token = st.vcs.activeLockToken;
         }
         await d.bridgeRequest('/api/v1/vcs/commit', 'POST', snapPayload);
+        mutated = true;
         invalidateSignoff();
       }
       const resp = await d.bridgeRequest('/api/v1/vcs/branches', 'POST', {
@@ -917,6 +921,7 @@
         action: 'switch',
         name: branchName,
       });
+      mutated = true;
       if (repoRoot !== String(st.vcs.repoRoot || '').trim()) return false;
       const branchPatch = { branch: branchName };
       if (resp && Array.isArray(resp.locks)) {
@@ -967,8 +972,9 @@
           baseUrl ? { baseUrl, timeoutMs: 600000 } : undefined
         );
         if (revResult && revResult.editor) {
+          const pendingCommitId = String((revResult && revResult.commit_id) || targetCid || '').trim();
           if (typeof WorkbenchBridge === 'undefined' || !WorkbenchBridge || typeof WorkbenchBridge.execute !== 'function') {
-            d.AppStore.patchVcs({ editorPending: true });
+            d.AppStore.patchVcs({ editorPending: true, editorPendingCommitId: pendingCommitId });
             throw new Error('宿主同步桥未就绪，请重新同步画布。');
           }
           const editor = { ...revResult.editor, force: false };
@@ -1003,14 +1009,14 @@
           try {
             reply = await WorkbenchBridge.execute(editor, false, verifyLegacyRestore, checkCopper);
           } catch (edErr) {
-            d.AppStore.patchVcs({ editorPending: true });
+            d.AppStore.patchVcs({ editorPending: true, editorPendingCommitId: pendingCommitId });
             throw edErr;
           }
           if (!reply || !reply.ok || !reply.source_verified) {
-            d.AppStore.patchVcs({ editorPending: true });
+            d.AppStore.patchVcs({ editorPending: true, editorPendingCommitId: pendingCommitId });
             throw new Error((reply && reply.error) || '画布回读失败。');
           }
-          d.AppStore.patchVcs({ editorPending: false, conflictAlert: null });
+          d.AppStore.patchVcs({ editorPending: false, editorPendingCommitId: '', conflictAlert: null });
           boardRestored = true;
         } else if (revResult && revResult.content_base64 && typeof inspectBoardBase64 === 'function') {
           const synced = await inspectBoardBase64(revResult.filename, revResult.content_base64, { autoAnalyze: false });
@@ -1026,12 +1032,17 @@
           : ('已切换至分支：' + branchName + '。'),
         'ok'
       );
-      await vcsRefreshAll({ silent: true });
     } catch (err) {
       d.vcsShowErrorBanner(err, st.vcs.editorPending ? '分支已切换，编辑器同步未完成' : '切换分支失败');
     } finally {
-      d.AppStore.patchVcs({ statusBusy: false });
-      d.notifyVcsUpdated('branch-switch-end');
+      try {
+        if (mutated && repoRoot === String(st.vcs.repoRoot || '').trim()) {
+          await vcsRefreshAll({ silent: true });
+        }
+      } finally {
+        d.AppStore.patchVcs({ statusBusy: false });
+        d.notifyVcsUpdated('branch-switch-end');
+      }
     }
     return switched;
   }
@@ -1253,16 +1264,20 @@
     const v = st.vcs;
     const root = vcsRequireRepoRoot();
     if (!root || !cid || v.commitBusy || v.revisionBusy || v.statusBusy) return;
-    const branch = v.branch, head = v.headCommit?.commit_id, board = v.boardPath;
+    const overwrite = action === 'overwrite', resume = action === 'resume';
+    const branch = v.branch;
+    const head = (resume && v.editorPendingCommitId) || v.headCommit?.commit_id;
+    const board = v.boardPath;
     const baseUrl = getValidatedBridgeBase();
     const active = () => root === st.vcs.repoRoot && board === st.vcs.boardPath &&
-      head === st.vcs.headCommit?.commit_id && branch === st.vcs.branch &&
+      head === ((resume && st.vcs.editorPendingCommitId) || st.vcs.headCommit?.commit_id) &&
+      branch === st.vcs.branch &&
       baseUrl === getValidatedBridgeBase();
     const req = { action, repo_root: root, ref: cid };
     const send = () => d.bridgeRequest('/api/v1/vcs/revision', 'POST', req, { baseUrl, timeoutMs: 600000 });
-    const overwrite = action === 'overwrite', resume = action === 'resume';
     const forceSync = resume && opts?.forceEditorSync === true;
     let recorded = false;
+    let pendingCommitId = '';
     d.AppStore.patchVcs({ revisionBusy: true });
     d.notifyVcsUpdated('revision-start');
     try {
@@ -1332,6 +1347,7 @@
       d.showBanner(resume ? '正在核对编辑器内容…' : '正在恢复版本，请保持当前工程打开。', 'info');
       const result = await send();
       recorded = true;
+      pendingCommitId = String((result && result.commit_id) || cid || '').trim();
       invalidateSignoff();
       if (getValidatedBridgeBase() !== baseUrl || st.vcs.repoRoot !== root || st.vcs.boardPath !== board) {
         throw new Error('工作区已切换，请返回原工程核对恢复状态。');
@@ -1393,7 +1409,7 @@
         };
         const reply = await WorkbenchBridge.execute(editor, resume, verifyLegacyRestore, checkCopper);
         if (!reply.ok || !reply.source_verified) throw new Error(reply.error || '画布回读失败。');
-        d.AppStore.patchVcs({ editorPending: false, conflictAlert: null });
+        d.AppStore.patchVcs({ editorPending: false, editorPendingCommitId: '', conflictAlert: null });
       } else if (result.content_base64) {
         const synced = await inspectBoardBase64(result.filename, result.content_base64, { autoAnalyze: false });
         if (!synced?.board_token || synced.workspace_error) throw new Error('请重新加载已恢复的文件。');
@@ -1405,7 +1421,7 @@
         (result.backup_id ? '，覆盖前快照 ' + result.backup_id.slice(0, 8) : '') +
         (failed ? '。复检未通过，请检查报告。' : '。'), failed ? 'warn' : 'ok');
     } catch (err) {
-      if (recorded) d.AppStore.patchVcs({ editorPending: true });
+      if (recorded) d.AppStore.patchVcs({ editorPending: true, editorPendingCommitId: pendingCommitId });
       d.vcsShowErrorBanner(err, recorded ? '工作区已恢复，编辑器同步未完成' : '版本操作失败');
     } finally {
       d.AppStore.patchVcs({ revisionBusy: false });

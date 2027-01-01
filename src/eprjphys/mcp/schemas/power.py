@@ -69,6 +69,7 @@ class PowerAnalysisBaseRequest(BoardSourceMixin):
     gnd_net: str | None = Field(default=None, description="GND.")
     roi_zoom: bool = Field(default=False, description="ROI zoom.")
     roi_bc_mode: RoiBcModeLiteral = Field(default="flux_matched", description="ROI BC")
+    refine_3d_rois: bool = Field(default=False, description="3D ROI FEM.")
     calibrate_vias: bool = Field(default=False, description="Cal vias.")
     port_radius_mm: float | None = Field(default=None, gt=0.0, description="Port R (mm)")
     roi_dx_mm: float | None = Field(default=None, gt=0.0, description="ROI dx (mm)")

@@ -24,23 +24,12 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from eprjphys.vcs.semantic_diff_geometry import (  # noqa: F401
+from eprjphys.vcs.semantic_diff_geometry import (
     _BOM_TRACKED_FIELDS,
-    _CRITICAL_SIGNAL_NET_RE,
-    _GROUND_NET_RE,
-    _IC_CONN_KEYWORD_RE,
-    _IC_CONN_PREFIX_RE,
-    _POWER_NET_RE,
     _SEVERITY_RANK,
     SCHEMA_DIFF_V1,
     SCHEMA_SNAPSHOT_V1,
     _angle_delta_deg,
-    _bbox_center,
-    _bbox_distance,
-    _bbox_from_points,
-    _bbox_iou,
-    _component_bboxes,
-    _component_instance_bboxes,
     _extract_meta,
     _is_critical_net,
     _is_ic_or_connector,
@@ -50,49 +39,25 @@ from eprjphys.vcs.semantic_diff_geometry import (  # noqa: F401
     _norm_str,
     _normalize_bom_item,
     _normalize_geometry,
-    _normalize_keepout,
-    _normalize_outline,
-    _normalize_pad,
-    _normalize_pour,
-    _normalize_stackup,
-    _normalize_trace,
-    _normalize_via,
-    _polygon_area,
     _q,
-    _q_opt,
-    _q_pt,
-    _stackup_copper_order,
     _union_bbox,
-    _via_layer_bucket,
     normalize_via_layers,
 )
-from eprjphys.vcs.semantic_diff_match import (  # noqa: F401
-    _canonical_ring_key,
+from eprjphys.vcs.semantic_diff_match import (
     _diff_stackup_and_outline,
-    _keepout_exact_key,
     _match_geometry_category,
-    _pad_exact_key,
-    _pair_similarity,
-    _pour_exact_key,
-    _trace_exact_key,
-    _via_exact_key,
 )
-from eprjphys.vcs.semantic_diff_physics import (  # noqa: F401
-    _build_refdes_to_nets,
-    _find_causes_for_target,
-    _normalize_physics_payload,
+from eprjphys.vcs.semantic_diff_physics import (
     attach_physics_diff,
 )
-from eprjphys.vcs.semantic_diff_render import (  # noqa: F401
-    _build_ecn_watermark_payload,
-    _md_esc,
+from eprjphys.vcs.semantic_diff_render import (
     render_ecn_csv,
     render_ecn_markdown,
     to_ai_summary,
 )
 from eprjphys.vcs.semantic_diff_schematic import compute_schematic_diff  # noqa: F401
 from eprjphys.vcs.semantic_diff_snapshot import (
-    _load_snapshot_from_path,
+    load_optional_schematic_snapshot,
     snapshot_from_board_geometry,
 )
 
@@ -111,6 +76,20 @@ __all__ = [
 
 _GEOM_KINDS: tuple[str, ...] = ("traces", "vias", "pads", "pours", "keepouts")
 
+
+
+def _load_snapshot_from_path(path: str | Path) -> dict[str, Any]:
+    target = Path(path)
+    try:
+        from eprjphys.vcs.archive import extract_board_snapshot
+
+        return extract_board_snapshot(target)
+    except ImportError:
+        from eprjphys.adapters import load_board
+
+        board = load_board(target)
+        sch_dict = load_optional_schematic_snapshot(target, board=board)
+        return snapshot_from_board_geometry(board, source_path=str(target), schematic=sch_dict)
 
 def compute_semantic_diff_from_files(
     base_path: str | Path,

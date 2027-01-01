@@ -370,8 +370,13 @@ def bundle_to_compact_dict(
 def _adaptive_summary(bundle: BoardAnalysisBundle) -> dict[str, Any]:
     """Report the same solved state as the heatmap, not a secondary local estimate."""
     summary: dict[str, Any] = {}
-    if getattr(bundle.roi_result, "coupled_result", None) is not None:
-        summary["roi_refinement"] = bundle.roi_result.to_summary_dict()
+    roi_res = bundle.roi_result
+    has_3d = bool(
+        roi_res is not None
+        and any(getattr(r, "fem_3d_result", None) is not None for r in getattr(roi_res, "rois", ()))
+    )
+    if getattr(roi_res, "coupled_result", None) is not None or has_3d:
+        summary["roi_refinement"] = roi_res.to_summary_dict()
     if getattr(bundle.ir_result, "contact_calibration", None) is not None:
         summary["contact_calibration"] = bundle.ir_result.contact_calibration
     return summary
