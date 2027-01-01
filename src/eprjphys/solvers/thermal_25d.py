@@ -6329,6 +6329,9 @@ class CachedThermalModel:
                         heat_to_board_w=q_to_board,
                         heat_to_ambient_w=q_to_amb,
                         warnings=vdev.warnings,
+                        centers_mm=vdev.voxel_centers_mm,
+                        cell_sizes_mm=vdev.voxel_sizes_mm,
+                        temperatures_c=np.asarray(v_temps, dtype=np.float32),
                     )
                 )
                 device_results.append(

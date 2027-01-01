@@ -328,8 +328,44 @@
 #thSectionCanvas {
   display:block; width:100%; height:100%;
 }
-#thSectionToggle[aria-expanded="true"] {
+#thSectionToggle[aria-expanded="true"],
+#thView3dToggle[aria-pressed="true"] {
   background:var(--int-selected-bg); border-color:var(--int-selected); color:var(--accent-fg);
+}
+.th-section-samples {
+  font-size:var(--fs-meta); color:var(--text-secondary);
+}
+.th-3d-wrap {
+  position:absolute; inset:0; z-index:6;
+  display:flex; flex-direction:column;
+  background:rgb(28, 33, 44);
+}
+#th3dCanvas {
+  width:100%; height:100%; flex:1; min-height:0;
+  display:block; cursor:grab; touch-action:none;
+}
+#th3dCanvas:active { cursor:grabbing; }
+.th-3d-clipbar {
+  position:absolute; top:8px; left:8px; right:8px; z-index:8;
+  display:flex; align-items:center; flex-wrap:wrap; gap:8px;
+  padding:4px 8px; border-radius:var(--radius);
+  background:rgba(24, 28, 36, 0.84); border:1px solid var(--border-control);
+  color:var(--text-primary); font-size:var(--fs-meta);
+}
+.th-3d-clipbar label {
+  display:inline-flex; align-items:center; gap:4px;
+  font-family:var(--font-mono);
+}
+.th-3d-clipbar input[type=range] {
+  width:68px; accent-color:var(--accent); cursor:pointer;
+}
+.th-3d-readout {
+  position:absolute; left:8px; bottom:8px; z-index:8;
+  padding:3px 8px; border-radius:var(--radius);
+  background:rgba(24, 28, 36, 0.86); border:1px solid var(--border-subtle);
+  color:var(--text-primary); font:var(--fs-meta)/1.4 var(--font-mono);
+  pointer-events:none; max-width:calc(100% - 16px);
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
 }
 
 #thRank { grid-column:1/3; grid-row:2; background:var(--bg-recessed); }

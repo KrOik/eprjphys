@@ -182,15 +182,15 @@ const groups = {
   },
   'panel:teardown-viewport': {
     files: ['core_state', 'store', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
-      'pcb_canvas_engine', 'pcb_viewport', 'physics_heatmap', 'thermal_section', 'thermal_canvas'],
+      'pcb_canvas_engine', 'pcb_viewport', 'physics_heatmap', 'thermal_section', 'thermal_viewer_3d', 'thermal_canvas'],
     exports: ['Bus', 'state', 'PcbCanvasEngine', 'bindPcbViewport', 'getPcbCanvasEngine',
-      'bindCanvasLegend', 'createThermalSectionDrawer', 'createThermalCanvas'],
+      'bindCanvasLegend', 'createThermalSectionDrawer', 'createThermalViewer3D', 'createThermalCanvas'],
   },
   'panel:thermal-canvas': {
     files: ['core_state', 'store', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
-      'pcb_canvas_engine', 'pcb_viewport', 'thermal_section', 'thermal_canvas'],
+      'pcb_canvas_engine', 'pcb_viewport', 'thermal_section', 'thermal_viewer_3d', 'thermal_canvas'],
     exports: ['Bus', 'state', 'PcbCanvasEngine', 'getPcbCanvasEngine', 'setViewportScene',
-      'renderProbeFooter', 'createThermalSectionDrawer', 'createThermalCanvas'],
+      'renderProbeFooter', 'createThermalSectionDrawer', 'createThermalViewer3D', 'createThermalCanvas'],
   },
   'panel:teardown-topology': {
     files: ['core_state', 'store', 'topology_styles', 'topology_filters', 'topology_layout',

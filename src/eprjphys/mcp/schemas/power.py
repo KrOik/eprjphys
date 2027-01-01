@@ -325,6 +325,10 @@ class PowerProbePointRequest(BoardSourceMixin):
 
     x_mm: float = Field(description="X (mm).")
     y_mm: float = Field(description="Y (mm).")
+    z_mm: float | None = Field(default=None, description="Optional Z coordinate (mm) for 3D solid or interlayer query.")
+    time_s: float | None = Field(default=None, description="Optional transient timestamp (s).")
+    snapshot_index: int | None = Field(default=None, ge=0, description="Optional transient snapshot index.")
+    volume_key: str | None = Field(default=None, description="Optional trial volume_key returned by thermal_solve.")
     intent_path: str | None = Field(default=None, description="Intent YAML.")
 
 
@@ -337,6 +341,10 @@ class PowerLineProfileRequest(BoardSourceMixin):
     y1_mm: float = Field(description="Y1 (mm).")
     layer: str | None = Field(default=None, description="Layer.")
     n_samples: int = Field(default=64, ge=2, le=512, description="Samples.")
+    z_mm: float | None = Field(default=None, description="Optional Z coordinate (mm) for 3D solid or interlayer query.")
+    time_s: float | None = Field(default=None, description="Optional transient timestamp (s).")
+    snapshot_index: int | None = Field(default=None, ge=0, description="Optional transient snapshot index.")
+    volume_key: str | None = Field(default=None, description="Optional trial volume_key returned by thermal_solve.")
     intent_path: str | None = Field(default=None, description="Intent YAML.")
 
 
@@ -348,6 +356,10 @@ class PowerCrossSectionRequest(BoardSourceMixin):
     x1_mm: float = Field(description="X1 (mm).")
     y1_mm: float = Field(description="Y1 (mm).")
     n_samples: int = Field(default=32, ge=2, le=512, description="Samples.")
+    z_mm: float | None = Field(default=None, description="Optional Z coordinate (mm) to include a horizontal Z slice.")
+    time_s: float | None = Field(default=None, description="Optional transient timestamp (s).")
+    snapshot_index: int | None = Field(default=None, ge=0, description="Optional transient snapshot index.")
+    volume_key: str | None = Field(default=None, description="Optional trial volume_key returned by thermal_solve.")
     intent_path: str | None = Field(default=None, description="Intent YAML.")
 
 
