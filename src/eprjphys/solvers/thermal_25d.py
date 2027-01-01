@@ -5365,7 +5365,7 @@ class CachedThermalModel:
     ) -> Thermal25DResult:
         """Solve steady-state (or single Backward-Euler step) temperature field."""
         n_junc = len(self.junction_specs)
-        p_scale = float(_power_scale)
+        patch_scale = float(_power_scale)
         if _port_power_w is not None:
             port_p = np.asarray(_port_power_w, dtype=np.float64).ravel()
             if port_p.shape != (len(self.port_refs),):
@@ -5379,8 +5379,8 @@ class CachedThermalModel:
             for s_idx, surf in enumerate(self.surface_specs):
                 np.add.at(power_map_flat, surf.cell_ids, float(port_p[n_junc + s_idx]) * surf.cell_weights)
         else:
-            port_p = p_scale * self.port_power_w
-            power_map_w = self.device_power_map_w * p_scale
+            port_p = patch_scale * self.port_power_w
+            power_map_w = self.device_power_map_w * patch_scale
         if joule_power_map_w is not None:
             j_map = np.asarray(joule_power_map_w, dtype=np.float64)
             if j_map.shape != (self.n_layers, self.ny, self.nx):
@@ -5400,9 +5400,9 @@ class CachedThermalModel:
                 np.subtract.at(rhs, flat, _fragment_w)
                 rhs[self.sec_all_nodes] += _fragment_w
         if self.solid_patch_rhs_w is not None:
-            rhs = rhs + p_scale * self.solid_patch_rhs_w
+            rhs = rhs + patch_scale * self.solid_patch_rhs_w
         solid_patch_power_w = (
-            float(np.sum(p_scale * self.solid_patch_rhs_w))
+            float(np.sum(patch_scale * self.solid_patch_rhs_w))
             if self.solid_patch_rhs_w is not None
             else 0.0
         )
@@ -6479,7 +6479,7 @@ class CachedThermalModel:
                 else float(np.mean(s_temps))
             )
             s_cap = float(np.sum(mesh_s.rho_cp_j_per_m3k * mesh_s.volumes_m3))
-            s_pin = float(np.sum(mesh_s.patch_rhs_w)) * p_scale
+            s_pin = float(np.sum(mesh_s.patch_rhs_w)) * patch_scale
             solid_results[mesh_s.name] = Solid3DThermalResult(
                 name=mesh_s.name,
                 node_ids=s_node_ids,
@@ -6987,10 +6987,19 @@ class CachedThermalModel:
             return sc, port_p, j_eff
 
         sc0, port_p0, j0 = _eval_power_at(float(times_s[0]))
+        solid_patch_p0 = (
+            float(np.sum(sc0 * self.solid_patch_rhs_w))
+            if self.solid_patch_rhs_w is not None
+            else 0.0
+        )
         if port_p0 is not None:
             for idx, ref in enumerate(self.port_refs):
                 dev_power_traj[ref][0] = float(port_p0[idx])
-            power_traj[0] = float(np.sum(port_p0)) + (float(np.sum(j0)) if j0 is not None else 0.0)
+            power_traj[0] = (
+                float(np.sum(port_p0))
+                + solid_patch_p0
+                + (float(np.sum(j0)) if j0 is not None else 0.0)
+            )
         else:
             for idx, ref in enumerate(self.port_refs):
                 dev_power_traj[ref][0] = float(self.port_power_w[idx]) * sc0
@@ -6998,6 +7007,7 @@ class CachedThermalModel:
                 float(np.sum(self.device_power_map_w)) * sc0
                 + sum(j.power_w for j in self.junction_specs) * sc0
                 + (sum(d.power_w for d in self.voxel_network.devices) * sc0 if self.voxel_network is not None else 0.0)
+                + solid_patch_p0
                 + (float(np.sum(j0)) if j0 is not None else 0.0)
             )
 
