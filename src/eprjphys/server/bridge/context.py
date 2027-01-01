@@ -12,6 +12,7 @@ if TYPE_CHECKING:
 
     from .handler import _BridgeRequestHandler
     from .handlers_board import BoardController
+    from .handlers_ci import CiController
     from .handlers_control import ControlController
     from .handlers_gates import GateController
     from .handlers_system import SystemController
@@ -50,6 +51,7 @@ class BridgeRequestContext:
 
     __slots__ = (
         "_board",
+        "_ci",
         "_control",
         "_factories",
         "_gates",
@@ -72,6 +74,7 @@ class BridgeRequestContext:
         self._whatif: WhatIfController | None = None
         self._gates: GateController | None = None
         self._vcs: VcsController | None = None
+        self._ci: CiController | None = None
 
     def _build_controller(self, key: str) -> Any:
         if self._factories is None or key not in self._factories:
@@ -117,6 +120,12 @@ class BridgeRequestContext:
         if self._vcs is None:
             self._vcs = self._build_controller("vcs")
         return self._vcs
+
+    @property
+    def ci(self) -> CiController:
+        if self._ci is None:
+            self._ci = self._build_controller("ci")
+        return self._ci
 
 
 class DomainController:
