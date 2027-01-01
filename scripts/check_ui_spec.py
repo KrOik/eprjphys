@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import re
 import runpy
 import sys
@@ -104,6 +105,12 @@ PROVENANCE_COPY_PHRASES: tuple[str, ...] = (
     "ansys_independent_verified",
     "Ansys独立已验",
 )
+LEGACY_GUIDE_UI_PHRASES: tuple[str, ...] = (
+    "标准版",
+    "高级版",
+    "工作台布局",
+    "全板体检",
+)
 ALLOWED_DISCLAIMER_PHRASES: tuple[str, ...] = (
     "不代替实测或投板签核",
     "不能替代专业仿真与实测",
@@ -147,6 +154,19 @@ COPY_RES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
 )
 PROVENANCE_COPY_RES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     (phrase, re.compile(re.escape(phrase))) for phrase in PROVENANCE_COPY_PHRASES
+)
+LEGACY_GUIDE_UI_RES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (phrase, re.compile(re.escape(phrase))) for phrase in LEGACY_GUIDE_UI_PHRASES
+)
+STALE_GUIDE_DRAWER_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("设置 → 检测服务", re.compile(r"设置\s*(?:→|->)\s*检测服务")),
+    ("设置 → 求解器引擎端口", re.compile(r"设置\s*(?:→|->)\s*求解器引擎端口")),
+    ("设置 → 保存并连接", re.compile(r"设置\s*(?:→|->)\s*保存并连接")),
+    ("设置 → 连接工程", re.compile(r"设置\s*(?:→|->)\s*连接工程")),
+    (
+        "工作台设置 / 设置抽屉 → 保存并连接",
+        re.compile(r"(?:工作台设置|设置抽屉)[^。；;\n]*?(?:→|->)\s*保存并连接"),
+    ),
 )
 _META_DESC_RE = re.compile(r'<meta\b[^>]*\bname\s*=\s*["\']description["\'][^>]*>', re.I)
 _CONTENT_ATTR_RE = re.compile(r'\bcontent\s*=\s*(?:"([^"]*)"|\'([^\']*)\')', re.I)
@@ -701,6 +721,15 @@ def _provenance_copy_hits(text: str) -> Iterator[tuple[int, str]]:
             yield cleaned.count("\n", 0, m.start()), phrase
 
 
+def _guide_legacy_ui_hits(line: str) -> Iterator[str]:
+    for phrase, pattern in LEGACY_GUIDE_UI_RES:
+        for _ in pattern.finditer(line):
+            yield phrase
+    for label, pattern in STALE_GUIDE_DRAWER_RES:
+        for _ in pattern.finditer(line):
+            yield label
+
+
 def lint_repo_copy(path: str, text: str, suffix: str) -> list[Violation]:
     """Lint provenance & sign-off copy in Python, HTML, JSON, or Markdown files."""
     text = text.replace("\r\n", "\n")
@@ -725,9 +754,13 @@ def lint_repo_copy(path: str, text: str, suffix: str) -> list[Violation]:
                 for _, phrase in _provenance_copy_hits(content):
                     out.append(_visible_violation(path, lineno, "FORBIDDEN_COPY", phrase))
     elif suffix in (".json", ".md", ".mts", ".yml", ".yaml"):
+        check_guide_ui = suffix == ".md" and path.startswith("docs/guide/")
         for lineno, line in _iter_lines(text):
             for _, phrase in _provenance_copy_hits(line):
                 out.append(_visible_violation(path, lineno, "FORBIDDEN_COPY", phrase))
+            if check_guide_ui:
+                for phrase in _guide_legacy_ui_hits(line):
+                    out.append(_visible_violation(path, lineno, "FORBIDDEN_COPY", phrase))
     return _filter_allowed(out, lines, ALLOW_COPY_MARKER, "FORBIDDEN_COPY")
 
 
@@ -756,9 +789,15 @@ def collect_repo_copy_targets(repo_root: Path) -> list[Path]:
 
     guide_dir = repo_root / "docs/guide"
     if guide_dir.is_dir():
-        for p in sorted(guide_dir.rglob("*.md")):
-            if any(part in {"node_modules", ".vitepress"} for part in p.relative_to(guide_dir).parts):
-                continue
+        guide_mds: list[Path] = []
+        for dirpath, dirnames, filenames in os.walk(guide_dir):
+            dirnames[:] = sorted(
+                d for d in dirnames if d not in {"node_modules", ".vitepress"}
+            )
+            for name in sorted(filenames):
+                if name.endswith(".md"):
+                    guide_mds.append(Path(dirpath) / name)
+        for p in sorted(guide_mds):
             _add(p)
 
     skills_dir = repo_root / "skills"
