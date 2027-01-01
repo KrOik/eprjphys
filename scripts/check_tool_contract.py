@@ -21,11 +21,19 @@ from eprjphys.mcp.server import create_mcp_server  # noqa: E402
 from eprjphys.mcp.toolsets import DYNAMIC_DISCOVERY_TOOL_NAMES  # noqa: E402
 
 CONTRACT = ROOT / "skills" / "eprjphys" / "tool-contract.md"
+FEATURE_CATALOG = ROOT / "docs" / "feature-catalog.md"
+MCP_INTEGRATION_GUIDE = ROOT / "docs" / "guide" / "automation" / "mcp-integration.md"
+AGENT_MCP_ARCHITECTURE_GUIDE = ROOT / "docs" / "guide" / "agent-mcp-architecture.md"
+CLI_REFERENCE_GUIDE = ROOT / "docs" / "guide" / "automation" / "cli-reference.md"
 BEGIN = "<!-- generated:commands -->"
 END = "<!-- /generated:commands -->"
 # The opt-in static catalog includes nested units, field help and source constraints.
 # Keep the default discovery handshake independently bounded as the catalog grows.
-BUDGET_BYTES = {"all": 370_000, "initial": 11_000}
+BUDGET_BYTES = {"all": 400_000, "initial": 11_000}
+TOOL_REF_RX = re.compile(
+    r"(?<![a-zA-Z0-9_])eprjphys_[a-z0-9]+_[a-z0-9_]+(?![a-zA-Z0-9_]|\.[a-zA-Z0-9]+)"
+)
+_MD_NUM = r"[`*]*(\d+)[`*]*"
 TYPE_KEYS = {"$ref", "type", "oneOf", "anyOf", "allOf", "enum", "const"}
 OPTIONAL_EXPORTS = {
     "eprjphys_board_diff",
@@ -148,13 +156,24 @@ def review_registry(tools: tuple[RegisteredTool, ...]) -> list[str]:
     return errors
 
 
-def review_references(valid: set[str]) -> list[str]:
-    """Check tool names in published skill pages, including stale domains."""
+def review_references(valid: set[str], pages: Iterable[Path] | None = None) -> list[str]:
+    """Check tool names in published skill pages and user guides, including stale domains."""
     issues = []
-    pages = [ROOT / "README.md", CONTRACT.parent / "SKILL.md", CONTRACT]
-    pages.extend(sorted((CONTRACT.parent / "workflows").glob("*.md")))
-    pages.extend(sorted((CONTRACT.parent / "layout").rglob("*.md")))
-    for page in pages:
+    if pages is None:
+        scan_pages = [
+            ROOT / "README.md",
+            CONTRACT.parent / "SKILL.md",
+            CONTRACT,
+            FEATURE_CATALOG,
+            MCP_INTEGRATION_GUIDE,
+            AGENT_MCP_ARCHITECTURE_GUIDE,
+            CLI_REFERENCE_GUIDE,
+        ]
+        scan_pages.extend(sorted((CONTRACT.parent / "workflows").glob("*.md")))
+        scan_pages.extend(sorted((CONTRACT.parent / "layout").rglob("*.md")))
+    else:
+        scan_pages = list(pages)
+    for page in scan_pages:
         text = page.read_text("utf-8")
         if page == CONTRACT:
             # The generated rows may still be stale when running --write.
@@ -162,10 +181,94 @@ def review_references(valid: set[str]) -> list[str]:
             if marker:
                 text = prefix + tail.partition(END)[2]
         for number, line in enumerate(text.splitlines(), 1):
-            for name in re.findall(r"(?<![a-zA-Z0-9_])eprjphys_[a-z0-9]+_[a-z0-9_]+", line):
+            for name in TOOL_REF_RX.findall(line):
                 if name not in valid:
                     issues.append(f"{page.name}:{number} uses unknown tool {name}")
     return issues
+
+
+def _check_doc_counts(page: Path, checks: Iterable[tuple[str, str, int]]) -> list[str]:
+    text = page.read_text("utf-8")
+    errors: list[str] = []
+    for label, pattern, expected in checks:
+        matches = list(re.finditer(pattern, text))
+        if not matches:
+            errors.append(f"{page.name} is missing expected {label} count ({expected})")
+            continue
+        for match in matches:
+            actual = int(match.group(1))
+            if actual != expected:
+                line_no = text.count("\n", 0, match.start()) + 1
+                errors.append(
+                    f"{page.name}:{line_no} reports {actual} for {label}, expected {expected}"
+                )
+    return errors
+
+
+def review_doc_sync() -> list[str]:
+    """Verify published user guides list every MCP tool and match live naming.py counts."""
+    errors: list[str] = []
+    total_commands = len(naming.COMMANDS)
+    mcp_tools = len(naming.MCP_COMMANDS)
+    cli_business = len(naming.iter_cli_commands())
+    cli_transport = sum(len(actions) for actions in naming.CLI_TRANSPORT_COMMANDS.values())
+    cli_total = cli_business + cli_transport
+    cli_only = total_commands - mcp_tools
+
+    catalog_text = FEATURE_CATALOG.read_text("utf-8")
+    catalog_tools = set(TOOL_REF_RX.findall(catalog_text))
+    for name in sorted(naming.MCP_COMMANDS):
+        if name not in catalog_tools:
+            errors.append(f"{FEATURE_CATALOG.name} is missing MCP tool {name}")
+
+    guide_checks: tuple[tuple[Path, tuple[tuple[str, str, int], ...]], ...] = (
+        (
+            FEATURE_CATALOG,
+            (
+                ("total commands", rf"业务命令定义[：:\s]*{_MD_NUM}\s*条", total_commands),
+                ("CLI business commands", rf"CLI\s*业务命令[：:\s]*{_MD_NUM}\s*条", cli_business),
+                ("CLI total subcommands", rf"合计\s*{_MD_NUM}\s*个\s*CLI\s*子命令", cli_total),
+                ("CLI total subcommands", rf"CLI\s*子命令合计\s*{_MD_NUM}\s*条", cli_total),
+                ("MCP tools", rf"MCP\s*工具[：:\s]*{_MD_NUM}\s*个", mcp_tools),
+            ),
+        ),
+        (
+            MCP_INTEGRATION_GUIDE,
+            (
+                ("MCP tools", rf"包含\s*{_MD_NUM}\s*个\s*MCP\s*工具", mcp_tools),
+                ("MCP static catalog tools", rf"全量\s*{_MD_NUM}\s*个工具", mcp_tools),
+            ),
+        ),
+        (
+            AGENT_MCP_ARCHITECTURE_GUIDE,
+            (
+                ("total commands", rf"词表总计\s*{_MD_NUM}\s*条命令定义", total_commands),
+                ("MCP tools", rf"派生出\s*{_MD_NUM}\s*个\s*MCP\s*工具", mcp_tools),
+                ("CLI business commands", rf"与\s*{_MD_NUM}\s*个\s*CLI\s*业务命令", cli_business),
+                ("CLI-only commands", rf"另含\s*{_MD_NUM}\s*个纯\s*CLI\s*命令", cli_only),
+                ("MCP static catalog tools", rf"全量\s*{_MD_NUM}\s*个工具", mcp_tools),
+                ("MCP baseline tools", rf"\|\s*初始工具目录入口数\s*\|\s*{_MD_NUM}\s*\|", mcp_tools),
+                ("MCP schema tools", rf"避免在\s*{_MD_NUM}\s*个工具定义", mcp_tools),
+            ),
+        ),
+        (
+            CLI_REFERENCE_GUIDE,
+            (
+                ("CLI total subcommands", rf"（共\s*{_MD_NUM}\s*个子命令", cli_total),
+                (
+                    "CLI business commands",
+                    rf"CLI\s*业务命令域(?:提供|共)\s*{_MD_NUM}\s*个业务命令",
+                    cli_business,
+                ),
+                ("CLI transport commands", rf"传输命令域共\s*{_MD_NUM}\s*个子命令", cli_transport),
+                ("total commands", rf"共计\s*{_MD_NUM}\s*条命令定义", total_commands),
+                ("MCP tools", rf"、\s*{_MD_NUM}\s*个\s*MCP\s*工具", mcp_tools),
+            ),
+        ),
+    )
+    for page, checks in guide_checks:
+        errors.extend(_check_doc_counts(page, checks))
+    return errors
 
 
 def list_payload(tools: Iterable[RegisteredTool], *, documented: bool = False) -> str:
@@ -180,6 +283,7 @@ def review(*, write: bool = False, tokens: bool = False) -> tuple[dict[str, Any]
     errors.extend(
         review_references({tool.name for tool in tools} | set(app.catalog.dispatch_tools))
     )
+    errors.extend(review_doc_sync())
     if (
         naming.MCP_COMMANDS.keys() <= {tool.name for tool in tools}
         and not update_document(render_catalog(tools), write=write and not errors)
