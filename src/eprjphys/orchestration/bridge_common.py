@@ -20,7 +20,13 @@ from urllib.parse import urlparse
 
 from eprjphys import __version__
 from eprjphys.core.ir import BoardGeometry
-from eprjphys.core.payload import PREC_MIL, PREC_MM, dumps_canonical, quantize_float
+from eprjphys.core.payload import (
+    PREC_MIL,
+    PREC_MM,
+    dumps_canonical,
+    quantize_float,
+    sanitize_error_text,
+)
 from eprjphys.core.performance_mode import (
     PERFORMANCE_MODE_RATIO,
     PerformanceBudget,
@@ -32,6 +38,7 @@ from eprjphys.core.units import MIL_TO_MM
 from eprjphys.core.vault_crypto import EphemeralSecretBox
 from eprjphys.naming import PCB_MCP_PATH
 from eprjphys.patching.models import PatchKind
+from eprjphys.services.output_paths import PROTECTED_METADATA_DIRS
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.worker_runner import current_cancel, current_deadline
 
@@ -65,6 +72,9 @@ OTA_ROOT_ENV: str = "EPRJPHYS_OTA_ROOT"
 
 
 WORKSPACES_DIR_ENV: str = "EPRJPHYS_WORKSPACES_DIR"
+
+
+ALLOWED_REPO_ROOTS_ENV: str = "EPRJPHYS_ALLOWED_REPO_ROOTS"
 
 
 ALLOWED_ORIGINS_ENV: str = "EPRJPHYS_ALLOWED_ORIGINS"
@@ -734,7 +744,7 @@ def _solver_stack_status() -> dict[str, bool]:
 
 @lru_cache(maxsize=1)
 def _cached_solver_stack():
-    pkgs = ("numpy", "scipy", "shapely", "yaml", "pyamg", "skfem", "scikit_fem", "pyclipper")
+    pkgs = ("numpy", "scipy", "shapely", "yaml", "pyamg", "skfem", "scikit_fem")
     found = {name: importlib.util.find_spec(name) is not None for name in pkgs}
     return {
         "numpy": found["numpy"],
@@ -743,7 +753,6 @@ def _cached_solver_stack():
         "pyyaml": found["yaml"],
         "pyamg": found["pyamg"],
         "scikit_fem": found["skfem"] or found["scikit_fem"],
-        "pyclipper": found["pyclipper"],
     }
 
 
@@ -863,21 +872,55 @@ def _vcs_opt_str_list(data: Mapping[str, Any], field_name: str) -> list[str] | N
     return out
 
 
-def _vcs_resolve_path(raw_path: str, repo_root: Path | None = None) -> Path:
-    candidate = Path(raw_path)
-    if not candidate.is_absolute() and repo_root is not None:
-        if ".." in candidate.parts:
+def _vcs_resolve_path(
+    raw_path: str,
+    repo_root: Path | None = None,
+    *,
+    field_name: str = "path",
+    require_root: bool = False,
+    reject_protected_metadata: bool = False,
+) -> Path:
+    cleaned = raw_path.strip()
+    if not cleaned:
+        raise BridgeValidationError(f"Parameter '{field_name}' must be a non-empty string.")
+    if "\x00" in cleaned:
+        raise BridgeValidationError(f"Invalid null byte in '{field_name}'.")
+
+    candidate = Path(cleaned)
+    safe_raw = sanitize_error_text(cleaned)
+    if ".." in candidate.parts or ".." in Path(cleaned.replace("\\", "/")).parts:
+        raise BridgeValidationError(
+            f"Path traversal ('..') is forbidden in '{field_name}': {safe_raw!r}"
+        )
+
+    base: Path | None = None
+    if repo_root is not None:
+        base = Path(repo_root).resolve()
+        raw_target = candidate if candidate.is_absolute() else (base / candidate)
+        resolved = raw_target.resolve()
+        if not resolved.is_relative_to(base):
             raise BridgeValidationError(
-                f"Path traversal ('..') is forbidden in relative VCS path: {raw_path!r}"
+                f"Parameter '{field_name}' must stay inside 'repo_root'."
             )
-        base = repo_root.resolve()
-        joined = (base / candidate).resolve()
-        if not joined.is_relative_to(base):
+    else:
+        if require_root:
             raise BridgeValidationError(
-                f"Relative VCS path escapes repository root: {raw_path!r}"
+                f"Parameter '{field_name}' requires 'repo_root'."
             )
-        return joined
-    return candidate
+        if not candidate.is_absolute():
+            raise BridgeValidationError(
+                f"Relative '{field_name}' requires 'repo_root'."
+            )
+        resolved = candidate.resolve()
+
+    if reject_protected_metadata:
+        parts_to_check = resolved.relative_to(base).parts if base is not None else resolved.parts
+        if any(part.casefold() in PROTECTED_METADATA_DIRS for part in parts_to_check):
+            raise BridgeValidationError(
+                f"Access inside .git or .eprjphys directory is forbidden for '{field_name}'."
+            )
+
+    return resolved
 
 
 def _dc_port_radius(req: Mapping[str, Any]) -> float | None:
