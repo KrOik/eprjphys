@@ -57,6 +57,11 @@ _SUPPORTED_CHECKOUT_PCB_SUFFIXES: frozenset[str] = frozenset(
         ".kicad_pcb",
         ".json",
         ".eprj3",
+        ".xml",
+        ".cvg",
+        ".tgz",
+        ".tar.gz",
+        ".zip",
     }
 )
 
@@ -109,7 +114,9 @@ def _vcs_validate_output_path(
 
     if allowed_suffixes is not None:
         normalized_suffixes = tuple(s.lower() for s in allowed_suffixes)
-        if resolved.suffix.lower() not in normalized_suffixes:
+        resolved_low = resolved.name.lower()
+        resolved_suffix = ".tar.gz" if resolved_low.endswith(".tar.gz") else resolved.suffix.lower()
+        if resolved_suffix not in normalized_suffixes:
             expected = ", ".join(repr(s) for s in normalized_suffixes)
             raise BridgeValidationError(
                 f"{context} '{field_name}' must use an allowed extension ({expected})."

@@ -576,7 +576,7 @@
       const syncTitle = edaReady
         ? '从当前嘉立创 EDA 导出并读取打开的 PCB'
         : '当前为独立浏览器预览模式，无法直接读取 EDA 画布，点击查看本地导入指引或直接使用「打开本地文件…」';
-      const fileTitle = '从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 工程文件';
+      const fileTitle = '从电脑选择原生 EDA（.epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb）或 IPC-2581（.xml / .cvg）、ODB++（.tgz / .tar.gz / .zip）文件';
       const demoTitle = connected
         ? '一键加载内置参考示例板，保留在当前工作空间'
         : '离线瞬时预览内置参考示例板，无需连接引擎';
@@ -587,7 +587,7 @@
       const autoAttr = o.autoAnalyze ? ' data-board-auto-analyze="1"' : ' data-board-auto-analyze="0"';
       const showSettings = o.showSettingsLink !== false;
       const dropHintHtml = o.compact
-        ? '<div class="eds-board-drop-hint-inline">支持拖放 <code>.kicad_pcb</code> / <code>.epro2</code> / <code>.epcb2</code> / <code>.epru</code> / <code>.eprj3</code> 导入</div>'
+        ? '<div class="eds-board-drop-hint-inline">支持拖放 <code>.kicad_pcb</code> / <code>.epro2</code> / <code>.epcb2</code> / <code>.epru</code> / <code>.eprj3</code> / <code>IPC-2581 (.xml, .cvg)</code> / <code>ODB++ (.tgz, .tar.gz, .zip)</code> 导入</div>'
         : '<button type="button" class="eds-board-drop-hint" data-board-action="file-drop" title="' + escapeHtml(fileTitle) + '"' + disabledAttr + '>' +
             '<span class="eds-board-drop-icon" aria-hidden="true">' +
               '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">' +
@@ -597,13 +597,21 @@
                 '<path d="m9 15 3-3 3 3"/>' +
               '</svg>' +
             '</span>' +
-            '<span class="eds-board-drop-title">拖放 PCB 文件到此处导入</span>' +
-            '<span class="eds-board-drop-formats">' +
-              '<span class="eds-board-format-chip">.kicad_pcb</span>' +
-              '<span class="eds-board-format-chip">.epro2</span>' +
-              '<span class="eds-board-format-chip">.epcb2</span>' +
-              '<span class="eds-board-format-chip">.epru</span>' +
-              '<span class="eds-board-format-chip">.eprj3</span>' +
+            '<span class="eds-board-drop-title">拖放 PCB 或通用制造文件到此处导入</span>' +
+            '<span class="eds-board-format-groups">' +
+              '<span class="eds-board-format-row">' +
+                '<span class="eds-board-format-group-label">原生 EDA：</span>' +
+                '<span class="eds-board-format-chip">.kicad_pcb</span>' +
+                '<span class="eds-board-format-chip">.epro2</span>' +
+                '<span class="eds-board-format-chip">.epcb2</span>' +
+                '<span class="eds-board-format-chip">.epru</span>' +
+                '<span class="eds-board-format-chip">.eprj3</span>' +
+              '</span>' +
+              '<span class="eds-board-format-row">' +
+                '<span class="eds-board-format-group-label">通用制造格式（原生）：</span>' +
+                '<span class="eds-board-format-chip">IPC-2581 (.xml, .cvg)</span>' +
+                '<span class="eds-board-format-chip">ODB++ (.tgz, .tar.gz, .zip)</span>' +
+              '</span>' +
             '</span>' +
           '</button>';
       const settingsHtml = showSettings
@@ -611,6 +619,18 @@
             '<button type="button" class="btn btn-xs btn-ghost eds-board-settings-link" data-board-action="settings">' +
               escapeHtml(settingsLabel) +
             '</button>' +
+          '</div>'
+        : '';
+      const exportTipHtml = !o.compact
+        ? '<div class="eds-board-export-tip">' +
+            '<span class="eds-board-export-tip-icon" aria-hidden="true">' +
+              '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
+                '<circle cx="12" cy="12" r="10"/>' +
+                '<path d="M12 16v-4"/>' +
+                '<path d="M12 8h.01"/>' +
+              '</svg>' +
+            '</span>' +
+            '<span>使用 Altium Designer、Allegro 或 Xpedition？可直接导出 IPC-2581 或 ODB++，原生导入铜层、叠层与网络。</span>' +
           '</div>'
         : '';
       return '<div class="eds-board-load-actions' + (o.compact ? ' is-compact' : '') + '" data-eds-board-actions' + autoAttr + '>' +
@@ -627,6 +647,7 @@
           '</button>' +
         '</div>' +
         settingsHtml +
+        exportTipHtml +
       '</div>';
     }
 

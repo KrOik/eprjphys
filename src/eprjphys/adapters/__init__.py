@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from eprjphys.adapters.base import BoardAdapter, DrcIssue, DrcReport
+from eprjphys.adapters.ipc2581 import Ipc2581BoardAdapter, load_ipc2581_board
 from eprjphys.adapters.jlc_eprj3 import (
     MIN_LCEDA_VERSION,
     LcedaCliStatus,
@@ -35,7 +36,10 @@ from eprjphys.adapters.lceda_cli import (
     drc_issue_identity,
     restore_snapshot,
 )
+from eprjphys.adapters.odbpp import OdbppBoardAdapter, load_odbpp_board
 from eprjphys.core.ir import BoardGeometry
+from eprjphys.formats.ipc2581 import IPC2581_SUFFIXES, is_ipc2581_file
+from eprjphys.formats.odbpp import is_odbpp_directory, is_odbpp_tar, is_odbpp_zip
 
 _KICAD_SUFFIXES: frozenset[str] = frozenset({".kicad_pcb", ".kicad_pro"})
 
@@ -43,9 +47,10 @@ _KICAD_SUFFIXES: frozenset[str] = frozenset({".kicad_pcb", ".kicad_pro"})
 def load_board(path: Path | str, *, pcb_index: int | None = None) -> BoardGeometry:
     """Load any supported board file into canonical `BoardGeometry`.
 
-    Routes `.kicad_pcb` / `.kicad_pro` files (and directories that contain a
-    `.kicad_pcb` but no JLC board) to the KiCad adapter, everything else
-    (`.eprj3` dirs, `.epcb2`, `.epru`, `.epro2`, `.zip`) to the JLC EDA parser.
+    Routes IPC-2581 (`.xml`, `.cvg`), ODB++ (`.tgz`, `.tar.gz`, ODB++ `.zip`,
+    or directory), and KiCad (`.kicad_pcb`, `.kicad_pro`) files/directories to
+    their dedicated read-only adapters before falling back to the JLC EDA
+    parser (`.eprj3`, `.epcb2`, `.epru`, `.epro2`, JLC `.zip`).
     When `pcb_index` (1-based) is provided, selects that specific PCB document
     and raises `ValueError` if out of range.
     """
@@ -64,6 +69,7 @@ def load_board(path: Path | str, *, pcb_index: int | None = None) -> BoardGeomet
         board = load_document(target, source)
         if (
             not source.kicad
+            and not source.format_kind
             and board.components
             and (target.is_dir() or target.suffix.lower() in {".epro2", ".eprj3", ".zip", ".epru"})
         ):
@@ -72,6 +78,14 @@ def load_board(path: Path | str, *, pcb_index: int | None = None) -> BoardGeomet
             enrich_component_fields(board, target)
         return board
 
+    if target.suffix.lower() in IPC2581_SUFFIXES:
+        if not target.exists():
+            raise FileNotFoundError(f"Board path does not exist: {target}")
+        return load_ipc2581_board(target)
+    if is_ipc2581_file(target):
+        return load_ipc2581_board(target)
+    if is_odbpp_tar(target) or is_odbpp_zip(target) or is_odbpp_directory(target):
+        return load_odbpp_board(target)
     if target.suffix.lower() in _KICAD_SUFFIXES:
         return load_kicad_board(target)
     if target.is_dir() and any(target.glob("*.kicad_pcb")):
@@ -97,6 +111,7 @@ __all__ = [
     "FileSnapshot",
     "FormatProblem",
     "FormatValidationResult",
+    "Ipc2581BoardAdapter",
     "KicadBoardAdapter",
     "LCEDA_API_METHODS",
     "LCEDA_TESTED_VERSION",
@@ -109,6 +124,7 @@ __all__ = [
     "LcedaResponse",
     "LcedaValidationError",
     "MIN_LCEDA_VERSION",
+    "OdbppBoardAdapter",
     "SessionInfo",
     "TransactionalPatchResult",
     "capture_snapshot",
@@ -117,8 +133,10 @@ __all__ = [
     "drc_issue_identity",
     "inspect_lceda_cli",
     "load_board",
+    "load_ipc2581_board",
     "load_jlc_board",
     "load_kicad_board",
+    "load_odbpp_board",
     "parse_version_tuple",
     "restore_snapshot",
 ]

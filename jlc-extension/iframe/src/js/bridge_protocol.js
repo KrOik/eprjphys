@@ -23,7 +23,7 @@
 
     const LARGE_CANONICAL_LIMIT_BYTES = 2 * 1024 * 1024;
     const BASE64_CHUNK_BYTES = 12288;
-    const EXPORT_EXT_RE = /\.(?:epro2|epcb2|epru|eprj3|kicad_pcb)$/i;
+    const EXPORT_EXT_RE = /\.(?:epro2|epcb2|epru|eprj3|kicad_pcb|xml|cvg|tgz|tar\.gz|zip)$/i;
     const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:49620';
     const OFFICIAL_RELEASE_KEY_ID = '0de81f3d7120800d';
     const LOOPBACK_ORIGIN_RE = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?\/?$/i;

@@ -5,15 +5,17 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import tarfile
 import tempfile
+import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from eprjphys.adapters import load_board
 from eprjphys.adapters.jlc_eprj3 import load_jlc_board
 from eprjphys.adapters.jlc_schematic import extract_project_pinout
-from eprjphys.adapters.kicad_pcb import load_kicad_board
 from eprjphys.adapters.topology import complete_rail_roles
 from eprjphys.core.intent import (
     UNIT_CURRENT_A,
@@ -51,6 +53,7 @@ from .bridge_common import (
     _parse_finite_float,
     _q0,
     _sanitize_upload_filename,
+    extract_upload_suffix,
 )
 from .bridge_workspace import (
     _canonical_upload_digest,
@@ -260,7 +263,7 @@ def _inspect_board_bytes(
     if not raw_bytes:
         raise BridgeValidationError("Uploaded board payload is empty.", error_code="INVALID_FILE")
     safe_name = _sanitize_upload_filename(raw_filename)
-    safe_suffix = Path(safe_name).suffix.lower()
+    _, safe_suffix = extract_upload_suffix(safe_name)
     if document_uuid == DEMO_PCB_UUID:
         intent_text = demo_intent_text()
     seed = _workspace_seed(safe_name, project_uuid, document_uuid, project_name)
@@ -295,11 +298,13 @@ def _inspect_board_bytes(
                 tmp_path = Path(tmpdir) / safe_name
                 tmp_path.write_bytes(raw_bytes)
                 is_kicad = safe_suffix == ".kicad_pcb"
+                is_ipc2581 = safe_suffix in {".xml", ".cvg"}
+                is_odbpp = safe_suffix in {".tgz", ".tar.gz"}
+                is_neutral_or_kicad = is_kicad or is_ipc2581 or is_odbpp or safe_suffix == ".zip"
                 try:
-                    if is_kicad:
-                        board = load_kicad_board(tmp_path)
-                    elif (
-                        document_uuid and not verify_document
+                    if (
+                        document_uuid
+                        and not verify_document
                         and safe_suffix in {".epro2", ".eprj3"}
                     ):
                         from eprjphys.adapters.pcb_documents import load_document, pcb_documents
@@ -313,26 +318,44 @@ def _inspect_board_bytes(
                             )
                         board = (
                             load_document(tmp_path, matches[0])
-                            if len(docs) > 1 else load_jlc_board(tmp_path)
+                            if len(docs) > 1
+                            else load_jlc_board(tmp_path)
                         )
                     else:
-                        board = load_jlc_board(tmp_path)
+                        board = load_board(tmp_path)
                 except (
                     zipfile.BadZipFile,
+                    tarfile.TarError,
+                    ET.ParseError,
                     KeyError,
                     UnicodeDecodeError,
                     json.JSONDecodeError,
                     FileNotFoundError,
                 ) as exc:
-                    eda_label = "KiCad" if is_kicad else "JLC EDA"
+                    if is_kicad:
+                        eda_label = "KiCad"
+                    elif is_ipc2581:
+                        eda_label = "IPC-2581"
+                    elif is_odbpp:
+                        eda_label = "ODB++"
+                    else:
+                        eda_label = "board"
                     raise BridgeValidationError(
                         f"Failed to parse uploaded {eda_label} file '{safe_name}': {exc}",
                         error_code="INVALID_FILE",
                     ) from exc
                 except ValueError as exc:
-                    if is_kicad:
+                    if is_neutral_or_kicad:
+                        if is_kicad:
+                            eda_label = "KiCad"
+                        elif is_ipc2581:
+                            eda_label = "IPC-2581"
+                        elif is_odbpp:
+                            eda_label = "ODB++"
+                        else:
+                            eda_label = "board"
                         raise BridgeValidationError(
-                            f"Failed to parse uploaded KiCad file '{safe_name}': {exc}",
+                            f"Failed to parse uploaded {eda_label} file '{safe_name}': {exc}",
                             error_code="INVALID_FILE",
                         ) from exc
                     raise

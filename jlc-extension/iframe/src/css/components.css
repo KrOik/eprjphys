@@ -670,6 +670,28 @@
   gap: var(--sp-1);
 }
 
+.eds-board-format-groups {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-1);
+  width: 100%;
+}
+
+.eds-board-format-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+}
+
+.eds-board-format-group-label {
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-medium, 500);
+  color: var(--text-secondary);
+}
+
 .eds-board-format-chip {
   display: inline-flex;
   align-items: center;
@@ -681,6 +703,31 @@
   font-family: var(--font-mono);
   font-size: var(--fs-meta);
   line-height: var(--lh-tight);
+}
+
+.eds-board-export-tip {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-top: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  background: var(--bg-recessed);
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-normal, 1.4);
+  text-align: left;
+}
+
+.eds-board-export-tip-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-secondary);
 }
 
 .eds-board-drop-hint-inline {

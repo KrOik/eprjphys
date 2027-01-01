@@ -1842,8 +1842,35 @@
     const proto = _getBoardBridgeProtocol();
     const re = (proto && proto.EXPORT_EXT_RE instanceof RegExp)
       ? proto.EXPORT_EXT_RE
-      : /\.(?:epro2|epcb2|epru|eprj3|kicad_pcb)$/i;
+      : /\.(?:epro2|epcb2|epru|eprj3|kicad_pcb|xml|cvg|tgz|tar\.gz|zip)$/i;
     return re.test(String(name || '').trim());
+  }
+
+  function getProprietaryExportGuidance(fileName) {
+    const clean = String(fileName || '').trim();
+    if (/\.pcbdoc$/i.test(clean)) {
+      return {
+        title: '检测到 Altium Designer 私有格式（.PcbDoc）',
+        message: '「' + clean + '」为 Altium 私有二进制文件，请先导出为 IPC-2581 或 ODB++ 再导入，可原生保留铜层、叠层与网络。',
+        hints: [
+          'Altium 导出 ODB++：File → Fabrication Outputs → ODB++ Files，打包为 .tgz / .tar.gz / .zip 后导入。',
+          'Altium 导出 IPC-2581：File → Fabrication Outputs → IPC-2581（Rev B/C），直接导入生成的 .xml 或 .cvg 文件。',
+        ],
+        retryLabel: '选择已导出文件…',
+      };
+    }
+    if (/\.brd$/i.test(clean)) {
+      return {
+        title: '检测到商业 EDA 私有格式（.brd）',
+        message: '「' + clean + '」为 Cadence Allegro / OrCAD 私有二进制文件，请先导出为 IPC-2581 或 ODB++ 再导入。',
+        hints: [
+          'Allegro 导出 IPC-2581：File → Export → IPC 2581，直接导入生成的 .xml / .cvg 文件。',
+          'Allegro 导出 ODB++：File → Export → ODB++ Inside，导入生成的 .tgz / .tar.gz / .zip 压缩包。',
+        ],
+        retryLabel: '选择已导出文件…',
+      };
+    }
+    return null;
   }
 
   async function importLocalBoardFile(file) {
@@ -1853,11 +1880,24 @@
     const fileName = String((file && file.name) || '').trim();
     if (!fileName || !isSupportedBoardFileName(fileName)) {
       if (typeof d.showBanner === 'function') {
-        d.showBanner(
-          '不支持的文件格式「' + (fileName || '未命名文件') + '」，请导入 .kicad_pcb / .epro2 / .epcb2 / .epru / .eprj3 文件。',
-          'warn',
-          { title: '文件格式不支持' },
-        );
+        const guidance = getProprietaryExportGuidance(fileName);
+        if (guidance) {
+          d.showBanner(guidance.message, 'warn', {
+            title: guidance.title,
+            hints: guidance.hints,
+            retryLabel: guidance.retryLabel,
+            onRetry: () => {
+              const input = typeof d.$ === 'function' ? d.$('fileInput') : null;
+              if (input && typeof input.click === 'function') input.click();
+            },
+          });
+        } else {
+          d.showBanner(
+            '不支持的文件格式「' + (fileName || '未命名文件') + '」，请导入原生 EDA（.kicad_pcb / .epro2 / .epcb2 / .epru / .eprj3）或通用制造格式 IPC-2581（.xml / .cvg）、ODB++（.tgz / .tar.gz / .zip）。',
+            'warn',
+            { title: '文件格式不支持' },
+          );
+        }
       }
       return null;
     }
@@ -1901,13 +1941,21 @@
       overlay.setAttribute('aria-hidden', 'true');
       overlay.innerHTML =
         '<div class="eds-board-drop-overlay-card">' +
-          '<div class="eds-board-drop-overlay-title">释放以导入 PCB 文件</div>' +
-          '<div class="eds-board-drop-formats">' +
-            '<span class="eds-board-format-chip">.kicad_pcb</span>' +
-            '<span class="eds-board-format-chip">.epro2</span>' +
-            '<span class="eds-board-format-chip">.epcb2</span>' +
-            '<span class="eds-board-format-chip">.epru</span>' +
-            '<span class="eds-board-format-chip">.eprj3</span>' +
+          '<div class="eds-board-drop-overlay-title">释放以导入 PCB 或通用制造文件</div>' +
+          '<div class="eds-board-format-groups">' +
+            '<div class="eds-board-format-row">' +
+              '<span class="eds-board-format-group-label">原生 EDA：</span>' +
+              '<span class="eds-board-format-chip">.kicad_pcb</span>' +
+              '<span class="eds-board-format-chip">.epro2</span>' +
+              '<span class="eds-board-format-chip">.epcb2</span>' +
+              '<span class="eds-board-format-chip">.epru</span>' +
+              '<span class="eds-board-format-chip">.eprj3</span>' +
+            '</div>' +
+            '<div class="eds-board-format-row">' +
+              '<span class="eds-board-format-group-label">通用制造格式：</span>' +
+              '<span class="eds-board-format-chip">IPC-2581 (.xml, .cvg)</span>' +
+              '<span class="eds-board-format-chip">ODB++ (.tgz, .tar.gz, .zip)</span>' +
+            '</div>' +
           '</div>' +
         '</div>';
       hostEl.appendChild(overlay);
