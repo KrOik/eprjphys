@@ -431,7 +431,7 @@ def test_cli_zero_input_demo_includes_all_branches_one_question_and_verified_sea
     branches = {b["ref"]: b for b in rails["+5V"]["branches"]}
     assert branches["LDO1"]["limiter"] == "via"
     assert branches[ext_5v]["i_max_a"] == pytest.approx(1.17452, rel=5e-4)
-    assert branches[ext_5v]["drop_mv_per_a"] == pytest.approx(42.571, rel=5e-4)
+    assert branches[ext_5v]["drop_mv_per_a"] == pytest.approx(42.5707, rel=5e-4)
     out = tmp_path / "power.json"
     # Auto mode may delegate to a running MCP daemon, which signs its own output.
     assert (

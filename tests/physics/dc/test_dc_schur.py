@@ -522,7 +522,9 @@ def test_official_board_cli_mcp_and_offline_report(enable_auto_watermark, tmp_pa
     assert solved["dc_checks"]["balance_passed"] and solved["electro_thermal"]["converged"]
     roi = solved["roi_refinement"]
     assert roi["bc_mode"] == "schur" and roi["interface_size"] > 0 and roi["probe_count"] > 0
-    assert roi["max_via_delta_a"] >= 0.0
+    # +5V routes through series vias V1 and V2, so KCL enforces identical via current before/after ROI.
+    assert roi["max_via_delta_a"] == pytest.approx(0.0, abs=1e-6)
+    assert abs(roi["coupled_sink_drop_mv"] - roi["coarse_sink_drop_mv"]) > 0.1
     assert solved["sink_avg_ir_drop_mv"] == pytest.approx(roi["coupled_sink_drop_mv"], abs=0.001)
     assert solved["contact_calibration"]["native_fallbacks"] >= 0
     response = McpSyncTestClient().call_dict(

@@ -126,8 +126,8 @@ def test_raw_stm32_unit_response_and_budget_cache(bridge):
     assert p["operating_current_a"] is None and p["excitation_a"] == 1.0
     assert p["current_source"] == "unknown" and p["voltage_source"] == "net_name"
     assert p["budget_source"] == "default"
-    # Cut-cell 2.5D DC baseline on the Apache-2.0 demo board.
-    assert p["max_drop_mv_per_a"] == pytest.approx(19.77304, rel=2e-4)
+    # Cut-cell 2.5D DC baseline on the Apache-2.0 PCB-only demo board.
+    assert p["max_drop_mv_per_a"] == pytest.approx(19.773036, rel=2e-4)
     assert p["ir_limit_a"] * p["max_drop_mv_per_a"] == pytest.approx(50)
     assert p["effective_resistance_mohm"] != p["max_drop_mv_per_a"]
     assert p["copper_loss_w_per_a2"] * 1000 == pytest.approx(p["effective_resistance_mohm"])
@@ -276,7 +276,7 @@ def test_intent_save_does_not_bulk_confirm(bridge, tmp_path):
         item["confirmed"] = True
     payload["devices"] = [{"refdes": "U1", "confirmed": True, "dissipation_w": 0.1}]
     path = tmp_path / "power-intent.yaml"
-    body = dict(board_token=token, intent=payload, intent_path=str(path), save_to_disk=True)
+    body = dict(board_token=token, repo_root=str(tmp_path), intent=payload, intent_path=str(path), save_to_disk=True)
     bridge("intent", body)
     saved = load_power_intent(path)
     assert not any(r.confirmed for r in saved.rails + saved.devices)

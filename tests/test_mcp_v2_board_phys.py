@@ -1236,3 +1236,146 @@ async def test_board_summary_preserved_after_hazards_and_signal_coverage() -> No
         after_coverage_res = await session.read_resource(summary_uri)
         after_coverage = json.loads(after_coverage_res.contents[0].text)  # type: ignore[union-attr]
         assert after_coverage == initial_summary
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_board_ampacity_mcp_forwards_pulse_and_pulse_train_parameters(
+    tmp_path,
+) -> None:
+    """eprjphys_board_ampacity validates and forwards all 6 pulse params + pulse-train fields."""
+    pcb = tmp_path / "pulse_train.kicad_pcb"
+    pcb.write_text(
+        """(kicad_pcb (version 20240108) (generator "eprjphys_test")
+  (general (thickness 1.6))
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+  )
+  (setup
+    (stackup
+      (layer "F.Cu" (type "copper") (thickness 0.035))
+      (layer "dielectric 1" (type "core") (thickness 1.53) (material "FR4"))
+      (layer "B.Cu" (type "copper") (thickness 0.035))
+    )
+  )
+  (net 0 "")
+  (net 1 "VBUS")
+  (footprint "Test:Pad" (layer "F.Cu") (at 0 0)
+    (property "Reference" "J1")
+    (pad "1" smd rect (at 0 0) (size 2 2) (layers "F.Cu") (net 1 "VBUS"))
+  )
+  (footprint "Test:Pad" (layer "F.Cu") (at 16 0)
+    (property "Reference" "J2")
+    (pad "1" smd rect (at 0 0) (size 2 2) (layers "F.Cu") (net 1 "VBUS"))
+  )
+  (segment (start 0 0) (end 16 0) (width 0.5) (layer "F.Cu") (net 1))
+)
+""",
+        encoding="utf-8",
+    )
+
+    server = _build_server()
+    async with open_client_session(server) as session:
+        # 1. Steady-state call with no pulse fields remains backward-compatible.
+        steady = await session.call_tool(
+            "eprjphys_board_ampacity",
+            {
+                "board_path": str(pcb),
+                "paths": [["J1.1", "J2.1", 1.0]],
+                "copper_um": 35.0,
+            },
+        )
+        assert not steady.is_error
+        assert steady.structured_content.get("pulse_screening") is None
+        assert "pulse_heating" not in steady.structured_content["paths"][0]
+
+        # 2. 30 A, 1 ms on, 10 ms period, 50-pulse train flags tg_exceeded at pulse 23.
+        train_30a = await session.call_tool(
+            "eprjphys_board_ampacity",
+            {
+                "board_path": str(pcb),
+                "paths": [["J1.1", "J2.1", 5.0]],
+                "copper_um": 35.0,
+                "pulse_current_a": 30.0,
+                "pulse_duration_s": 1.0e-3,
+                "pulse_ambient_c": 25.0,
+                "pulse_tg_c": 135.0,
+                "pulse_coupled": True,
+                "pulse_period_s": 10.0e-3,
+                "pulse_count": 50,
+            },
+        )
+        assert not train_30a.is_error
+        sc30 = train_30a.structured_content
+        assert sc30["pulse_screening"]["status"] == "fail"
+        assert sc30["pulse_screening"]["worst_regime"] == "tg_exceeded"
+        assert sc30["pulse_screening"]["inputs"]["pulse_period_s"] == pytest.approx(10.0e-3)
+        assert sc30["pulse_screening"]["inputs"]["pulse_count"] == 50
+        ph30 = sc30["paths"][0]["pulse_heating"]
+        assert ph30["verdict"] == "fail"
+        assert ph30["regime"] == "tg_exceeded"
+        assert ph30["coupled_transient"]["pulse_to_tg"] == 23
+        assert ph30["coupled_transient"]["peak_temp_c"] == pytest.approx(190.46, rel=0.02)
+        assert 30.7 <= ph30["adiabatic"]["melt_complete_action_limit_a2s"] <= 34.4
+
+        # 3. 20 A, 1 ms on, 10 ms period, 50-pulse train passes using coupled cooling.
+        train_20a = await session.call_tool(
+            "eprjphys_board_ampacity",
+            {
+                "board_path": str(pcb),
+                "paths": [["J1.1", "J2.1", 5.0]],
+                "copper_um": 35.0,
+                "pulse_current_a": 20.0,
+                "pulse_duration_s": 1.0e-3,
+                "pulse_period_s": 10.0e-3,
+                "pulse_count": 50,
+                "pulse_coupled": True,
+            },
+        )
+        assert not train_20a.is_error
+        sc20 = train_20a.structured_content
+        assert sc20["pulse_screening"]["status"] == "pass"
+        assert sc20["pulse_screening"]["worst_regime"] == "safe"
+        assert sc20["paths"][0]["pulse_heating"]["coupled_transient"]["peak_temp_c"] == pytest.approx(
+            83.15, rel=0.02
+        )
+
+        # 4. Explicit pulse_i2t_a2s with pulse_coupled=False works end-to-end.
+        i2t_res = await session.call_tool(
+            "eprjphys_board_ampacity",
+            {
+                "board_path": str(pcb),
+                "paths": [["J1.1", "J2.1", 1.0]],
+                "copper_um": 35.0,
+                "pulse_i2t_a2s": 0.2076,
+                "pulse_coupled": False,
+            },
+        )
+        assert not i2t_res.is_error
+        assert i2t_res.structured_content["pulse_screening"]["status"] == "pass"
+        assert "coupled_transient" not in i2t_res.structured_content["paths"][0]["pulse_heating"]
+
+        # 5. Schema validation rejects conflicting or invalid pulse combinations.
+        bad_both = await session.call_tool(
+            "eprjphys_board_ampacity",
+            {
+                "board_path": str(pcb),
+                "pulse_current_a": 20.0,
+                "pulse_duration_s": 1.0e-3,
+                "pulse_i2t_a2s": 0.4,
+            },
+        )
+        assert bad_both.is_error
+
+        bad_width = await session.call_tool(
+            "eprjphys_board_ampacity",
+            {
+                "board_path": str(pcb),
+                "pulse_current_a": 20.0,
+                "pulse_duration_s": 12.0e-3,
+                "pulse_period_s": 10.0e-3,
+                "pulse_count": 5,
+            },
+        )
+        assert bad_width.is_error
