@@ -728,10 +728,61 @@ class BoardAmpacityRequest(IndexedBoardSourceMixin):
         default=False,
         description="Heating check.",
     )
+    pulse_current_a: PositiveFloat | None = Field(
+        default=None,
+        description="Pulse current amplitude (A).",
+    )
+    pulse_duration_s: PositiveFloat | None = Field(
+        default=None,
+        description="Pulse on-time duration (s).",
+    )
+    pulse_i2t_a2s: PositiveFloat | None = Field(
+        default=None,
+        description="Pulse action integral I^2*t (A^2*s).",
+    )
+    pulse_ambient_c: float | None = Field(
+        default=None,
+        description="Initial copper temperature for pulse screen (C).",
+    )
+    pulse_tg_c: float | None = Field(
+        default=None,
+        description="FR4 Tg limit for pulse screen (C).",
+    )
+    pulse_coupled: StrictBool | None = Field(
+        default=None,
+        description="Run coupled Cu-FR4 transient solver.",
+    )
+    pulse_period_s: PositiveFloat | None = Field(
+        default=None,
+        description="Repetitive pulse-train period (s).",
+    )
+    pulse_count: Annotated[StrictInt, Field(ge=1)] | None = Field(
+        default=None,
+        description="Repetitive pulse count.",
+    )
     strict: StrictBool = Field(
         default=False,
         description="Strict exit.",
     )
+
+    @model_validator(mode="after")
+    def _validate_pulse_options(self) -> "BoardAmpacityRequest":
+        if self.pulse_current_a is not None and self.pulse_i2t_a2s is not None:
+            raise ValueError("Specify either pulse_current_a or pulse_i2t_a2s, not both.")
+        if self.pulse_current_a is not None and self.pulse_duration_s is None:
+            raise ValueError("pulse_current_a requires pulse_duration_s.")
+        if self.pulse_period_s is not None or self.pulse_count is not None:
+            if self.pulse_i2t_a2s is not None:
+                raise ValueError("pulse_period_s / pulse_count cannot be combined with pulse_i2t_a2s.")
+            if self.pulse_duration_s is None:
+                raise ValueError("pulse_period_s / pulse_count require pulse_duration_s.")
+            if self.pulse_count is not None and self.pulse_count > 1 and self.pulse_period_s is None:
+                raise ValueError("pulse_count > 1 requires pulse_period_s.")
+            if self.pulse_period_s is not None and self.pulse_duration_s > self.pulse_period_s * (
+                1.0 + 1.0e-12
+            ):
+                raise ValueError("pulse_duration_s must be <= pulse_period_s.")
+        return self
 
 
 class BoardAmpacityResponse(McpOutputModel):
@@ -744,6 +795,7 @@ class BoardAmpacityResponse(McpOutputModel):
     exit_code: int = 0
     board_sha256: str | None = None
     board_ref: str | None = None
+    pulse_screening: dict[str, Any] | None = None
 
 
 class BoardLayoutCopyRequest(McpRequestModel):
