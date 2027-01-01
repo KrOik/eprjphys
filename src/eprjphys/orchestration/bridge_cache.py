@@ -701,6 +701,9 @@ class _AuditCache:
             schema_version=CACHE_SCHEMA_VERSION,
         )
 
+    def has(self, key: str) -> bool:
+        return self._cache.has(key)
+
     def clear(self, geometry_hash: str | None = None) -> int:
         return self._cache.clear(geometry_hash=geometry_hash)
 
@@ -811,6 +814,14 @@ class _LayoutAuditCache(_AuditCache):
     def _key(geometry_hash: str, layout_input_hash: str, overrides_fp: str) -> str:
         return canonical_json_fingerprint([geometry_hash, layout_input_hash, overrides_fp])
 
+    def has(
+        self,
+        geometry_hash: str,
+        layout_input_hash: str,
+        overrides_fp: str = "",
+    ) -> bool:
+        return self._cache.has(self._key(geometry_hash, layout_input_hash, overrides_fp))
+
     def get(
         self,
         geometry_hash: str,
@@ -834,19 +845,211 @@ class _LayoutAuditCache(_AuditCache):
         )
 
 
+@dataclass(slots=True)
+class _AnalysisDiskMeta:
+    vault_fp: str | None
+    cache_key: str | None
+    geometry_hash: str | None
+    board_token: str | None
+    mtime: float
+    mtime_ns: int
+    full_meta: bool = False
+    non_owners: set[str] = field(default_factory=set)
+
+
+class _AnalysisDirState:
+    """Shared in-memory disk metadata index and generation state per cache directory."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self._stem_locks_guard = threading.Lock()
+        self._stem_locks: weakref.WeakValueDictionary[str, threading.Lock] = (
+            weakref.WeakValueDictionary()
+        )
+        self.generation: int = 0
+        self.stem_generations: dict[str, int] = {}
+        self.index: dict[str, _AnalysisDiskMeta] = {}
+        self.clear_fences: list[tuple[int, str, str | None, str | None]] = []
+
+    def stem_lock(self, stem: str) -> threading.Lock:
+        with self._stem_locks_guard:
+            lock = self._stem_locks.get(stem)
+            if lock is None:
+                lock = threading.Lock()
+                self._stem_locks[stem] = lock
+            return lock
+
+    def is_write_superseded_locked(
+        self,
+        stem: str,
+        write_gen: int,
+        vault_fp: str,
+        geometry_hash: str | None,
+        board_token: str | None,
+    ) -> bool:
+        if self.stem_generations.get(stem, 0) != write_gen:
+            return True
+        for fence_gen, fence_vault, fence_gh, fence_bt in self.clear_fences:
+            if (
+                fence_gen > write_gen
+                and fence_vault == vault_fp
+                and (
+                    (fence_gh is None and fence_bt is None)
+                    or (fence_gh is not None and geometry_hash == fence_gh)
+                    or (fence_bt is not None and board_token == fence_bt)
+                )
+            ):
+                return True
+        return False
+
+    def record_full_meta(
+        self,
+        stem: str,
+        vault_fp: str,
+        cache_key: str,
+        geometry_hash: str | None,
+        board_token: str | None,
+        mtime: float,
+        mtime_ns: int,
+    ) -> None:
+        with self.lock:
+            self.index[stem] = _AnalysisDiskMeta(
+                vault_fp=vault_fp,
+                cache_key=cache_key,
+                geometry_hash=geometry_hash,
+                board_token=board_token,
+                mtime=mtime,
+                mtime_ns=mtime_ns,
+                full_meta=True,
+            )
+
+    def record_ownership(
+        self,
+        stem: str,
+        vault_fp: str,
+        owned: bool,
+        mtime: float,
+        mtime_ns: int,
+    ) -> None:
+        with self.lock:
+            existing = self.index.get(stem)
+            if existing is not None and existing.mtime_ns == mtime_ns:
+                if owned:
+                    existing.vault_fp = vault_fp
+                    existing.non_owners.discard(vault_fp)
+                else:
+                    existing.non_owners.add(vault_fp)
+                return
+            if owned:
+                self.index[stem] = _AnalysisDiskMeta(
+                    vault_fp=vault_fp,
+                    cache_key=None,
+                    geometry_hash=None,
+                    board_token=None,
+                    mtime=mtime,
+                    mtime_ns=mtime_ns,
+                    full_meta=False,
+                )
+            else:
+                self.index[stem] = _AnalysisDiskMeta(
+                    vault_fp=None,
+                    cache_key=None,
+                    geometry_hash=None,
+                    board_token=None,
+                    mtime=mtime,
+                    mtime_ns=mtime_ns,
+                    full_meta=False,
+                    non_owners={vault_fp},
+                )
+
+    def pop_meta(self, stem: str) -> None:
+        with self.lock:
+            self.index.pop(stem, None)
+
+
+_ANALYSIS_DIR_STATES_LOCK = threading.Lock()
+_ANALYSIS_DIR_STATES: weakref.WeakValueDictionary[Path, _AnalysisDirState] = (
+    weakref.WeakValueDictionary()
+)
+
+
+def _analysis_dir_state(cache_dir: Path) -> _AnalysisDirState:
+    resolved = cache_dir.resolve()
+    with _ANALYSIS_DIR_STATES_LOCK:
+        state = _ANALYSIS_DIR_STATES.get(resolved)
+        if state is None:
+            state = _AnalysisDirState()
+            _ANALYSIS_DIR_STATES[resolved] = state
+        return state
+
+
 _ANALYSIS_DISK_COND = threading.Condition()
 
 
 _ANALYSIS_DISK_QUEUE: queue.Queue[
-    tuple[Path, Path, str, dict[str, Any], bytes, AnalysisCache] | None
+    tuple[Path, Path, str, dict[str, Any], bytes, AnalysisCache, str, int] | None
 ] = queue.Queue()
 
 
 _ANALYSIS_DISK_INFLIGHT: dict[Path, int] = {}
 _ANALYSIS_DISK_PENDING_PATHS: dict[Path, int] = {}
+_ANALYSIS_DISK_VAULT_GENS: dict[tuple[Path, str], list[int]] = {}
 
 
 _ANALYSIS_DISK_THREAD: threading.Thread | None = None
+
+
+def _register_analysis_disk_write(
+    dir_key: Path,
+    path_key: Path,
+    vault_fp: str,
+    write_gen: int,
+    *,
+    ensure_thread: bool = False,
+) -> bool:
+    global _ANALYSIS_DISK_THREAD
+    with _ANALYSIS_DISK_COND:
+        if ensure_thread and (_ANALYSIS_DISK_THREAD is None or not _ANALYSIS_DISK_THREAD.is_alive()):
+            thread = threading.Thread(
+                target=_analysis_disk_worker_loop,
+                name="eprjphys-analysis-disk-writer",
+                daemon=True,
+            )
+            try:
+                thread.start()
+            except RuntimeError:
+                return False
+            _ANALYSIS_DISK_THREAD = thread
+        _ANALYSIS_DISK_INFLIGHT[dir_key] = _ANALYSIS_DISK_INFLIGHT.get(dir_key, 0) + 1
+        _ANALYSIS_DISK_PENDING_PATHS[path_key] = _ANALYSIS_DISK_PENDING_PATHS.get(path_key, 0) + 1
+        _ANALYSIS_DISK_VAULT_GENS.setdefault((dir_key, vault_fp), []).append(write_gen)
+    return True
+
+
+def _complete_analysis_disk_write(
+    dir_key: Path,
+    path_key: Path,
+    vault_fp: str,
+    write_gen: int,
+) -> None:
+    with _ANALYSIS_DISK_COND:
+        rem = _ANALYSIS_DISK_INFLIGHT.get(dir_key, 1) - 1
+        if rem <= 0:
+            _ANALYSIS_DISK_INFLIGHT.pop(dir_key, None)
+        else:
+            _ANALYSIS_DISK_INFLIGHT[dir_key] = rem
+        prem = _ANALYSIS_DISK_PENDING_PATHS.get(path_key, 1) - 1
+        if prem <= 0:
+            _ANALYSIS_DISK_PENDING_PATHS.pop(path_key, None)
+        else:
+            _ANALYSIS_DISK_PENDING_PATHS[path_key] = prem
+        gens = _ANALYSIS_DISK_VAULT_GENS.get((dir_key, vault_fp))
+        if gens is not None:
+            with contextlib.suppress(ValueError):
+                gens.remove(write_gen)
+            if not gens:
+                _ANALYSIS_DISK_VAULT_GENS.pop((dir_key, vault_fp), None)
+        _ANALYSIS_DISK_COND.notify_all()
 
 
 def _replace_encrypted_cache(path: Path, sealed: bytes) -> None:
@@ -884,61 +1087,85 @@ def _write_analysis_disk_file(
         return False
 
 
+def _execute_analysis_disk_write(
+    cache_obj: AnalysisCache,
+    dir_key: Path,
+    disk_path: Path,
+    cache_key: str,
+    entry: dict[str, Any],
+    vault_key: bytes,
+    vault_fp: str,
+    write_gen: int,
+) -> None:
+    path_key = dir_key / disk_path.name
+    stem = disk_path.stem
+    dir_state = cache_obj._dir_state
+    gh = entry.get("geometry_hash")
+    bt = entry.get("board_token")
+    try:
+        if dir_state is not None:
+            with dir_state.lock:
+                if dir_state.is_write_superseded_locked(stem, write_gen, vault_fp, gh, bt):
+                    return
+            wrote = False
+            with dir_state.stem_lock(stem):
+                with dir_state.lock:
+                    if dir_state.is_write_superseded_locked(stem, write_gen, vault_fp, gh, bt):
+                        return
+                wrote = cache_obj._write_disk_file(disk_path, cache_key, entry, vault_key)
+                if wrote:
+                    with contextlib.suppress(OSError):
+                        st = disk_path.stat()
+                        dir_state.record_full_meta(
+                            stem,
+                            vault_fp,
+                            cache_key,
+                            gh,
+                            bt,
+                            st.st_mtime,
+                            st.st_mtime_ns,
+                        )
+            if wrote:
+                with cache_obj._disk_prune_lock:
+                    cache_obj._prune_disk_locked()
+        else:
+            if cache_obj._write_disk_file(disk_path, cache_key, entry, vault_key):
+                with cache_obj._disk_prune_lock:
+                    cache_obj._prune_disk_locked()
+    finally:
+        _complete_analysis_disk_write(dir_key, path_key, vault_fp, write_gen)
+
+
 def _analysis_disk_worker_loop() -> None:
     while True:
         item = _ANALYSIS_DISK_QUEUE.get()
         if item is None:
             return
-        dir_key, disk_path, cache_key, entry, vault_key, cache_obj = item
-        path_key = dir_key / disk_path.name
-        try:
-            with contextlib.suppress(Exception), vault_key_scope(vault_key):
-                if cache_obj._write_disk_file(disk_path, cache_key, entry, vault_key):
-                    with cache_obj._disk_prune_lock:
-                        cache_obj._prune_disk_locked()
-        finally:
-            with _ANALYSIS_DISK_COND:
-                rem = _ANALYSIS_DISK_INFLIGHT.get(dir_key, 1) - 1
-                if rem <= 0:
-                    _ANALYSIS_DISK_INFLIGHT.pop(dir_key, None)
-                else:
-                    _ANALYSIS_DISK_INFLIGHT[dir_key] = rem
-                prem = _ANALYSIS_DISK_PENDING_PATHS.get(path_key, 1) - 1
-                if prem <= 0:
-                    _ANALYSIS_DISK_PENDING_PATHS.pop(path_key, None)
-                else:
-                    _ANALYSIS_DISK_PENDING_PATHS[path_key] = prem
-                _ANALYSIS_DISK_COND.notify_all()
+        dir_key, disk_path, cache_key, entry, vault_key, cache_obj, vault_fp, write_gen = item
+        with contextlib.suppress(Exception), vault_key_scope(vault_key):
+            _execute_analysis_disk_write(
+                cache_obj, dir_key, disk_path, cache_key, entry, vault_key, vault_fp, write_gen
+            )
 
 
 def _enqueue_analysis_disk_write(
     cache_obj: AnalysisCache,
+    dir_key: Path,
     disk_path: Path,
     cache_key: str,
     entry: dict[str, Any],
     vault_key: bytes,
+    vault_fp: str,
+    write_gen: int,
 ) -> None:
-    global _ANALYSIS_DISK_THREAD
-    with contextlib.suppress(OSError):
-        dir_key = disk_path.parent.resolve()
-        path_key = dir_key / disk_path.name
-        with _ANALYSIS_DISK_COND:
-            if _ANALYSIS_DISK_THREAD is None or not _ANALYSIS_DISK_THREAD.is_alive():
-                thread = threading.Thread(
-                    target=_analysis_disk_worker_loop,
-                    name="eprjphys-analysis-disk-writer",
-                    daemon=True,
-                )
-                try:
-                    thread.start()
-                except RuntimeError:
-                    return
-                _ANALYSIS_DISK_THREAD = thread
-            _ANALYSIS_DISK_INFLIGHT[dir_key] = _ANALYSIS_DISK_INFLIGHT.get(dir_key, 0) + 1
-            _ANALYSIS_DISK_PENDING_PATHS[path_key] = (
-                _ANALYSIS_DISK_PENDING_PATHS.get(path_key, 0) + 1
-            )
-        _ANALYSIS_DISK_QUEUE.put((dir_key, disk_path, cache_key, entry, vault_key, cache_obj))
+    path_key = dir_key / disk_path.name
+    if not _register_analysis_disk_write(
+        dir_key, path_key, vault_fp, write_gen, ensure_thread=True
+    ):
+        return
+    _ANALYSIS_DISK_QUEUE.put(
+        (dir_key, disk_path, cache_key, entry, vault_key, cache_obj, vault_fp, write_gen)
+    )
 
 
 def _wait_for_analysis_disk_path(disk_path: Path, timeout: float = 10.0) -> bool:
@@ -978,6 +1205,29 @@ def _flush_analysis_disk_writes(cache_dir: Path | None = None, timeout: float = 
             _ANALYSIS_DISK_COND.wait(timeout=rem)
 
 
+def _flush_analysis_vault_writes_before(
+    cache_dir: Path,
+    vault_fp: str,
+    before_gen: int,
+    timeout: float = 10.0,
+) -> bool:
+    deadline = time.monotonic() + max(0.0, timeout)
+    try:
+        dir_key = cache_dir.resolve()
+    except OSError:
+        return True
+    key = (dir_key, vault_fp)
+    with _ANALYSIS_DISK_COND:
+        while True:
+            gens = _ANALYSIS_DISK_VAULT_GENS.get(key)
+            if not gens or not any(g < before_gen for g in gens):
+                return True
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return False
+            _ANALYSIS_DISK_COND.wait(timeout=rem)
+
+
 class AnalysisCache:
     """Thread-safe two-tier solver result cache. A hit never renews the original TTL."""
 
@@ -999,6 +1249,7 @@ class AnalysisCache:
             raise ValueError("ttl_seconds must be finite and non-negative.")
         self._max_disk_entries = max(1, int(max_disk_entries))
         self._cache_dir: Path | None = Path(cache_dir) if cache_dir is not None else None
+        self._dir_state: _AnalysisDirState | None = None
         self._lock = threading.Lock()
         self._entries: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
         self._mutation_lock = threading.Lock()
@@ -1012,10 +1263,12 @@ class AnalysisCache:
         if self._cache_dir is not None:
             try:
                 self._cache_dir.mkdir(parents=True, exist_ok=True)
+                self._dir_state = _analysis_dir_state(self._cache_dir)
                 with self._disk_prune_lock:
                     self._prune_disk_locked()
             except OSError:
                 self._cache_dir = None
+                self._dir_state = None
 
     @staticmethod
     def _is_safe_key(cache_key: str) -> bool:
@@ -1040,11 +1293,32 @@ class AnalysisCache:
         except (OSError, ValueError):
             return False
 
+    def _is_owned_indexed(
+        self,
+        path: Path,
+        stem: str,
+        mtime: float,
+        mtime_ns: int,
+        vault_fp: str,
+        index_snapshot: dict[str, _AnalysisDiskMeta],
+    ) -> bool:
+        meta = index_snapshot.get(stem)
+        if meta is not None and meta.mtime_ns == mtime_ns:
+            if meta.vault_fp == vault_fp:
+                return True
+            if meta.vault_fp is not None or vault_fp in meta.non_owners:
+                return False
+        owned = self._owns_path(path)
+        if self._dir_state is not None:
+            self._dir_state.record_ownership(stem, vault_fp, owned, mtime, mtime_ns)
+        return owned
+
     def _prune_disk_locked(self) -> None:
         if self._cache_dir is None or not self._ttl:
             return
         try:
-            enc_entries: list[tuple[float, Path]] = []
+            enc_entries: list[tuple[float, int, str, Path]] = []
+            seen_stems: set[str] = set()
             with os.scandir(self._cache_dir) as it:
                 for de in it:
                     name = de.name
@@ -1057,17 +1331,33 @@ class AnalysisCache:
                         stem = name[:-4]
                         if re.fullmatch(r"[0-9a-f]{64}", stem):
                             with contextlib.suppress(OSError):
-                                enc_entries.append((de.stat().st_mtime, Path(de.path)))
+                                st = de.stat()
+                                seen_stems.add(stem)
+                                enc_entries.append((st.st_mtime, st.st_mtime_ns, stem, Path(de.path)))
+            index_snapshot: dict[str, _AnalysisDiskMeta] = {}
+            if self._dir_state is not None:
+                with self._dir_state.lock:
+                    for stale_stem in list(self._dir_state.index):
+                        if stale_stem not in seen_stems:
+                            del self._dir_state.index[stale_stem]
+                    index_snapshot = dict(self._dir_state.index)
             enc_entries.sort(key=lambda item: item[0])
             cutoff = time.time() - self._ttl
             if len(enc_entries) <= self._max_disk_entries:
-                enc_entries = [(mt, p) for mt, p in enc_entries if mt <= cutoff]
-            owned = [(mt, p) for mt, p in enc_entries if self._owns_path(p)]
+                enc_entries = [item for item in enc_entries if item[0] <= cutoff]
+            vault_fp = vault_key_fingerprint()
+            owned = [
+                (mt, stem, p)
+                for mt, mt_ns, stem, p in enc_entries
+                if self._is_owned_indexed(p, stem, mt, mt_ns, vault_fp, index_snapshot)
+            ]
             excess = len(owned) - self._max_disk_entries
-            for i, (mt, old_file) in enumerate(owned):
+            for i, (mt, stem, old_file) in enumerate(owned):
                 if i >= excess and mt > cutoff:
                     break
                 old_file.unlink(missing_ok=True)
+                if self._dir_state is not None:
+                    self._dir_state.pop_meta(stem)
         except OSError:
             pass
 
@@ -1108,7 +1398,8 @@ class AnalysisCache:
         return record[1]
 
     def get(self, cache_key: str, *, record_miss: bool = True) -> tuple[dict[str, Any] | None, str]:
-        scoped = vault_key_fingerprint() + ":" + cache_key
+        vault_fp = vault_key_fingerprint()
+        scoped = vault_fp + ":" + cache_key
         with self._lock:
             entry = self._get_memory(scoped)
             if entry is not None:
@@ -1128,7 +1419,8 @@ class AnalysisCache:
             # concurrent memory hits and stats are never stalled by I/O.
             if disk_path.is_file():
                 try:
-                    mtime = disk_path.stat().st_mtime
+                    st = disk_path.stat()
+                    mtime = st.st_mtime
                     if time.time() - mtime >= self._ttl:
                         raise ValueError("Expired cache entry")
                     loaded = self._read_disk(disk_path, cache_key)
@@ -1141,6 +1433,16 @@ class AnalysisCache:
                         born = min(mtime, float(loaded.get("cached_ts", mtime)))
                         if time.time() - born >= self._ttl:
                             raise ValueError("Expired cache entry")
+                        if self._dir_state is not None:
+                            self._dir_state.record_full_meta(
+                                disk_path.stem,
+                                vault_fp,
+                                cache_key,
+                                loaded.get("geometry_hash"),
+                                loaded.get("board_token"),
+                                mtime,
+                                st.st_mtime_ns,
+                            )
                         with self._lock:
                             if self._clear_generation == clear_gen:
                                 self._remember(scoped, born, loaded)
@@ -1150,6 +1452,8 @@ class AnalysisCache:
                 except (OSError, ValueError, KeyError, TypeError):
                     with contextlib.suppress(OSError):
                         disk_path.unlink(missing_ok=True)
+                    if self._dir_state is not None:
+                        self._dir_state.pop_meta(disk_path.stem)
 
         if record_miss:
             with self._lock:
@@ -1159,7 +1463,8 @@ class AnalysisCache:
     def put(self, cache_key: str, entry: dict[str, Any]) -> None:
         if not self._ttl:
             return
-        scoped = vault_key_fingerprint() + ":" + cache_key
+        vault_fp = vault_key_fingerprint()
+        scoped = vault_fp + ":" + cache_key
         # Phase 1 is safe to persist: skip_board_audits participates in the cache key.
         payload = entry.get("payload") if isinstance(entry.get("payload"), Mapping) else {}
         perf = payload.get("performance_mode")
@@ -1167,6 +1472,8 @@ class AnalysisCache:
             perf = perf.get("active") or perf.get("enabled")
         heatmaps = payload.get("heatmaps")
         async_disk = bool(perf) or (isinstance(heatmaps, Sequence) and len(heatmaps) >= 6)
+
+        sync_write: tuple[Path, Path, bytes, int] | None = None
         with self._mutation_lock:
             with self._lock:
                 self._clear_generation += 1
@@ -1174,11 +1481,32 @@ class AnalysisCache:
                 disk_path = self._disk_path(cache_key)
             if disk_path is not None:
                 key = current_vault_key()
-                if async_disk:
-                    _enqueue_analysis_disk_write(self, disk_path, cache_key, entry, key)
-                elif self._write_disk_file(disk_path, cache_key, entry, key):
-                    with self._disk_prune_lock:
-                        self._prune_disk_locked()
+                dir_key: Path | None = None
+                with contextlib.suppress(OSError):
+                    dir_key = disk_path.parent.resolve()
+                if dir_key is not None:
+                    write_gen = 0
+                    if self._dir_state is not None:
+                        with self._dir_state.lock:
+                            self._dir_state.generation += 1
+                            write_gen = self._dir_state.generation
+                            self._dir_state.stem_generations[disk_path.stem] = write_gen
+                    if async_disk:
+                        _enqueue_analysis_disk_write(
+                            self, dir_key, disk_path, cache_key, entry, key, vault_fp, write_gen
+                        )
+                    else:
+                        path_key = dir_key / disk_path.name
+                        _register_analysis_disk_write(dir_key, path_key, vault_fp, write_gen)
+                        sync_write = (dir_key, disk_path, key, write_gen)
+
+        # Perform synchronous disk serialization, AEAD sealing, replacement, and
+        # pruning outside _mutation_lock and _lock so concurrent requests are not stalled.
+        if sync_write is not None:
+            dir_key, disk_path, key, write_gen = sync_write
+            _execute_analysis_disk_write(
+                self, dir_key, disk_path, cache_key, entry, key, vault_fp, write_gen
+            )
 
     def flush(self, timeout: float = 10.0) -> bool:
         return self._cache_dir is None or _flush_analysis_disk_writes(self._cache_dir, timeout)
@@ -1189,41 +1517,132 @@ class AnalysisCache:
         geometry_hash: str | None = None,
         board_token: str | None = None,
     ) -> int:
-        with self._mutation_lock:
-            # Do not allow a queued Phase 1 write to resurrect a cleared result.
-            while not self.flush():
-                with _ANALYSIS_DISK_COND:
-                    if _ANALYSIS_DISK_THREAD is None or not _ANALYSIS_DISK_THREAD.is_alive():
-                        break
-            return self._clear_after_flush(geometry_hash, board_token)
-
-    def _clear_after_flush(self, geometry_hash: str | None, board_token: str | None) -> int:
-        def matches(item):
+        def matches_item(item: Mapping[str, Any]) -> bool:
             return (
                 (geometry_hash is None and board_token is None)
                 or (geometry_hash is not None and item.get("geometry_hash") == geometry_hash)
                 or (board_token is not None and item.get("board_token") == board_token)
             )
 
-        removed = set()
-        prefix = vault_key_fingerprint() + ":"
-        with self._lock:
-            self._clear_generation += 1
-            for key, (_, item) in list(self._entries.items()):
-                if key.startswith(prefix) and matches(item):
-                    del self._entries[key]
-                    removed.add(key[len(prefix) :])
-        if self._cache_dir is not None:
+        def matches_meta(meta: _AnalysisDiskMeta) -> bool:
+            return (
+                (geometry_hash is None and board_token is None)
+                or (geometry_hash is not None and meta.geometry_hash == geometry_hash)
+                or (board_token is not None and meta.board_token == board_token)
+            )
+
+        vault_fp = vault_key_fingerprint()
+        prefix = vault_fp + ":"
+        removed: set[str] = set()
+        dir_clear_gen = 0
+        fence: tuple[int, str, str | None, str | None] | None = None
+
+        with self._mutation_lock:
+            with self._lock:
+                self._clear_generation += 1
+                for key, (_, item) in list(self._entries.items()):
+                    if key.startswith(prefix) and matches_item(item):
+                        del self._entries[key]
+                        removed.add(key[len(prefix) :])
+            if self._dir_state is not None:
+                with self._dir_state.lock:
+                    self._dir_state.generation += 1
+                    dir_clear_gen = self._dir_state.generation
+                    fence = (dir_clear_gen, vault_fp, geometry_hash, board_token)
+                    self._dir_state.clear_fences.append(fence)
+
+        if self._cache_dir is None:
+            return len(removed)
+
+        try:
+            # Flush pending writes for the target vault started before this clear,
+            # outside _mutation_lock so unrelated memory hits and writes never stall.
+            while not _flush_analysis_vault_writes_before(
+                self._cache_dir, vault_fp, dir_clear_gen
+            ):
+                with _ANALYSIS_DISK_COND:
+                    if _ANALYSIS_DISK_THREAD is None or not _ANALYSIS_DISK_THREAD.is_alive():
+                        break
+
             with self._disk_prune_lock:
                 self._prune_disk_locked()
+
+            index_snapshot: dict[str, _AnalysisDiskMeta] = {}
+            if self._dir_state is not None:
+                with self._dir_state.lock:
+                    index_snapshot = dict(self._dir_state.index)
+
+            unconditional = geometry_hash is None and board_token is None
             for path in self._cache_dir.glob("*.enc"):
+                stem = path.stem
                 try:
-                    item = self._read_disk(path)
-                    if matches(item):
-                        path.unlink(missing_ok=True)
-                        removed.add(item["cache_key"])
-                except (OSError, ValueError, KeyError, TypeError):
+                    st = path.stat()
+                except OSError:
                     continue
+                meta = index_snapshot.get(stem)
+                matched_key: str | None = None
+                needs_read = True
+                if meta is not None and meta.mtime_ns == st.st_mtime_ns:
+                    if meta.vault_fp is not None and meta.vault_fp != vault_fp:
+                        continue
+                    if vault_fp in meta.non_owners:
+                        continue
+                    if meta.vault_fp == vault_fp:
+                        if unconditional and meta.cache_key is not None:
+                            matched_key = meta.cache_key
+                            needs_read = False
+                        elif meta.full_meta:
+                            needs_read = False
+                            if matches_meta(meta) and meta.cache_key is not None:
+                                matched_key = meta.cache_key
+                if needs_read:
+                    try:
+                        item = self._read_disk(path)
+                    except (OSError, ValueError, KeyError, TypeError):
+                        if self._dir_state is not None:
+                            self._dir_state.record_ownership(
+                                stem, vault_fp, False, st.st_mtime, st.st_mtime_ns
+                            )
+                        continue
+                    item_key = item.get("cache_key")
+                    if isinstance(item_key, str):
+                        if matches_item(item):
+                            matched_key = item_key
+                        elif self._dir_state is not None:
+                            self._dir_state.record_full_meta(
+                                stem,
+                                vault_fp,
+                                item_key,
+                                item.get("geometry_hash"),
+                                item.get("board_token"),
+                                st.st_mtime,
+                                st.st_mtime_ns,
+                            )
+
+                if matched_key is not None:
+                    if self._dir_state is not None:
+                        with self._dir_state.stem_lock(stem):
+                            with self._dir_state.lock:
+                                superseded = (
+                                    self._dir_state.stem_generations.get(stem, 0) > dir_clear_gen
+                                )
+                            if not superseded:
+                                path.unlink(missing_ok=True)
+                                removed.add(matched_key)
+                                with self._dir_state.lock:
+                                    if (
+                                        self._dir_state.stem_generations.get(stem, 0)
+                                        <= dir_clear_gen
+                                    ):
+                                        self._dir_state.index.pop(stem, None)
+                    else:
+                        path.unlink(missing_ok=True)
+                        removed.add(matched_key)
+        finally:
+            if self._dir_state is not None and fence is not None:
+                with self._dir_state.lock, contextlib.suppress(ValueError):
+                    self._dir_state.clear_fences.remove(fence)
+
         return len(removed)
 
     def stats(self) -> dict[str, Any]:
@@ -1343,6 +1762,25 @@ except ModuleNotFoundError as exc:
                 "cached_ts": data["created_at"],
                 "payload": data["entry"],
             }
+
+        def has(self, cache_key: str) -> bool:
+            if not self._ttl:
+                return False
+            scoped = vault_key_fingerprint() + ":" + cache_key
+            with self._lock:
+                record = self._entries.get(scoped)
+                if record is not None:
+                    if time.time() - record[0] < self._ttl:
+                        return True
+                    del self._entries[scoped]
+            disk_path = self._disk_path(cache_key)
+            if disk_path is None:
+                return False
+            try:
+                st = disk_path.stat()
+            except OSError:
+                return False
+            return time.time() - st.st_mtime < self._ttl
 
         def get(self, cache_key, *, record_miss=True):
             record, source = super().get(cache_key, record_miss=record_miss)

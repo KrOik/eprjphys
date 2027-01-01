@@ -39,7 +39,7 @@ from eprjphys.core.thermal_packages import (
     match_package_template,
     resolve_component_thermal_spec,
 )
-from eprjphys.core.units import mm_to_m
+from eprjphys.core.units import CU_ALPHA_20C, mm_to_m
 from eprjphys.solvers.collision_3d import (
     BoardSurface3D,
     Solid3D,
@@ -767,6 +767,93 @@ class InterconnectConfig:
     r_j_to_leads_internal_c_per_w: float | None = None
 
 
+_INTERCONNECT_CONFIG_FIELDS: frozenset[str] = frozenset(
+    {
+        "solder_k_w_per_mk",
+        "solder_standoff_mm",
+        "stencil_coverage",
+        "void_fraction",
+        "via_wick_fraction",
+        "min_effective_solder_fraction",
+        "leadframe_alloy",
+        "leadframe_k_w_per_mk",
+        "lead_style",
+        "lead_length_mm",
+        "lead_width_mm",
+        "lead_thickness_mm",
+        "solder_fillet_rth_c_per_w",
+        "bga_ball_height_mm",
+        "bga_pad_radius_mm",
+        "bga_mid_radius_mm",
+        "bga_die_shadow_ratio",
+        "bga_substrate_r_spread_c_per_w",
+        "r_epad_branch_c_per_w",
+        "r_lead_per_pin_c_per_w",
+        "r_j_to_leads_internal_c_per_w",
+    }
+)
+
+
+def merge_interconnect_config(
+    base: InterconnectConfig | None,
+    override: InterconnectConfig | Mapping[str, Any] | None,
+) -> InterconnectConfig | None:
+    """Merge user interconnect overrides onto an auto-extracted base `InterconnectConfig`."""
+    if override is None:
+        return base
+    if isinstance(override, InterconnectConfig):
+        if base is None:
+            return override
+        updates = {
+            k: getattr(override, k)
+            for k in _INTERCONNECT_CONFIG_FIELDS
+            if getattr(override, k) != getattr(InterconnectConfig(), k)
+        }
+        return replace(base, **updates) if updates else base
+    if isinstance(override, Mapping):
+        unknown = set(override.keys()) - _INTERCONNECT_CONFIG_FIELDS
+        if unknown:
+            raise ValueError(f"Unknown InterconnectConfig field(s): {sorted(unknown)}")
+        updates = {k: v for k, v in override.items() if v is not None}
+        if not updates:
+            return base
+        return replace(base or InterconnectConfig(), **updates)
+    raise TypeError(f"Unsupported interconnect override type: {type(override).__name__}")
+
+
+def estimate_epad_via_wick_interconnect(
+    board: BoardGeometry,
+    pad_groups: PadContactGroups | None,
+) -> InterconnectConfig | None:
+    """Estimate uncapped via-in-pad wicking loss when thermal vias pierce an EPAD."""
+    if (
+        pad_groups is None
+        or pad_groups.package_kind != "epad_leads"
+        or pad_groups.epad_wkb_hex is None
+        or pad_groups.epad_area_mm2 <= 0.0
+        or not getattr(board, "vias", None)
+    ):
+        return None
+    epad_geom = shapely.from_wkb(pad_groups.epad_wkb_hex)
+    uncapped_bores = []
+    for v in board.vias:
+        if float(getattr(v, "drill_mm", 0.0) or 0.0) <= 0.0:
+            continue
+        if float(getattr(v, "fill_k_w_per_mk", 0.0) or 0.0) > 0.0:
+            continue
+        pt = shapely.Point(float(v.x_mm), float(v.y_mm))
+        if epad_geom.covers(pt):
+            uncapped_bores.append(pt.buffer(0.5 * float(v.drill_mm), quad_segs=24))
+    if not uncapped_bores:
+        return None
+    drill_frac = (
+        epad_geom.intersection(shapely.union_all(uncapped_bores)).area
+        / pad_groups.epad_area_mm2
+    )
+    wick_frac = compute_epad_via_wick_fraction(drill_frac)
+    return InterconnectConfig(via_wick_fraction=wick_frac) if wick_frac > 0.0 else None
+
+
 @dataclass(frozen=True, slots=True)
 class PadContactGroups:
     """Typed mounting-face solder pad groups separating EPAD, peripheral leads, and BGA balls."""
@@ -906,6 +993,7 @@ class Thermal25DResult:
     # The primary node drives electrical feedback. On split foil the
     # hottest fragment in each cell is tracked separately for the heatmap.
     peak_map_c: np.ndarray | None = None
+    joule_power_map_w: np.ndarray | None = None
     ground_joule_power_w: float = 0.0
     return_net: str | None = None
     return_notes: tuple[str, ...] = ()
@@ -2656,40 +2744,33 @@ def extract_device_heat_sources_from_board(
                 package_family=template.package_family if template is not None else pkg_family,
             )
             # Only flow verified multi-node thermal metadata when junction model is enabled (V1/V3).
-            if theta_jb is not None and resolved is not None and not resolved.pad_heat_only:
-                theta_jc_bot = resolved.theta_jc_bottom_c_per_w
-                psi_jt = resolved.psi_jt_c_per_w
-                psi_jb = resolved.psi_jb_c_per_w
+            if theta_jb is not None and not is_pad_flux and not is_passive_body:
+                resolved_ok = resolved is not None and not resolved.pad_heat_only
+                dev_rjc_bot = getattr(dev_intent, "theta_jc_bottom_c_per_w", None) if dev_intent is not None else None
+                dev_psi_jt = getattr(dev_intent, "psi_jt_c_per_w", None) if dev_intent is not None else None
+                dev_psi_jb = getattr(dev_intent, "psi_jb_c_per_w", None) if dev_intent is not None else None
+                theta_jc_bot = (
+                    dev_rjc_bot
+                    if dev_rjc_bot is not None
+                    else (resolved.theta_jc_bottom_c_per_w if resolved_ok else None)
+                )
+                psi_jt = (
+                    dev_psi_jt
+                    if dev_psi_jt is not None
+                    else (resolved.psi_jt_c_per_w if resolved_ok else None)
+                )
+                psi_jb = (
+                    dev_psi_jb
+                    if dev_psi_jb is not None
+                    else (resolved.psi_jb_c_per_w if resolved_ok else None)
+                )
+                base_ic = estimate_epad_via_wick_interconnect(board, pad_groups)
+                dev_ic = getattr(dev_intent, "interconnect", None) if dev_intent is not None else None
+                interconnect_cfg = merge_interconnect_config(base_ic, dev_ic)
             else:
                 theta_jc_bot = psi_jt = psi_jb = None
-            # Estimate uncapped via-in-pad wicking loss when thermal vias pierce the EPAD.
-            interconnect_cfg = None
-            if (
-                theta_jb is not None
-                and pad_groups is not None
-                and pad_groups.package_kind == "epad_leads"
-                and pad_groups.epad_wkb_hex is not None
-                and pad_groups.epad_area_mm2 > 0.0
-                and getattr(board, "vias", None)
-            ):
-                epad_geom = shapely.from_wkb(pad_groups.epad_wkb_hex)
-                uncapped_bores = []
-                for v in board.vias:
-                    if float(getattr(v, "drill_mm", 0.0) or 0.0) <= 0.0:
-                        continue
-                    if float(getattr(v, "fill_k_w_per_mk", 0.0) or 0.0) > 0.0:
-                        continue
-                    pt = shapely.Point(float(v.x_mm), float(v.y_mm))
-                    if epad_geom.covers(pt):
-                        uncapped_bores.append(pt.buffer(0.5 * float(v.drill_mm), quad_segs=24))
-                if uncapped_bores:
-                    drill_frac = (
-                        epad_geom.intersection(shapely.union_all(uncapped_bores)).area
-                        / pad_groups.epad_area_mm2
-                    )
-                    wick_frac = compute_epad_via_wick_fraction(drill_frac)
-                    if wick_frac > 0.0:
-                        interconnect_cfg = InterconnectConfig(via_wick_fraction=wick_frac)
+                interconnect_cfg = None
+        dev_ic_mode = getattr(dev_intent, "interconnect_mode", None) if dev_intent is not None else None
         sources.append(
             HeatSourceSpec(
                 name=refdes,
@@ -2714,7 +2795,11 @@ def extract_device_heat_sources_from_board(
                 theta_ja_c_per_w=float(theta_ja) if theta_ja is not None else None,
                 jesd51_footprint_coupling=bool(
                     theta_jb is not None
-                    and (pad_groups is None or pad_groups.package_kind == "generic")
+                    and (
+                        dev_ic_mode == "legacy_2r"
+                        or pad_groups is None
+                        or pad_groups.package_kind == "generic"
+                    )
                 ),
                 contact_wkb_hex=contact_wkb,
                 uniform_component_area=block,
@@ -2723,6 +2808,7 @@ def extract_device_heat_sources_from_board(
                 psi_jb_c_per_w=float(psi_jb) if psi_jb is not None else None,
                 pad_groups=pad_groups,
                 interconnect=interconnect_cfg,
+                package_family=template.package_family if template is not None else pkg_family,
             )
         )
 
@@ -6779,6 +6865,8 @@ class CachedThermalModel:
         ) = None,
         device_waveforms: Mapping[str, Mapping[str, Any]] | None = None,
         joule_power_scale: float | Callable[[float], float] | None = None,
+        joule_ref_temp_c: np.ndarray | float | None = None,
+        joule_temp_coeff_per_k: float = CU_ALPHA_20C,
         initial_temp_c: np.ndarray | float | None = None,
         initial_junction_temp_c: Mapping[str, float] | float | None = None,
         rho_cp_cu_j_per_m3k: float = RHO_CP_CU_J_PER_M3K,
@@ -6938,9 +7026,37 @@ class CachedThermalModel:
                         np.mean(delta_t[vdev.voxel_nodes])
                     )
 
+        if isinstance(joule_temp_coeff_per_k, bool):
+            raise ValueError("joule_temp_coeff_per_k must be a finite non-negative number.")
+        alpha_cu = float(joule_temp_coeff_per_k)
+        if not math.isfinite(alpha_cu) or alpha_cu < 0.0:
+            raise ValueError("joule_temp_coeff_per_k must be a finite non-negative number.")
+
+        ref_temp_grid: np.ndarray | float | None = None
+        if joule_ref_temp_c is not None:
+            if isinstance(joule_ref_temp_c, bool):
+                raise ValueError("joule_ref_temp_c must be a finite temperature or array.")
+            if np.ndim(joule_ref_temp_c) == 0:
+                ref_val = float(joule_ref_temp_c)
+                if not math.isfinite(ref_val):
+                    raise ValueError("joule_ref_temp_c must be finite.")
+                ref_temp_grid = ref_val
+            else:
+                ref_arr = np.asarray(joule_ref_temp_c, dtype=np.float64)
+                if ref_arr.shape != (self.n_layers, self.ny, self.nx):
+                    raise ValueError(
+                        f"joule_ref_temp_c shape {ref_arr.shape} != {(self.n_layers, self.ny, self.nx)}."
+                    )
+                if not np.all(np.isfinite(ref_arr)):
+                    raise ValueError("joule_ref_temp_c array must contain only finite values.")
+                ref_temp_grid = ref_arr
+
         has_per_device_power = device_power_scale is not None or bool(device_waveforms)
 
-        def _eval_power_at(t_val: float) -> tuple[float, np.ndarray | None, np.ndarray | None]:
+        def _eval_power_at(
+            t_val: float,
+            step_temp_c: np.ndarray | None = None,
+        ) -> tuple[float, np.ndarray | None, np.ndarray | None]:
             sc = float(power_scale(t_val)) if callable(power_scale) else float(power_scale)
             if not math.isfinite(sc) or sc < 0.0:
                 raise ValueError("power_scale must evaluate to a non-negative finite number.")
@@ -6979,14 +7095,25 @@ class CachedThermalModel:
 
             if callable(joule_power_map_w):
                 jm = joule_power_map_w(t_val)
-                j_eff = None if jm is None else np.asarray(jm, dtype=np.float64) * j_sc
+                j_base = None if jm is None else np.asarray(jm, dtype=np.float64)
             elif joule_power_map_w is not None:
-                j_eff = np.asarray(joule_power_map_w, dtype=np.float64) * j_sc
+                j_base = np.asarray(joule_power_map_w, dtype=np.float64)
+            else:
+                j_base = None
+
+            if j_base is not None:
+                if not np.all(np.isfinite(j_base)):
+                    raise ValueError("joule_power_map_w must contain only finite values.")
+                if ref_temp_grid is not None and step_temp_c is not None and alpha_cu != 0.0:
+                    rho_scale = np.maximum(0.1, 1.0 + alpha_cu * (step_temp_c - ref_temp_grid))
+                    j_eff = (j_base * rho_scale) * j_sc
+                else:
+                    j_eff = j_base * j_sc
             else:
                 j_eff = None
             return sc, port_p, j_eff
 
-        sc0, port_p0, j0 = _eval_power_at(float(times_s[0]))
+        sc0, port_p0, j0 = _eval_power_at(float(times_s[0]), t0_grid)
         solid_patch_p0 = (
             float(np.sum(sc0 * self.solid_patch_rhs_w))
             if self.solid_patch_rhs_w is not None
@@ -7065,7 +7192,11 @@ class CachedThermalModel:
                 last_dt = dt_step
                 prev_precond = (self._lu_factor, self._amg_hierarchy, self._schur_hierarchy)
                 c_over_dt = cap_vec / dt_step
-                sc_k, port_p_k, j_k = _eval_power_at(t_next)
+                step_temp_c = (
+                    self.ambient_temp_c
+                    + delta_t[: self.n_grid].reshape((self.n_layers, self.ny, self.nx))
+                )
+                sc_k, port_p_k, j_k = _eval_power_at(t_next, step_temp_c)
                 is_final = k == n_pts - 1
                 keep_snap = snap_step_set is not None and k in snap_step_set
                 step_res = self.solve_with_joule(
@@ -7272,6 +7403,8 @@ def solve_transient_thermal_25d(
     ) = None,
     device_waveforms: Mapping[str, Mapping[str, Any]] | None = None,
     joule_power_scale: float | Callable[[float], float] | None = None,
+    joule_ref_temp_c: np.ndarray | float | None = None,
+    joule_temp_coeff_per_k: float = CU_ALPHA_20C,
     heat_sources: Sequence[HeatSourceSpec] = (),
     thermal_vias: Sequence[ThermalViaSpec | ViaSpec | Via] = (),
     ambient_temp_c: float = 25.0,
@@ -7349,6 +7482,8 @@ def solve_transient_thermal_25d(
         device_power_scale=device_power_scale,
         device_waveforms=device_waveforms,
         joule_power_scale=joule_power_scale,
+        joule_ref_temp_c=joule_ref_temp_c,
+        joule_temp_coeff_per_k=joule_temp_coeff_per_k,
         initial_temp_c=initial_temp_c,
         initial_junction_temp_c=initial_junction_temp_c,
         rho_cp_cu_j_per_m3k=rho_cp_cu_j_per_m3k,
