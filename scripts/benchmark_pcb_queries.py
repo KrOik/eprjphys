@@ -546,9 +546,9 @@ def batch(board=None, pcb_index=None, *, parts=32, limit=200, max_pages=500, ver
 
 def _skill_context(size):
     """Count each file once. The client controls which guides it actually loads."""
-    from eprjphys.cli.main import _skill_directory
+    from eprjphys.cli.transport import skill_directory
 
-    root = _skill_directory()
+    root = skill_directory()
     entry = size((root / "SKILL.md").read_text(encoding="utf-8"))
     guides = {
         path.stem: size(path.read_text(encoding="utf-8"))
