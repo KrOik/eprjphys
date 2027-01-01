@@ -28,8 +28,8 @@ STAGE_LABELS_ZH: dict[str, str] = {
     "semantic_diff": "语义变更分析",
     "physics": "多物理场分析",
     "constraints": "项目规则校验",
-    "netcheck": "原理图到 PCB 网络一致性",
     "native_drc": "原生 DRC",
+    "netcheck": "原理图到 PCB 网络一致性",
 }
 
 
@@ -51,10 +51,10 @@ def format_target_label_zh(target: str) -> str:
 DEFAULT_REQUIRED_STAGES: tuple[str, ...] = (
     "integrity",
     "bom_netlist",
-    "netcheck",
     "semantic_diff",
     "physics",
     "constraints",
+    "netcheck",
 )
 
 

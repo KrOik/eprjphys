@@ -37,7 +37,7 @@ VALID_STAGES: tuple[str, ...] = (
 )
 
 DEFAULT_TARGET_STAGES: dict[str, list[str]] = {
-    "pr-fast": ["netcheck", "native_drc"],
+    "pr-fast": ["native_drc", "netcheck"],
     "physics-full": ["semantic_diff", "physics", "constraints"],
     "tapeout-signoff": [
         "integrity",

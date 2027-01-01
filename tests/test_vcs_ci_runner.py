@@ -199,7 +199,7 @@ def test_default_and_starter_manifest_roundtrip(tmp_path: Path) -> None:
     assert loaded.project.name == "demo-pcb"
     assert loaded.project.board == "boards/main.epro2"
     assert loaded.project.backend == "auto"
-    assert loaded.targets["pr-fast"].stages == ["netcheck", "native_drc"]
+    assert loaded.targets["pr-fast"].stages == ["native_drc", "netcheck"]
     assert loaded.targets["physics-full"].stages == ["semantic_diff", "physics", "constraints"]
     assert loaded.targets["tapeout-signoff"].coupled
     assert loaded.targets == dm.targets
@@ -439,7 +439,7 @@ def test_ci_pipeline_pr_fast_on_mini_2layer_and_emitters(tmp_path: Path) -> None
     assert hashlib.sha256(MINI_2LAYER.read_bytes()).hexdigest() == before_sha
 
     stages_by_name = {s["name"]: s for s in result["stages"]}
-    assert list(stages_by_name) == ["netcheck", "native_drc"]
+    assert list(stages_by_name) == ["native_drc", "netcheck"]
     assert stages_by_name["netcheck"]["status"] == "skipped"
     assert result["signoff"]["required_skipped"] == ["S6:netcheck"]
     assert result["physics_diff"] is None
