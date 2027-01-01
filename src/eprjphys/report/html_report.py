@@ -130,6 +130,15 @@ _VIA_STATUS_LABELS: dict[str, str] = {
     "overload": "过载",
 }
 
+_TOPOLOGY_LABELS: dict[str, str] = {
+    "microstrip": "微带线",
+    "coated_microstrip": "涂覆微带线",
+    "stripline": "带状线",
+    "asymmetric_stripline": "非对称带状线",
+    "cpwg": "共面波导 (CPWG)",
+    "embedded_cpwg": "嵌入式共面波导",
+}
+
 
 def _label_from_map(value: str, mapping: Mapping[str, str], fallback: str) -> str:
     raw = (value or "").strip()
@@ -185,6 +194,11 @@ def _via_status_label(status: str) -> str:
 
 def _return_path_kind_label(kind: str) -> str:
     return _label_from_map(kind, RETURN_PATH_KIND_LABELS, "回流路径不连续")
+
+
+def _topology_label(topology: str) -> str:
+    raw = (topology or "").strip()
+    return _label_from_map(raw, _TOPOLOGY_LABELS, raw or "未知拓扑")
 
 
 @dataclass(slots=True)
@@ -1213,7 +1227,7 @@ def _render_si_section(
             f'<tr class="{"row-pass" if r.passed else "row-fail"}">'
             f"<td><code>{html.escape(r.net)}</code></td>"
             f"<td>{html.escape(r.layer)}</td>"
-            f"<td>{html.escape(r.topology)}</td>"
+            f"<td>{html.escape(_topology_label(r.topology))}</td>"
             f'<td data-sort-value="{_sort_attr(r.width_mm)}">{_fmt_finite(r.width_mm, 3)}</td>'
             f'<td data-sort-value="{_sort_attr(r.z0_ohm)}">'
             f"<strong>{_fmt_finite(r.z0_ohm, 1)}</strong> / "
@@ -1301,6 +1315,29 @@ def _render_si_section(
         )
     )
 
+    se_tools = (
+        '<div class="table-tools" data-filter-table="si-impedance-table">'
+        '<input class="table-search" type="search" '
+        'aria-label="筛选单端网络" '
+        'placeholder="筛选单端网络..." />'
+        '<label class="meta"><input type="checkbox" data-fail-only /> 仅看超差项</label>'
+        f'<span class="meta" data-filter-count>{se_n} / {se_n} 行</span>'
+        "</div>"
+        if se_n
+        else ""
+    )
+    dp_tools = (
+        '<div class="table-tools" data-filter-table="si-diffpair-table">'
+        '<input class="table-search" type="search" '
+        'aria-label="筛选差分对" '
+        'placeholder="筛选差分对..." />'
+        '<label class="meta"><input type="checkbox" data-fail-only /> 仅看超差项</label>'
+        f'<span class="meta" data-filter-count>{dp_n} / {dp_n} 行</span>'
+        "</div>"
+        if dp_n
+        else ""
+    )
+
     return f"""<section class="panel" id="si-impedance-panel">
   <h2>
     <span class="tier-tag">明细</span>
@@ -1312,16 +1349,7 @@ def _render_si_section(
     <span class="badge {dp_tally_cls}">差分对：{dp_n - dp_fail}/{dp_n} 通过</span>
   </p>
   <h3>单端阻抗 Z0</h3>
-  <div class="table-tools" data-filter-table="si-impedance-table">
-    <input
-      class="table-search"
-      type="search"
-      aria-label="筛选单端网络"
-      placeholder="筛选单端网络..."
-    />
-    <label class="meta"><input type="checkbox" data-fail-only /> 仅看超差项</label>
-    <span class="meta" data-filter-count>{se_n} / {se_n} 行</span>
-  </div>
+  {se_tools}
   <div class="table-wrap">
     <table class="si-sortable" id="si-impedance-table">
       <thead>
@@ -1331,16 +1359,7 @@ def _render_si_section(
     </table>
   </div>
   <h3>差分对 Zdiff 与等长偏差</h3>
-  <div class="table-tools" data-filter-table="si-diffpair-table">
-    <input
-      class="table-search"
-      type="search"
-      aria-label="筛选差分对"
-      placeholder="筛选差分对..."
-    />
-    <label class="meta"><input type="checkbox" data-fail-only /> 仅看超差项</label>
-    <span class="meta" data-filter-count>{dp_n} / {dp_n} 行</span>
-  </div>
+  {dp_tools}
   <div class="table-wrap">
     <table class="si-sortable" id="si-diffpair-table">
       <thead>
@@ -1481,9 +1500,24 @@ def render_interactive_html_report(
         <div class="readout-row"><span>X (mm)</span><strong id="ro-x">-</strong></div>
         <div class="readout-row"><span>Y (mm)</span><strong id="ro-y">-</strong></div>
         <div class="readout-row"><span>数值</span><strong id="ro-val">-</strong></div>
-        <div class="colorbar"></div>
-        <div class="cb-labels">
-          <span id="cb-min">0</span><span id="cb-unit">mV</span><span id="cb-max">1</span>
+        <div id="scalar-legend">
+          <div class="colorbar"></div>
+          <div class="cb-labels">
+            <span id="cb-min">0</span><span id="cb-unit">mV</span><span id="cb-max">1</span>
+          </div>
+        </div>
+        <div id="split-legend" class="split-legend" hidden>
+          <div class="split-legend-row">
+            <span class="split-legend-items">
+              <span class="split-legend-item">
+                <span class="split-swatch split-swatch-line" aria-hidden="true"></span>跨分割线段
+              </span>
+              <span class="split-legend-item">
+                <span class="split-swatch split-swatch-via" aria-hidden="true"></span>建议缝合过孔
+              </span>
+            </span>
+            <strong id="split-count">0 处</strong>
+          </div>
         </div>
         <p class="meta" id="ro-note" role="status" aria-live="polite" style="margin-top:10px;">
           将鼠标移至板卡画布上方，或使用方向键、+/- 与 0 键查看坐标与物理场数值。
