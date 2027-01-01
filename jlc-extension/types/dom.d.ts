@@ -31,8 +31,12 @@ interface PanelTags {
   "btnCancelPanelModal": "button";
   "btnCancelSettingsDrawer": "button";
   "btnCanvasExportPng": "button";
+  "btnCanvasExportReport": "button";
+  "btnCanvasExportReportHtml": "button";
+  "btnCanvasExportReportPdf": "button";
   "btnCanvasFit": "button";
   "btnCanvasProbe": "button";
+  "btnCanvasSearch": "button";
   "btnClearHighlight": "button";
   "btnClearVault": "button";
   "btnCloseBanner": "button";
@@ -84,6 +88,7 @@ interface PanelTags {
   "btnFltSolveTarget": "button";
   "btnFltToggleLeft": "button";
   "btnFltTogglePortsBar": "button";
+  "btnFltUndoE24": "button";
   "btnGndAddPort": "button";
   "btnGndAddPreviewVia": "button";
   "btnGndCloseAdv": "button";
@@ -103,6 +108,7 @@ interface PanelTags {
   "btnGndRunScan": "button";
   "btnGndScaleApply": "button";
   "btnGndScaleReset": "button";
+  "btnGndSearch": "button";
   "btnGndStitch": "button";
   "btnGndSweep": "button";
   "btnGndToggleConsole": "button";
@@ -113,6 +119,12 @@ interface PanelTags {
   "btnGndTrialExit": "button";
   "btnGndTrialRun": "button";
   "btnGndTrialUndo": "button";
+  "btnHelpActiveWorkspace": "button";
+  "btnHelpBenchmarks": "button";
+  "btnHelpFullGuide": "button";
+  "btnHelpReplayGuide": "button";
+  "btnHelpReportIssue": "button";
+  "btnHelpShortcuts": "button";
   "btnInsPhyGoPatches": "button";
   "btnInsPhyLocate": "button";
   "btnInsRevFocus": "button";
@@ -148,6 +160,7 @@ interface PanelTags {
   "btnOfflineDemoConnect": "button";
   "btnOpenCal": "button";
   "btnOpenEngineDrawer": "button";
+  "btnOpenHelp": "button";
   "btnOpenPanelModal": "button";
   "btnOpenScalePreview": "button";
   "btnOpenSettings": "button";
@@ -300,8 +313,10 @@ interface PanelTags {
   "btnTopoExportJson": "button";
   "btnTopoExportMd": "button";
   "btnTopoExtract": "button";
+  "btnTopoFind": "button";
   "btnTopoFit": "button";
   "btnTopoFocus": "button";
+  "btnTopoFromToggle": "button";
   "btnTopoHideInspector": "button";
   "btnTopoInspector": "button";
   "btnTopoLayout": "button";
@@ -322,6 +337,7 @@ interface PanelTags {
   "btnTopoStyleTabCards": "button";
   "btnTopoStyleTabLines": "button";
   "btnTopoStyles": "button";
+  "btnTopoToToggle": "button";
   "btnTopoTogglePaths": "button";
   "btnUiZoomIn": "button";
   "btnUiZoomOut": "button";
@@ -395,11 +411,12 @@ interface PanelTags {
   "cfgTechSummary": "div";
   "cfgThemeMode": "select";
   "cfgWatermarkClipboardEnabled": "input";
-  "cfgWatermarkEnabled": "input";
   "cfgWatermarkFields": "div";
   "cfgWatermarkHint": "span";
+  "cfgWatermarkImageEnabled": "input";
   "cfgWatermarkSection": "div";
   "cfgWatermarkStatus": "span";
+  "cfgWatermarkZeroWidthEnabled": "input";
   "cfgWmAuthor": "input";
   "cfgWmBuild": "input";
   "cfgWmChannel": "input";
@@ -408,6 +425,7 @@ interface PanelTags {
   "cfgWorkspaceModeHint": "p";
   "chkCalibrateVias": "input";
   "chkCoupled": "input";
+  "chkCurrentVectors": "input";
   "chkFieldContours": "input";
   "chkFltCmc": "input";
   "chkFltSeriesR": "input";
@@ -486,6 +504,10 @@ interface PanelTags {
   "edsConnectTitle": "h2";
   "edsContextBar": "header";
   "edsCtxCrumbs": "div";
+  "edsHelpActiveWorkspaceLabel": "span";
+  "edsHelpGrpDocs": "div";
+  "edsHelpGrpSupport": "div";
+  "edsHelpPopover": "div";
   "edsInspector": "aside";
   "edsInspectorBody": "div";
   "edsInspectorTitle": "span";
@@ -627,7 +649,7 @@ interface PanelTags {
   "fltCustomForm": "form";
   "fltCustomLUnit": "select";
   "fltCustomLVal": "input";
-  "fltCustomModal": "dialog";
+  "fltCustomModal": "div";
   "fltCustomModalTitle": "h3";
   "fltCustomName": "input";
   "fltCustomR1Label": "label";
@@ -824,11 +846,14 @@ interface PanelTags {
   "kpiCardJ": "div";
   "kpiCardTmax": "div";
   "layerTabs": "div";
+  "lblCurrentVectors": "label";
   "lblLockTempScale": "label";
   "leftRulerCanvas": "canvas";
   "legendMax": "span";
   "legendMin": "span";
   "legendPointer": "span";
+  "lnkShortcutsDocs": "a";
+  "lnkShortcutsIssues": "a";
   "mfCBomFields": "input";
   "mfCDnpNets": "input";
   "mfCEdge": "input";
@@ -879,6 +904,7 @@ interface PanelTags {
   "phyKpiStrip": "div";
   "phyKpiWaiting": "span";
   "phyProgressiveBar": "div";
+  "phyReportExportMenu": "div";
   "phySplitHandle": "div";
   "piAmbient": "input";
   "piGndNets": "input";
@@ -1071,6 +1097,15 @@ interface PanelTags {
   "tabCntRails": "span";
   "tabCntSplits": "span";
   "tabCntVias": "span";
+  "th3dCanvas": "canvas";
+  "th3dClipBar": "div";
+  "th3dClipX": "input";
+  "th3dClipY": "input";
+  "th3dClipZ": "input";
+  "th3dReadout": "div";
+  "th3dResetCam": "button";
+  "th3dWrap": "div";
+  "th3dZScale": "input";
   "thAdd": "select";
   "thAddChassis": "button";
   "thAddClamp": "button";
@@ -1108,6 +1143,9 @@ interface PanelTags {
   "thEmissivity": "input";
   "thExportDeratingSvg": "button";
   "thExportPng": "button";
+  "thExportReport": "button";
+  "thExportReportHtml": "button";
+  "thExportReportPdf": "button";
   "thExportTable": "button";
   "thFit": "button";
   "thFold": "button";
@@ -1144,6 +1182,7 @@ interface PanelTags {
   "thRadiation": "input";
   "thRank": "section";
   "thReadout": "span";
+  "thReportExportMenu": "div";
   "thReset": "button";
   "thResistanceStatus": "span";
   "thRestore": "button";
@@ -1158,6 +1197,7 @@ interface PanelTags {
   "thScrubRange": "input";
   "thScrubTime": "span";
   "thScrubberBar": "div";
+  "thSearch": "button";
   "thSectionCanvas": "canvas";
   "thSectionClose": "button";
   "thSectionDrawer": "div";
@@ -1166,6 +1206,7 @@ interface PanelTags {
   "thSectionMode1d": "button";
   "thSectionMode2d": "button";
   "thSectionPins": "div";
+  "thSectionSamples": "select";
   "thSectionToggle": "button";
   "thShowInspector": "button";
   "thShowSources": "button";
@@ -1182,6 +1223,7 @@ interface PanelTags {
   "thTransientSummary": "span";
   "thUseSuggested": "button";
   "thVias": "input";
+  "thView3dToggle": "button";
   "thWind": "input";
   "thWindBox": "label";
   "thermalStudy": "section";
@@ -1196,6 +1238,8 @@ interface PanelTags {
   "topoDisplayMenu": "div";
   "topoEmptyState": "div";
   "topoExportMenu": "div";
+  "topoFromCombo": "div";
+  "topoFromList": "div";
   "topoFromSelect": "input";
   "topoGraphCanvas": "canvas";
   "topoGrid": "input";
@@ -1226,13 +1270,14 @@ interface PanelTags {
   "topoQuerySummaryText": "span";
   "topoSearchInput": "input";
   "topoSource": "span";
-  "topoStarts": "datalist";
   "topoStyleEditorBody": "div";
   "topoStylePopover": "div";
   "topoStylePopoverTitle": "strong";
   "topoStyleProfileSelect": "select";
   "topoTech": "div";
-  "topoToSelect": "select";
+  "topoToCombo": "div";
+  "topoToList": "div";
+  "topoToSelect": "input";
   "topoTools": "div";
   "topoTypes": "div";
   "topoVertical": "input";
@@ -1244,6 +1289,7 @@ interface PanelTags {
   "wsPanelReview": "section";
   "wsPanelSignoff": "section";
   "wsPanelVersions": "section";
+  "wsRevBlinkStep": "button";
   "wsRevBlinkToggle": "button";
   "wsRevCanvas": "canvas";
   "wsRevCanvasA": "canvas";
