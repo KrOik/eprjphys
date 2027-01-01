@@ -39,36 +39,9 @@ from eprjphys.solvers.mesh_geometry import (
     LayerCopperSpec,
     Point2D,
     ViaSpec,
-    board_layer_z_positions_mm,
-    coerce_layer_spec,
-    coerce_via_spec,
-    extract_polygonal,
-    iter_geom_parts,
     pad_copper_layer,
-    rasterize_geometry,
-    rasterize_part_boxes,
-    rasterize_trace_supercover,
-    resolve_layer_z_mm,
-    terminal_to_mask,
-    to_polygon_geom,
-    trace_to_polygon,
 )
 from eprjphys.solvers.parallel_linalg import ParallelSpdSolver, amg_hierarchy
-
-# Compatibility shims for legacy private geometry imports from dc_ir_core.
-_board_layer_z_positions_mm = board_layer_z_positions_mm
-_coerce_layer_spec = coerce_layer_spec
-_coerce_via_spec = coerce_via_spec
-_extract_polygonal = extract_polygonal
-_iter_geom_parts = iter_geom_parts
-_pad_copper_layer = pad_copper_layer
-_rasterize_geometry = rasterize_geometry
-_rasterize_part_boxes = rasterize_part_boxes
-_rasterize_trace_supercover = rasterize_trace_supercover
-_resolve_layer_z_mm = resolve_layer_z_mm
-_terminal_to_mask = terminal_to_mask
-_to_polygon_geom = to_polygon_geom
-_trace_to_polygon = trace_to_polygon
 
 # Preserve the existing solver facade while geometry lives in mesh_25d.
 __all__ = [
@@ -85,18 +58,6 @@ __all__ = [
     "resolve_board_terminals",
     "solve_dc_ir_25d",
     "Point2D",
-    "_board_layer_z_positions_mm",
-    "_coerce_layer_spec",
-    "_coerce_via_spec",
-    "_extract_polygonal",
-    "_iter_geom_parts",
-    "_rasterize_geometry",
-    "_rasterize_part_boxes",
-    "_rasterize_trace_supercover",
-    "_resolve_layer_z_mm",
-    "_terminal_to_mask",
-    "_to_polygon_geom",
-    "_trace_to_polygon",
 ]
 
 
@@ -222,7 +183,7 @@ def resolve_board_terminals(
                 resolved_sources.append(
                     TerminalSpec(
                         name=f"{pad.refdes}.{pad.pin}",
-                        layer=_pad_copper_layer(pad, copper_names),
+                        layer=pad_copper_layer(pad, copper_names),
                         region=(pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm),
                         voltage_v=v_source,
                     )
@@ -335,7 +296,7 @@ def resolve_board_terminals(
             resolved_sinks.append(
                 TerminalSpec(
                     name=f"{pad.refdes}.{pad.pin}",
-                    layer=_pad_copper_layer(pad, copper_names),
+                    layer=pad_copper_layer(pad, copper_names),
                     region=(pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm),
                     current_a=cur,
                 )
@@ -370,7 +331,7 @@ def resolve_board_terminals(
             resolved_sinks.append(
                 TerminalSpec(
                     name=f"{pad.refdes}.{pad.pin}",
-                    layer=_pad_copper_layer(pad, copper_names),
+                    layer=pad_copper_layer(pad, copper_names),
                     region=(pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm),
                     current_a=cur,
                 )
@@ -386,7 +347,7 @@ def resolve_board_terminals(
             resolved_sinks.append(
                 TerminalSpec(
                     name=f"{pad.refdes}.{pad.pin}",
-                    layer=_pad_copper_layer(pad, copper_names),
+                    layer=pad_copper_layer(pad, copper_names),
                     region=(pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm),
                     current_a=per_pad_current,
                 )

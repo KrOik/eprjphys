@@ -486,23 +486,7 @@ def snapshot_from_board_geometry(
         snap["schematic"] = sch_dict
     return snap
 
-
-def _load_snapshot_from_path(path: str | Path) -> dict[str, Any]:
-    target = Path(path)
-    try:
-        from eprjphys.vcs.archive import extract_board_snapshot  # type: ignore[import-not-found]
-
-        return extract_board_snapshot(target)
-    except ImportError:
-        from eprjphys.adapters import load_board
-
-        board = load_board(target)
-        sch_dict = load_optional_schematic_snapshot(target, board=board)
-        return snapshot_from_board_geometry(board, source_path=str(target), schematic=sch_dict)
-
-
 __all__ = [
-    "_load_snapshot_from_path",
     "load_optional_schematic_snapshot",
     "schematic_to_snapshot_dict",
     "snapshot_from_board_geometry",

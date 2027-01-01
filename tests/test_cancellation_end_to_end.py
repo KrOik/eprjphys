@@ -27,7 +27,7 @@ def _make_bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     server = create_bridge_server(
         host="127.0.0.1", port=0, quiet=True, cache_dir=tmp_path / "cache"
     )
-    loop = threading.Thread(target=server.serve_forever, daemon=True)
+    loop = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     loop.start()
     return server, loop
 

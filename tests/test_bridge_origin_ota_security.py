@@ -149,7 +149,7 @@ def test_symmetric_origin_null_rejection_and_legitimate_jlc_iframe_traffic(
         ota_catalog_store=store,
         quiet=True,
     )
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     host, port = server.server_address[:2]
     try:
@@ -440,7 +440,7 @@ def test_ota_apply_default_signature_enforcement_and_downgrade_prevention(
     # 2. Ephemeral BridgeServer (ota_root=None, ota_catalog_store=None) ALSO enforces
     #    require_signature=True by default and blocks HTTP require_signature=False downgrades.
     ephemeral_srv = create_bridge_server(host="127.0.0.1", port=0, quiet=True)
-    t_eph = threading.Thread(target=ephemeral_srv.serve_forever, daemon=True)
+    t_eph = threading.Thread(target=ephemeral_srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     t_eph.start()
     try:
         ehost, eport = ephemeral_srv.server_address[:2]
@@ -484,7 +484,7 @@ def test_ota_apply_default_signature_enforcement_and_downgrade_prevention(
         ota_catalog_store=fixture_store,
         quiet=True,
     )
-    t_fix = threading.Thread(target=fixture_srv.serve_forever, daemon=True)
+    t_fix = threading.Thread(target=fixture_srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     t_fix.start()
     try:
         fhost, fport = fixture_srv.server_address[:2]

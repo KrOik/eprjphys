@@ -123,6 +123,7 @@ def test_interrupted_series(monkeypatch, fault, expected):
     assert all(m["status"] == "unknown" for m in result["metrics"].values())
 
 
+@pytest.mark.integration
 def test_demo_http_and_cli(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
     monkeypatch.setenv("EPRJPHYS_TELEMETRY", "0")
