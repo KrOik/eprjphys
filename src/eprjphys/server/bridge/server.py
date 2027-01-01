@@ -676,6 +676,9 @@ class BridgeServer(ThreadingHTTPServer):
         with self._ci_jobs_lock:
             async_ci = sum(j.get("status") == "running" for j in self.ci_jobs.values())
         jobs_total = self.scheduler.counts()[2]
+        panel_mailbox = getattr(self, "panel_mailbox", None)
+        panel_pending_fn = getattr(panel_mailbox, "pending_count", None)
+        panel_pending = int(panel_pending_fn()) if callable(panel_pending_fn) else 0
         return (
             max(
                 admitted,
@@ -686,6 +689,7 @@ class BridgeServer(ThreadingHTTPServer):
             )
             + async_ci
             + self.lease_manager.pending_count()
+            + panel_pending
         )
 
     def is_busy_for_upgrade(self) -> bool:
@@ -698,7 +702,10 @@ class BridgeServer(ThreadingHTTPServer):
         )
 
     def has_uncertain_state(self) -> bool:
-        return self.lease_manager.has_uncertain_peers()
+        panel_mailbox = getattr(self, "panel_mailbox", None)
+        panel_uncertain_fn = getattr(panel_mailbox, "has_uncertain_writes", None)
+        panel_uncertain = bool(panel_uncertain_fn()) if callable(panel_uncertain_fn) else False
+        return self.lease_manager.has_uncertain_peers() or panel_uncertain
 
     @contextmanager
     def track_active_request(self) -> Iterator[None]:
