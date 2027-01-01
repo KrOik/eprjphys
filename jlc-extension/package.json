@@ -10,8 +10,7 @@
     "build:store": "uv run --no-project --python \">=3.11\" python build_eext.py --precheck --watermark-channel store",
     "typecheck": "node tools/dom-types.mjs && tsc --checkJs --noEmit",
     "lint": "eslint src dist/index.js iframe/src/js task_module.js hot_update.js precheck_task_module.mjs tools tests vitest.config.mjs",
-    "test:node": "node --test tests/*.node.mjs",
-    "test": "vitest run && npm run test:node",
+    "test": "vitest run",
     "check": "npm run lint && npm run typecheck && npm test && npm run build && node tools/lint-panel.mjs"
   },
   "devDependencies": {

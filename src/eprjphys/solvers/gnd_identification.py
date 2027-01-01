@@ -13,7 +13,12 @@ from typing import Any, Literal
 import numpy as np
 from shapely.geometry import Point
 
-from eprjphys.core.component_catalog import ComponentSpecMatch, match_component_spec
+from eprjphys.core.component_catalog import (
+    ComponentSpecMatch,
+    is_capacitor_ref,
+    is_ic_ref,
+    match_component_spec,
+)
 from eprjphys.core.intent import (
     PowerIntent,
     draft_power_intent_from_board,
@@ -37,7 +42,6 @@ from eprjphys.core.net_classification import (
 from eprjphys.core.passive_fields import resistance as _parse_passive_resistance
 from eprjphys.core.pinout import ProjectPinNetlist, natural_sort_key
 from eprjphys.solvers.gnd_decap_helpers import (
-    _CAP_REF_RE,
     _IND_FP_RE,
     _IND_VAL_RE,
     _MAGNETICS_HINT_RE,
@@ -183,7 +187,8 @@ _MOSFET_FP_RE = re.compile(
 )
 
 
-_IC_REF_RE = re.compile(r"^(?:U|IC|VR|REG)(?:\d+|\?)", re.I)
+def _is_ic_ref(ref: str) -> bool:
+    return is_ic_ref(ref, allow_unannotated=True, include_regulators=True)
 
 
 _LDO_REF_RE = re.compile(r"^LDO(?:\d+|\?|$)", re.I)
@@ -510,16 +515,6 @@ class GndReturnScanConfig:
     reference_point: tuple[str, float, float] | None = None
     sweep_solver: Literal["auto", "direct", "krylov"] = "auto"
     max_refinement_points: int = 8
-
-
-_GROUND_ALIAS_RE = re.compile(
-    r"(?:(?:^|[_.\-])(?:[ADPSCEFHI]?GND|GND[A-Z]?|VSS[A-Z]?|RTN|RETURN|0V|EARTH|CHASSIS)"
-    r"(?:\d+|_[A-Z0-9]+)*$)|^(?:COM\d*|PE)$",
-    re.I,
-)
-
-
-_PACK_NEGATIVE_RE = re.compile(r"^(?:P|B|PB|BAT|BATT|PACK|CELL)\d*-$", re.I)
 
 
 def _is_plausible_ground_net(board: BoardGeometry, net: str) -> bool:
@@ -1110,7 +1105,7 @@ def auto_identify_gnd_noise_setup(
             return True
         if (
             _is_capacitor_component(ref, comp)
-            or _CAP_REF_RE.match(ref)
+            or is_capacitor_ref(ref, allow_unannotated=True)
             or _DIODE_ESD_REF_RE.match(ref)
             or _TACTILE_SWITCH_REF_RE.match(ref)
             or _LED_REF_RE.match(ref)
@@ -1208,7 +1203,7 @@ def auto_identify_gnd_noise_setup(
     sw_pin_nets: set[str] = set()
     if pinout is not None:
         for cp in pinout.components:
-            if not _IC_REF_RE.match(cp.designator or ""):
+            if not _is_ic_ref(cp.designator or ""):
                 continue
             for pr in cp.pins:
                 if pr.net and pr.pin_name and _is_phase_node_name(str(pr.pin_name)):
@@ -1242,7 +1237,7 @@ def auto_identify_gnd_noise_setup(
         if any(_is_mosfet_component(r, comp_map.get(r)) for r in on_net):
             return True
         has_diode = any(_DIODE_ESD_REF_RE.match(r) for r in on_net)
-        return has_diode and any(_IC_REF_RE.match(r) for r in on_net)
+        return has_diode and any(_is_ic_ref(r) for r in on_net)
 
     magnetic_sig_net_re = re.compile(r"(?:^|[_.\-])(?:MDI|TX\d|RX\d|RJ45|ETH)", re.I)
     inductor_refs_by_net: dict[str, list[str]] = {}
@@ -1400,7 +1395,7 @@ def auto_identify_gnd_noise_setup(
         )
         is_mosfet_here = _is_mosfet_component(ref, comp)
         is_active_sw_candidate_part = bool(
-            is_mosfet_here or _IC_REF_RE.match(ref) or is_catalog_switcher
+            is_mosfet_here or _is_ic_ref(ref) or is_catalog_switcher
         )
         if not is_active_sw_candidate_part and ref not in switcher_intent_refs:
             continue
@@ -1438,7 +1433,7 @@ def auto_identify_gnd_noise_setup(
         )
         # SOT-23-6 / ESOP / QFN buck IC bridging a supply rail and an auto-named inductor node with FB pin.
         has_fb_and_ind = bool(
-            _IC_REF_RE.match(ref)
+            _is_ic_ref(ref)
             and any(re.search(r"(?:^|[_.\-])FB(?:$|[_.\-\d])", n, re.I) for n in ref_nets)
             and any(n in inductor_bridges_supply for n in ref_nets)
         )
@@ -1842,7 +1837,7 @@ def auto_identify_gnd_noise_setup(
             used_agg_refs.add(ref)
             continue
 
-        if _IC_REF_RE.match(ref) and _CLASS_D_HINT_RE.search(meta):
+        if _is_ic_ref(ref) and _CLASS_D_HINT_RE.search(meta):
             gpad = _best_gnd_pad(ref)
             if gpad is None:
                 continue
@@ -1883,7 +1878,7 @@ def auto_identify_gnd_noise_setup(
             used_agg_refs.add(ref)
             continue
 
-        if (_IC_REF_RE.match(ref) or _MOSFET_REF_RE.match(ref)) and _RELAY_SOLENOID_HINT_RE.search(
+        if (_is_ic_ref(ref) or _MOSFET_REF_RE.match(ref)) and _RELAY_SOLENOID_HINT_RE.search(
             meta
         ):
             gpad = _best_gnd_pad(ref)
@@ -2242,7 +2237,7 @@ def auto_identify_gnd_noise_setup(
             or _is_passive_load_switch(ref, comp)
         ):
             continue
-        if ref not in load_refs_set and not _IC_REF_RE.match(ref):
+        if ref not in load_refs_set and not _is_ic_ref(ref):
             continue
         load_spec = _cached_load_spec(ref)
         # Jumpers, headers and passive parts listed as rail loads draw no switched current.
@@ -2781,7 +2776,7 @@ def auto_identify_gnd_noise_setup(
             continue
         if is_connector_component(ref, comp):
             conn_victim_refs.append(ref)
-        elif _IC_REF_RE.match(ref):
+        elif _is_ic_ref(ref):
             ic_victim_refs.append(ref)
 
     for ref in ic_victim_refs:
