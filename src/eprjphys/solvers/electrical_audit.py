@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from itertools import chain
 from typing import Any
 
+from eprjphys.core.component_catalog import is_capacitor_ref, is_ic_ref
 from eprjphys.core.gate_findings import GateFinding, GateReport, not_runnable_report
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.net_classification import is_unassigned_net_name
@@ -65,8 +66,6 @@ NC_NET_RE = re.compile(r"^(?:D?NC\d*|N/C)$", re.I)
 # ``N$n`` is the reference auto name; the JLC adapter emits ``NET_AUTO_*`` and the
 # client uses ``$``-prefixed internal names.
 AUTO_NET_RE = re.compile(r"^(?:N\$|NET_AUTO_|\$)")
-_IC_REF_RE = re.compile(r"^(?:U|IC)\d")
-_CAP_REF_RE = re.compile(r"^C\d")
 _CONNECTOR_REF_RE = re.compile(r"^J", re.I)
 _UNIT_SUFFIX_RE = re.compile(r"[A-Z]+$")
 
@@ -819,8 +818,8 @@ def _erc_findings(
             if not SUPPLY_NET_RE.match(name):
                 continue
             users = sorted({p.ref for p in net.pins if p.ref != "?"})
-            ics = [r for r in users if _IC_REF_RE.match(r)]
-            if ics and not any(_CAP_REF_RE.match(r) for r in users):
+            ics = [r for r in users if is_ic_ref(r)]
+            if ics and not any(is_capacitor_ref(r) for r in users):
                 out.append(
                     GateFinding(
                         "W002",
