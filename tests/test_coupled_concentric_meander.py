@@ -22,11 +22,14 @@ from eprjphys.core.ir import (
     Via,
 )
 from eprjphys.patching import coupled_meander as cm
+from eprjphys.patching import meander_common as mc
 from eprjphys.patching import meander_planner as mp
+from eprjphys.patching.meander_common import (
+    exact_arc_length,
+    net_length_mm,
+)
 from eprjphys.patching.meander_planner import (
     MeanderConfig,
-    _exact_arc_length,
-    _net_length_mm,
     plan_meander,
     plan_multi_pair_meanders,
 )
@@ -398,7 +401,7 @@ def test_usb3_concentric_coupled_meander_constant_pitch_c1_tangency_and_zero_ske
     for net_name, edit in (("USB3_TX_P", edit_p), ("USB3_TX_N", edit_n)):
         analytical_len = sum(
             math.hypot(ln[2] - ln[0], ln[3] - ln[1]) for ln in edit["lines_mm"]
-        ) + sum(_exact_arc_length(a[0], a[1], a[2], a[3], a[4]) for a in edit["arcs_mm"])
+        ) + sum(exact_arc_length(a[0], a[1], a[2], a[3], a[4]) for a in edit["arcs_mm"])
         assert analytical_len == pytest.approx(length_mm + target_delta_mm, abs=0.02), (
             f"Analytical length mismatch on {net_name}: {analytical_len:.4f} mm"
         )
@@ -416,8 +419,8 @@ def test_usb3_concentric_coupled_meander_constant_pitch_c1_tangency_and_zero_ske
         tol_mm=0.015,
     )
 
-    len_p = _net_length_mm(patched, "USB3_TX_P")
-    len_n = _net_length_mm(patched, "USB3_TX_N")
+    len_p = net_length_mm(patched, "USB3_TX_P")
+    len_n = net_length_mm(patched, "USB3_TX_N")
     assert len_p == pytest.approx(length_mm + target_delta_mm, abs=0.03)
     assert len_n == pytest.approx(length_mm + target_delta_mm, abs=0.03)
     assert abs(len_p - len_n) < 0.02
@@ -671,8 +674,8 @@ def test_bidirectional_coupled_topology_alternates_sides_with_constant_gap() -> 
         assert max(ys) > y_neg + 0.5, f"{net_name} missing +Y wave lobe in bidirectional mode"
         assert min(ys) < y_pos - 0.5, f"{net_name} missing -Y wave lobe in bidirectional mode"
 
-    len_p = _net_length_mm(patched, "USB3_TX_P")
-    len_n = _net_length_mm(patched, "USB3_TX_N")
+    len_p = net_length_mm(patched, "USB3_TX_P")
+    len_n = net_length_mm(patched, "USB3_TX_N")
     assert len_p == pytest.approx(length_mm + target_delta_mm, abs=0.03)
     assert len_n == pytest.approx(length_mm + target_delta_mm, abs=0.03)
     assert abs(len_p - len_n) < 0.02
@@ -753,8 +756,8 @@ def test_combined_intra_pair_skew_equalization_and_coupled_lengthening() -> None
     patched, summary = apply_patches_to_geometry(board, plan.patches)
     assert summary.skipped_patches == ()
 
-    len_pos = _net_length_mm(patched, "USB_DP")
-    len_neg = _net_length_mm(patched, "USB_DM")
+    len_pos = net_length_mm(patched, "USB_DP")
+    len_neg = net_length_mm(patched, "USB_DM")
     assert len_pos == pytest.approx(23.6, abs=0.04)
     assert len_neg == pytest.approx(23.6, abs=0.04)
     assert abs(len_pos - len_neg) < 0.03
@@ -942,7 +945,7 @@ def test_coupled_concentric_arbitrary_angles_antiparallel_and_neg_side(
     patched, summary = apply_patches_to_geometry(board, plan.patches)
     assert summary.skipped_patches == ()
     _assert_constant_centerline_pitch(patched, "USB3_TX_P", "USB3_TX_N", pitch_mm, tol_mm=0.015)
-    assert abs(_net_length_mm(patched, "USB3_TX_P") - _net_length_mm(patched, "USB3_TX_N")) < 0.02
+    assert abs(net_length_mm(patched, "USB3_TX_P") - net_length_mm(patched, "USB3_TX_N")) < 0.02
     _assert_si_diff_rules_clean(patched, ("USB3_TX_P", "USB3_TX_N"))
 
 
@@ -1202,7 +1205,7 @@ def test_pass2_separate_segment_skew_remaps_segment_index() -> None:
 
     patched, summary = apply_patches_to_geometry(board, plan.patches)
     assert summary.skipped_patches == ()
-    assert abs(_net_length_mm(patched, "USB3_TX_P") - _net_length_mm(patched, "USB3_TX_N")) < 0.03
+    assert abs(net_length_mm(patched, "USB3_TX_P") - net_length_mm(patched, "USB3_TX_N")) < 0.03
 
 
 @pytest.mark.parametrize("coupled_topology", ["single_sided", "bidirectional"])
@@ -1384,7 +1387,7 @@ def test_blocked_combined_skew_corridor_completes_under_half_second() -> None:
     applied, summary = apply_patches_to_geometry(board_poly, compact_poly.patches)
     assert not summary.skipped_patches
     for net in poly_cfg.nets:
-        assert _net_length_mm(applied, net) == pytest.approx(48.0, abs=0.001)
+        assert net_length_mm(applied, net) == pytest.approx(48.0, abs=0.001)
         geom = _net_centerline_geometry(applied, net)
         for ko in board_poly.keepouts:
             gap = geom.distance(Polygon(ko.exterior_mm)) - 0.2703 / 2
@@ -1523,7 +1526,7 @@ def test_edge_case_parameters_tiny_large_bidi_custom_angle_and_45deg() -> None:
         patched_45, summary_45 = apply_patches_to_geometry(board_45, plan_45.patches)
         assert summary_45.skipped_patches == ()
         assert (
-            abs(_net_length_mm(patched_45, "USB3_TX_P") - _net_length_mm(patched_45, "USB3_TX_N"))
+            abs(net_length_mm(patched_45, "USB3_TX_P") - net_length_mm(patched_45, "USB3_TX_N"))
             < 0.03
         )
 
@@ -1658,7 +1661,7 @@ def test_grid_rounded_45deg_stays_coupled_uncoupled_warns_and_max_edits_splits()
     patched_m2, summary_m2 = apply_patches_to_geometry(board_multi, plan_m2.patches)
     assert summary_m2.skipped_patches == ()
     assert (
-        abs(_net_length_mm(patched_m2, "USB3_TX_P") - _net_length_mm(patched_m2, "USB3_TX_N"))
+        abs(net_length_mm(patched_m2, "USB3_TX_P") - net_length_mm(patched_m2, "USB3_TX_N"))
         < 0.02
     )
 
@@ -1762,9 +1765,15 @@ def test_coupled_gnd_via_relocation_false_blocked_vs_true_planned() -> None:
     _assert_si_diff_rules_clean(patched, ("USB3_TX_P", "USB3_TX_N"))
 
 
-def test_coupled_meander_module_reexports_backwards_compatible() -> None:
-    """All extracted coupled meander symbols remain re-exported from `meander_planner`."""
-    expected_symbols = (
+def test_coupled_meander_module_public_contracts() -> None:
+    """Canonical public contracts live on `coupled_meander` and `meander_common`."""
+    assert set(cm.__all__) == {"CoupledPairCandidate", "plan_coupled_concentric_meander"}
+    for sym in cm.__all__:
+        assert hasattr(cm, sym), f"Missing public symbol {sym} on coupled_meander"
+    for sym in ("arc_midpoint_mm", "exact_arc_length", "net_length_mm", "plan_net_delta"):
+        assert sym in mc.__all__
+        assert hasattr(mc, sym)
+    removed_private_shims = (
         "_CoupledPairCandidate",
         "_find_coupled_segment_pairs",
         "_solve_reduced_arc_alpha",
@@ -1784,8 +1793,8 @@ def test_coupled_meander_module_reexports_backwards_compatible() -> None:
         "_try_coupled_with_gnd_via_relocation",
         "_plan_coupled_concentric_meander",
     )
-    for sym in expected_symbols:
-        assert getattr(mp, sym) is getattr(cm, sym), f"Re-export mismatch for {sym}"
+    for sym in removed_private_shims:
+        assert not hasattr(mp, sym), f"Dead private re-export {sym} still on meander_planner"
 
 
 @pytest.mark.parametrize("shorter_p", [True, False])
@@ -1806,5 +1815,5 @@ def test_bidirectional_skew_fuses_into_outer_crest(shorter_p: bool) -> None:
     assert not summary.skipped_patches
     for patch in plan.patches:
         assert len(patch.params["meander_edits"][0]["arcs_mm"]) == 5
-        assert _net_length_mm(patched, patch.net) == pytest.approx(44.0, abs=0.001)
+        assert net_length_mm(patched, patch.net) == pytest.approx(44.0, abs=0.001)
     _assert_si_diff_rules_clean(patched, nets)

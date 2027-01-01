@@ -12,6 +12,7 @@ import json
 import math
 import os  # noqa: F401 - kept at module scope for test monkeypatching of os.replace
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from time import sleep
 from typing import Any
@@ -120,6 +121,33 @@ try {
 """
 
 
+@dataclass
+class _WriteFence:
+    """Two-phase write-fencing tracker for mutating editor RPCs.
+
+    `dispatched` is set immediately before any mutating RPC or disk write.
+    `confirmed` is set only after the mutating RPC returns a valid receipt
+    (or command `groupId`), distinguishing an unconfirmed in-flight mutation
+    (where blind global undo is unsafe) from a confirmed mutation that can
+    be rolled back cleanly.
+    """
+
+    dispatched: bool = False
+    confirmed: bool = False
+
+    def mark_dispatched(self) -> None:
+        self.dispatched = True
+        self.confirmed = False
+
+    def mark_confirmed(self) -> None:
+        self.dispatched = True
+        self.confirmed = True
+
+    def reset(self) -> None:
+        self.dispatched = False
+        self.confirmed = False
+
+
 class LcedaCliAdapter:
     """`BoardAdapter` backed by `lceda-pro 4.1.126+` with snapshot-verified rollback."""
 
@@ -180,6 +208,51 @@ class LcedaCliAdapter:
             finally:
                 self._session_id = None
                 self._owns_session = False
+
+    def _teardown_owned_session(
+        self, sid: str | None = None, *, abort: bool = False
+    ) -> tuple[bool, str | None]:
+        active_sid = sid or self._session_id
+        if active_sid is None or not self._owns_session:
+            return True, None
+        ok = True
+        err: str | None = None
+        try:
+            if abort:
+                if self._client.abort_session(active_sid) is False:
+                    ok = False
+                    err = "Owned session abort returned False."
+            else:
+                close_exc: Exception | None = None
+                try:
+                    closed = self._client.close_session(active_sid, destroy=True)
+                except LcedaCliError as exc:
+                    closed = False
+                    close_exc = exc
+                if closed is False:
+                    try:
+                        if self._client.abort_session(active_sid) is False:
+                            ok = False
+                            err = "Owned session close and abort returned False."
+                    except LcedaCliError as abort_exc:
+                        ok = False
+                        if close_exc is not None:
+                            err = (
+                                f"Failed to close ({type(close_exc).__name__}: {close_exc}) "
+                                f"or abort ({type(abort_exc).__name__}: {abort_exc}) owned session."
+                            )
+                        else:
+                            err = (
+                                f"Owned session close returned False and abort failed "
+                                f"({type(abort_exc).__name__}: {abort_exc})."
+                            )
+        except LcedaCliError as abort_exc:
+            ok = False
+            err = f"Failed to abort owned session ({type(abort_exc).__name__}): {abort_exc}"
+        finally:
+            self._session_id = None
+            self._owns_session = False
+        return ok, err
 
     def __enter__(self) -> LcedaCliAdapter:
         return self
@@ -355,14 +428,15 @@ class LcedaCliAdapter:
             snap = capture_snapshot(self._epcb2_path)
             self._snapshots[patch.patch_id] = snap
 
-        invoked = False
+        fence = _WriteFence()
         try:
             sid = self._ensure_session()
             if self._owns_session:
                 self._activate_batch_target(sid, snap)
             code, args = _build_patch_invoke_script(patch, self._layer_id_to_name)
+            fence.mark_dispatched()
             self._client.invoke(sid, f"patch:{patch.kind.value}", args=args, code=code)
-            invoked = True
+            fence.mark_confirmed()
             if self._auto_repour:
                 self._client.rebuild_copper_pours(sid)
             if not self._client.save_document(sid):
@@ -386,8 +460,8 @@ class LcedaCliAdapter:
                     disk_ok = restore_snapshot(popped)
                 except OSError:
                     disk_ok = False
-            undo_ok = True
-            if invoked and self._session_id is not None:
+            undo_ok = not fence.dispatched
+            if fence.confirmed and self._session_id is not None:
                 try:
                     undo_resp = self._client.invoke(
                         self._session_id,
@@ -397,7 +471,7 @@ class LcedaCliAdapter:
                     undo_ok = undo_resp.value is not False
                 except LcedaCliError:
                     undo_ok = False
-            if (invoked and (not undo_ok or popped is None or not disk_ok)) or (
+            if (fence.dispatched and (not undo_ok or popped is None or not disk_ok)) or (
                 popped is not None and not disk_ok
             ):
                 self._uncertain = True
@@ -479,6 +553,7 @@ class LcedaCliAdapter:
         snapshot = capture_snapshot(self._epcb2_path)
         pruned: list[str] = []
         violations: list[dict[str, Any]] = []
+        fence = _WriteFence()
         group = None
         committed = False
         sid = self._ensure_session()
@@ -492,6 +567,8 @@ class LcedaCliAdapter:
             if response.value is False:
                 raise LcedaCliError(f"{action} failed")
             group = None
+            if action == "rollback":
+                fence.reset()
 
         def detailed() -> DrcReport:
             report = self.client.run_detailed_drc(sid)
@@ -514,10 +591,13 @@ class LcedaCliAdapter:
                     + json.dumps(args, allow_nan=False)
                     + _BATCH_VIA_TAIL_SCRIPT
                 )
+                fence.mark_dispatched()
                 response = self.client.invoke(sid, "patch:stitch_batch", code=code)
                 group = response.value.get("groupId") if isinstance(response.value, dict) else None
-                if group is None:
+                if group is None or group is False or group == "":
+                    group = None
                     raise LcedaCliError("Missing batch command group")
+                fence.mark_confirmed()
                 # LC EDA can return an object for a line that never becomes a
                 # document primitive. Roll back even its successfully created
                 # siblings before retrying the other, independent patches.
@@ -591,20 +671,28 @@ class LcedaCliAdapter:
                 pending = [p for p in pending if p.patch_id not in culprit_ids]
             raise LcedaValidationError("New DRC violations remain")
         except Exception as exc:
-            editor_rollback = True
+            editor_rollback = not fence.dispatched
+            timed_out = isinstance(exc, LcedaCliTimeoutError)
             try:
                 if group is not None:
                     finish("rollback")
-                if committed:
+                    editor_rollback = True
+                elif committed:
                     result = self.client.invoke(
                         sid, LCEDA_API_METHODS["doc_undo_last_command_group"]
                     )
                     editor_rollback = result.value is not False
-            except Exception:
+                    if editor_rollback:
+                        fence.reset()
+            except Exception as rb_exc:
                 editor_rollback = False
+                if isinstance(rb_exc, LcedaCliTimeoutError):
+                    timed_out = True
             if self._owns_session:
-                with contextlib.suppress(LcedaCliError):
-                    self.close()
+                teardown_ok, _ = self._teardown_owned_session(sid, abort=timed_out)
+                if not teardown_ok:
+                    editor_rollback = False
+                    self._uncertain = True
             try:
                 verified = (
                     snapshot.path.is_file()
@@ -675,8 +763,7 @@ class LcedaCliAdapter:
         snapshot: FileSnapshot | None = None
         sid: str | None = None
         baseline: DrcReport | None = None
-        invoked_editor = False
-        mutated = False
+        fence = _WriteFence()
         written_sha: str | None = None
 
         def _restore_disk() -> tuple[bool, str | None]:
@@ -695,34 +782,8 @@ class LcedaCliAdapter:
 
         def _close_or_abort_owned_session(*, abort: bool = False) -> tuple[bool, str | None]:
             nonlocal sid
-            active_sid = sid or self._session_id
-            if active_sid is None or not self._owns_session:
-                sid = None
-                return True, None
-            ok = True
-            err: str | None = None
-            try:
-                if abort:
-                    self._client.abort_session(active_sid)
-                else:
-                    try:
-                        self._client.close_session(active_sid, destroy=True)
-                    except LcedaCliError as close_exc:
-                        try:
-                            self._client.abort_session(active_sid)
-                        except LcedaCliError as abort_exc:
-                            ok = False
-                            err = (
-                                f"Failed to close ({type(close_exc).__name__}: {close_exc}) "
-                                f"or abort ({type(abort_exc).__name__}: {abort_exc}) owned session."
-                            )
-            except LcedaCliError as abort_exc:
-                ok = False
-                err = f"Failed to abort owned session ({type(abort_exc).__name__}): {abort_exc}"
-            finally:
-                self._session_id = None
-                self._owns_session = False
-                sid = None
+            ok, err = self._teardown_owned_session(sid, abort=abort)
+            sid = None
             return ok, err
 
         def _best_effort_undo_or_abort(abort_session: bool = False) -> tuple[bool, str | None]:
@@ -733,7 +794,7 @@ class LcedaCliAdapter:
                 return True, None
             editor_ok = True
             undo_err: str | None = None
-            if invoked_editor:
+            if fence.confirmed:
                 try:
                     undo_resp = self._client.invoke(
                         sid,
@@ -746,7 +807,7 @@ class LcedaCliAdapter:
                 except LcedaCliError as undo_exc:
                     editor_ok = False
                     undo_err = f"Editor undo failed ({type(undo_exc).__name__}): {undo_exc}"
-            elif mutated and not (abort_session and self._owns_session):
+            elif fence.dispatched and not (abort_session and self._owns_session):
                 editor_ok = False
                 undo_err = "Editor mutation outcome is unverified."
             if abort_session and self._owns_session:
@@ -868,7 +929,7 @@ class LcedaCliAdapter:
                     self.close(destroy=True)
                 finally:
                     sid = None
-                mutated = True
+                fence.mark_dispatched()
                 patch_writer(self._epcb2_path, patch)
                 written_sha = (
                     compute_sha256(self._epcb2_path.read_bytes())
@@ -877,9 +938,9 @@ class LcedaCliAdapter:
                 )
             else:
                 code, args = _build_patch_invoke_script(patch, self._layer_id_to_name)
-                mutated = True
+                fence.mark_dispatched()
                 self._client.invoke(sid, f"patch:{patch.kind.value}", args=args, code=code)
-                invoked_editor = True
+                fence.mark_confirmed()
                 if not self._client.save_document(sid):
                     raise LcedaCliError("Document save failed")
 
@@ -1052,7 +1113,7 @@ class LcedaCliAdapter:
 
         except Exception as exc:
             is_timeout = isinstance(exc, LcedaCliTimeoutError)
-            if mutated:
+            if fence.dispatched:
                 rollback_verified, notes = _verified_rollback(abort_session=is_timeout)
                 status = "cli_error" if rollback_verified else "uncertain"
             else:
