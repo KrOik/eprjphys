@@ -192,6 +192,9 @@ class Solid3DThermalResult:
     heat_to_board_w: float
     heat_to_ambient_w: float
     warnings: tuple[str, ...] = ()
+    centers_mm: np.ndarray | None = None  # (N, 3) float32
+    cell_sizes_mm: np.ndarray | None = None  # (N, 3) float32
+    temperatures_c: np.ndarray | None = None  # (N,) float32
 
 
 @dataclass(slots=True)
@@ -215,6 +218,8 @@ class _Solid3DDeviceRecord:
     exterior_area_mm2: float
     warnings: tuple[str, ...]
     is_powered: bool = False
+    voxel_centers_mm: np.ndarray | None = None  # (N, 3) float32
+    voxel_sizes_mm: np.ndarray | None = None  # (N, 3) float32
 
 
 @dataclass(slots=True)
@@ -537,6 +542,8 @@ def assemble_3d_voxel_network(
 
     # Per-spec accumulators
     spec_vox_nodes: dict[int, list[np.ndarray]] = {i: [] for i in valid_spec_indices}
+    spec_vox_centers: dict[int, list[np.ndarray]] = {i: [] for i in valid_spec_indices}
+    spec_vox_sizes: dict[int, list[np.ndarray]] = {i: [] for i in valid_spec_indices}
     spec_die_nodes: dict[int, list[np.ndarray]] = {i: [] for i in valid_spec_indices}
     spec_top_z_nodes: dict[int, list[np.ndarray]] = {i: [] for i in valid_spec_indices}
     spec_contact_vox: dict[int, list[int]] = {i: [] for i in valid_spec_indices}
@@ -629,12 +636,19 @@ def assemble_3d_voxel_network(
 
         cap_parts.append(rcp_3d[active_mask] * vox_vol_m3)
 
-        # Track per-spec voxel nodes, die nodes, and top-z nodes
+        # Track per-spec voxel nodes, geometry, die nodes, and top-z nodes
+        centers_3d = centers.reshape((nx, ny, nz, 3))
+        cell_size_vec = np.array([vdx_mm, vdy_mm, vdz_mm], dtype=np.float32)
         for s_idx in {it[0] for it in cl_items}:
             smask = owner_3d == s_idx
             if not np.any(smask):
                 continue
             spec_vox_nodes[s_idx].append(vox_id_3d[smask])
+            s_centers = np.asarray(centers_3d[smask], dtype=np.float32)
+            spec_vox_centers[s_idx].append(s_centers)
+            spec_vox_sizes[s_idx].append(
+                np.broadcast_to(cell_size_vec, s_centers.shape).copy()
+            )
             dmask = smask & die_3d
             if np.any(dmask):
                 spec_die_nodes[s_idx].append(vox_id_3d[dmask])
@@ -843,6 +857,16 @@ def assemble_3d_voxel_network(
             h_nodes = v_nodes
         h_weights = np.full(h_nodes.size, 1.0 / float(h_nodes.size), dtype=np.float64)
 
+        v_centers = (
+            np.concatenate(spec_vox_centers[s_idx], axis=0)
+            if spec_vox_centers[s_idx]
+            else np.zeros((0, 3), dtype=np.float32)
+        )
+        v_sizes = (
+            np.concatenate(spec_vox_sizes[s_idx], axis=0)
+            if spec_vox_sizes[s_idx]
+            else np.zeros((0, 3), dtype=np.float32)
+        )
         devices.append(
             _Solid3DDeviceRecord(
                 spec_idx=s_idx,
@@ -862,6 +886,8 @@ def assemble_3d_voxel_network(
                 exterior_area_mm2=spec_ext_area_m2[s_idx] * 1.0e6,
                 warnings=tuple(spec_warnings[s_idx]),
                 is_powered=bool(spec.is_powered or spec.power_w > 0.0),
+                voxel_centers_mm=v_centers,
+                voxel_sizes_mm=v_sizes,
             )
         )
 

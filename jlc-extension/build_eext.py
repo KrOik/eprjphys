@@ -66,6 +66,7 @@ ALLOWED_EXTERNAL_DOC_HOSTS = frozenset(
         "www.oshwa.org",
         "www.ipc.org",
         "www.esda.org",
+        "eprjphys.netlify.app",
         "github.com",
         "pypi.tuna.tsinghua.edu.cn",
     }

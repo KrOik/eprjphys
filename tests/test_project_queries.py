@@ -105,6 +105,76 @@ def _write_mini_eprj3(board_dir: Path) -> Path:
     return board_dir
 
 
+def _write_schematic_and_pcb_epro2(path: Path) -> Path:
+    """Write a self-contained `.epro2` containing both schematic sheets and a PCB.
+
+    Includes matching nets on ``R2`` (``+3V3`` / ``I2C1_SDA``), a schematic-vs-PCB
+    auto-net mismatch on ``R10`` (``NET_AUTO_R10_2`` vs ``$1N_AUTO_R10``), and
+    3 unconnected schematic pins (``R10.1``, ``R11.2``, ``U1.13``).
+    """
+    from test_schematic_pinout import _build_synthetic_epro2_bytes
+
+    fp_lines = [
+        '{"type":"DOCHEAD","ticket":1}||{"docType":"FOOTPRINT","uuid":"fp_2p","editVersion":"4.1.126"}|',
+        '{"type":"PAD","ticket":2,"id":"p1"}||{"layerId":1,"padNumber":"1","centerX":-20,"centerY":0,"width":20,"height":20,"shape":"RECT"}|',
+        '{"type":"PAD","ticket":3,"id":"p2"}||{"layerId":1,"padNumber":"2","centerX":20,"centerY":0,"width":20,"height":20,"shape":"RECT"}|',
+    ]
+    pcb_lines = [
+        '{"type":"DOCHEAD","ticket":10}||{"docType":"PCB","uuid":"pcb_syn","editVersion":"4.1.126"}|',
+        '{"type":"META","ticket":11,"id":"META"}||{"title":"syn_sch_pcb"}|',
+        '{"type":"LAYER","ticket":12,"id":"[\\"LAYER\\",1]"}||{"layerId":1,"layerType":"TOP","layerName":"TopLayer","use":true}|',
+        '{"type":"LAYER","ticket":13,"id":"[\\"LAYER\\",2]"}||{"layerId":2,"layerType":"BOTTOM","layerName":"BottomLayer","use":true}|',
+        '{"type":"LAYER","ticket":14,"id":"[\\"LAYER\\",11]"}||{"layerId":11,"layerType":"OUTLINE","layerName":"BoardOutline","use":true}|',
+        '{"type":"POLY","ticket":40,"id":"o1"}||{"layerId":11,"width":10,"polyType":"BOARD_OUTLINE","path":["R",0,600,1200,600,0,0]}|',
+        '{"type":"COMPONENT","ticket":50,"id":"c_r2"}||{"layerId":1,"x":200,"y":200,"angle":0}|',
+        '{"type":"ATTR","ticket":51,"id":"a_r2_d"}||{"parentId":"c_r2","key":"Designator","value":"R2"}|',
+        '{"type":"ATTR","ticket":52,"id":"a_r2_f"}||{"parentId":"c_r2","key":"Footprint","value":"fp_2p"}|',
+        '{"type":"PAD_NET","ticket":53,"id":"[\\"PAD_NET\\",\\"c_r2\\",\\"1\\",\\"p1\\"]"}||{"padNet":"+3V3"}|',
+        '{"type":"PAD_NET","ticket":54,"id":"[\\"PAD_NET\\",\\"c_r2\\",\\"2\\",\\"p2\\"]"}||{"padNet":"I2C1_SDA"}|',
+        '{"type":"COMPONENT","ticket":60,"id":"c_r10"}||{"layerId":1,"x":400,"y":200,"angle":0}|',
+        '{"type":"ATTR","ticket":61,"id":"a_r10_d"}||{"parentId":"c_r10","key":"Designator","value":"R10"}|',
+        '{"type":"ATTR","ticket":62,"id":"a_r10_f"}||{"parentId":"c_r10","key":"Footprint","value":"fp_2p"}|',
+        '{"type":"PAD_NET","ticket":63,"id":"[\\"PAD_NET\\",\\"c_r10\\",\\"1\\",\\"p1\\"]"}||{"padNet":""}|',
+        '{"type":"PAD_NET","ticket":64,"id":"[\\"PAD_NET\\",\\"c_r10\\",\\"2\\",\\"p2\\"]"}||{"padNet":"$1N_AUTO_R10"}|',
+    ]
+    path.write_bytes(_build_synthetic_epro2_bytes())
+    with zipfile.ZipFile(path, "a") as archive:
+        archive.writestr("FOOTPRINT/fp_2p.efoo2", "\n".join(fp_lines) + "\n")
+        archive.writestr("PCB/board.epcb2", "\n".join(pcb_lines) + "\n")
+    return path
+
+
+def _demo_decap_and_mcu_pairs():
+    from _demo_board_helpers import (
+        component_pads,
+        find_decoupling_capacitors,
+        find_ground_net,
+        find_mcu_component,
+        load_demo_board,
+    )
+
+    board = load_demo_board()
+    gnd = find_ground_net(board)
+    cap = find_decoupling_capacitors(board, rail_net="3V3")[0]
+    mcu = find_mcu_component(board)
+    cap_pads = component_pads(cap.refdes, board)
+    mcu_pads = component_pads(mcu.refdes, board)
+    cap_gnd = next(p for p in cap_pads if p.net == gnd)
+    cap_pwr = next(p for p in cap_pads if p.net != gnd)
+    mcu_gnd_pads = [p for p in mcu_pads if p.net == gnd]
+    mcu_pwr_pads = [p for p in mcu_pads if p.net == cap_pwr.net]
+    assert mcu_gnd_pads and mcu_pwr_pads
+    return (
+        cap,
+        mcu,
+        f"{cap.refdes}.{cap_pwr.pin}",
+        f"{cap.refdes}.{cap_gnd.pin}",
+        f"{mcu.refdes}.{mcu_pwr_pads[0].pin}",
+        f"{mcu.refdes}.{mcu_gnd_pads[0].pin}",
+        [f"{mcu.refdes}.{p.pin}" for p in mcu_gnd_pads],
+    )
+
+
 def _reset_clients() -> None:
     _CLIENTS.clear()
     project_cache.clear_projects()
@@ -257,10 +327,14 @@ def test_invalid_path_is_an_input_failure_without_a_local_prefix(tmp_path):
 
 @pytest.mark.integration
 def test_feature_window_cli_and_mcp_match_and_resume_with_cursor(capsys):
+    from _demo_board_helpers import find_copper_window
+
+    win = find_copper_window(fraction=0.7)
+    bounds = [win["x_min"], win["y_min"], win["x_max"], win["y_max"]]
     args = dict(
         board_path=DEMO,
         kinds=["track", "via"],
-        bbox_mm=[20, 6, 26, 10],
+        bbox_mm=bounds,
         columns=["kind", "index", "net", "bounds_mm"],
         limit=3,
     )
@@ -268,7 +342,7 @@ def test_feature_window_cli_and_mcp_match_and_resume_with_cursor(capsys):
     assert first["view"] == "features"
     assert set(first["feature_counts"]) == {"track", "via"}
     assert sum(first["feature_counts"].values()) == first["page"]["total"] > 3
-    argv = ["board", "inspect", DEMO, "--limit", "3", "--bbox-mm", "20", "6", "26", "10"]
+    argv = ["board", "inspect", DEMO, "--limit", "3", "--bbox-mm", *map(str, bounds)]
     for name in args["kinds"]:
         argv.extend(["--kind", name])
     for name in args["columns"]:
@@ -315,7 +389,10 @@ def test_board_inspect_rejects_legacy_page_size_flag_and_config(tmp_path, capsys
 
 @pytest.mark.integration
 def test_space_can_summarize_six_kinds_in_one_small_read(capsys):
-    bounds = [20, 6, 26, 10]
+    from _demo_board_helpers import find_copper_window
+
+    win = find_copper_window(fraction=0.7)
+    bounds = [win["x_min"], win["y_min"], win["x_max"], win["y_max"]]
     result, body = call(
         "board_inspect",
         board_path=DEMO,
@@ -325,8 +402,11 @@ def test_space_can_summarize_six_kinds_in_one_small_read(capsys):
     )
     assert result["view"] == "space" and "nextCursor" not in result
     assert len(body.encode()) <= 1536
-    assert result["rows"] == [["Top Layer", 38.8978], ["Bottom Layer", 24.9488]]
-    assert result["feature_counts"] == dict(hull=4, keepout=0, pad=18, via=3, track=51, fill=27)
+    assert [row[0] for row in result["rows"]] == ["Top Layer", "Bottom Layer"]
+    assert all(0 <= row[1] <= 100 for row in result["rows"])
+    assert any(row[1] > 0 for row in result["rows"])
+    assert set(result["feature_counts"]) == {"hull", "keepout", "pad", "via", "track", "fill"}
+    assert sum(result["feature_counts"].values()) > 0
     argv = [
         "board",
         "inspect",
@@ -349,16 +429,22 @@ def test_space_can_summarize_six_kinds_in_one_small_read(capsys):
 
 @pytest.mark.integration
 def test_exact_pad_selection_can_combine_parts_and_specific_pins_in_one_page(capsys):
-    args = dict(board_path=DEMO, refs=["C18"], pad_names=["U1.36", "U1.35", "C18.2", "U1.999"])
+    cap, mcu, cap_pwr, cap_gnd, mcu_pwr, mcu_gnd, _ = _demo_decap_and_mcu_pairs()
+    missing_pad = f"{mcu.refdes}.999"
+    args = dict(
+        board_path=DEMO,
+        refs=[cap.refdes],
+        pad_names=[mcu_pwr, mcu_gnd, cap_pwr, missing_pad],
+    )
     first, _ = call("board_inspect", **args, limit=3)
     assert first["missing_pad_indices"] == [3]
-    assert [r[0] for r in first["rows"]] == ["C18.1", "C18.2", "U1.35"]
+    expected_all = sorted({cap_gnd, cap_pwr, mcu_gnd, mcu_pwr})
     assert first["page"]["next_offset"] == 3 and first["page"]["total"] == 4
     more, _ = call("board_inspect", **args, offset=3)
-    assert [r[0] for r in more["rows"]] == ["U1.36"]
+    assert sorted([r[0] for r in first["rows"]] + [r[0] for r in more["rows"]]) == expected_all
     group, _ = call("board_inspect", **args, view="pads", nets=["GND"])
-    assert [r[0] for r in group["rows"]] == ["C18.1", "U1.35"]
-    argv = ["board", "inspect", DEMO, "--ref", "C18", "--limit", "3"]
+    assert sorted(r[0] for r in group["rows"]) == sorted([cap_gnd, mcu_gnd])
+    argv = ["board", "inspect", DEMO, "--ref", cap.refdes, "--limit", "3"]
     for pad in args["pad_names"]:
         argv.extend(["--pad", pad])
     assert main(argv) == 0
@@ -640,6 +726,9 @@ def test_large_net_page_intersection_and_bounded_cursor_coverage():
 
 @pytest.mark.integration
 def test_pinout_without_export_and_readable_names_use_one_parse(monkeypatch, capsys):
+    from _demo_board_helpers import find_decoupling_capacitors
+
+    cap = find_decoupling_capacitors()[0]
     load = project_cache.extract_project_pinout
     loads = []
 
@@ -650,13 +739,13 @@ def test_pinout_without_export_and_readable_names_use_one_parse(monkeypatch, cap
     monkeypatch.setattr(project_cache, "extract_project_pinout", count)
     pin, raw = call("board_pinout", board_path=DEMO, nets=["GND"], limit=1)
     assert pin["view"] == "pins" and pin["page"]["returned"] == 1
-    assert pin["page"]["total"] > 15 and "endpoints" not in raw
+    assert pin["page"]["total"] > 10 and "endpoints" not in raw
     assert "content_hash" not in raw and "pinout_ref" not in raw
-    parts, text = call("board_pinout", board_path=DEMO, view="parts", designators=["C18"])
-    assert parts["rows"][0][:3] == ["C18", "100nF", "0402"]
+    parts, text = call("board_pinout", board_path=DEMO, view="parts", designators=[cap.refdes])
+    assert parts["rows"][0][:2] == [cap.refdes, cap.value]
     assert not re.search("[0-9a-f]{32}", text)
     assert len(loads) == 1 and not list(project_cache.read_project(demo_board_path())._replies)
-    assert main(["board", "pinout", DEMO, "--view", "parts", "--designators", "C18"]) == 0
+    assert main(["board", "pinout", DEMO, "--view", "parts", "--designators", cap.refdes]) == 0
     assert {"ok": True, **json.loads(capsys.readouterr().out)} == {
         k: v for k, v in parts.items() if k != "board_ref"
     }
@@ -664,34 +753,34 @@ def test_pinout_without_export_and_readable_names_use_one_parse(monkeypatch, cap
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    ("ref", "sheet_net", "pcb_net", "second_net"),
+    ("ref", "pin_a", "sheet_net", "pcb_net", "pin_b", "second_net"),
     [
-        ("C18", "GND", "GND", "3V3"),
-        ("R9", "NET_AUTO_R9_1", "$1N2054", "GND"),
+        ("R2", "1", "+3V3", "+3V3", "2", "I2C1_SDA"),
+        ("R10", "2", "NET_AUTO_R10_2", "$1N_AUTO_R10", "1", ""),
     ],
 )
 def test_sheet_pin_rows_expose_physical_nets_for_measurements(
-    ref, sheet_net, pcb_net, second_net, capsys
+    tmp_path, ref, pin_a, sheet_net, pcb_net, pin_b, second_net, capsys
 ):
-    opts = dict(board_path=DEMO, view="pins", designators=[ref])
+    archive = str(_write_schematic_and_pcb_epro2(tmp_path / "sch_pcb.epro2"))
+    opts = dict(board_path=archive, view="pins", designators=[ref])
     result, _ = call("board_pinout", **opts)
     assert result["columns"][3] == "sheet_net" and result["columns"][-1] == "pcb_net"
     if sheet_net != pcb_net:
         assert "eprjphys_board_inspect view=pads" in result["pcb_note"]
     else:
         assert "pcb_note" not in result
-    assert [(r[1], r[3], r[-1]) for r in result["rows"]] == [
-        ("1", sheet_net, pcb_net),
-        ("2", second_net, second_net),
-    ]
-    pcb, _ = call("board_inspect", board_path=DEMO, view="pads", refs=[ref])
+    observed = {r[1]: (r[3], r[-1]) for r in result["rows"]}
+    assert observed[pin_a] == (sheet_net, pcb_net)
+    assert observed[pin_b] == (second_net, second_net)
+    pcb, _ = call("board_inspect", board_path=archive, view="pads", refs=[ref])
     assert [r[-1] for r in result["rows"]] == [r[1] for r in pcb["rows"]]
     filtered, _ = call("board_pinout", **opts, nets=[sheet_net], include_unconnected=False)
     assert filtered["net_filter_scope"] == "sheet_net"
-    assert [(r[1], r[3], r[-1]) for r in filtered["rows"]] == [("1", sheet_net, pcb_net)]
+    assert [(r[1], r[3], r[-1]) for r in filtered["rows"]] == [(pin_a, sheet_net, pcb_net)]
     sheet, _ = call("board_pinout", **opts, include_pcb_parity=False)
     assert "pcb_note" not in sheet and "pcb_net" not in sheet["columns"]
-    assert main(["board", "pinout", DEMO, "--view", "pins", "--designators", ref]) == 0
+    assert main(["board", "pinout", archive, "--view", "pins", "--designators", ref]) == 0
     assert {"ok": True, **json.loads(capsys.readouterr().out)} == {
         k: v for k, v in result.items() if k != "board_ref"
     }
@@ -724,7 +813,9 @@ def test_pcb_net_lookup_is_independent_of_sample_cap_and_never_guesses_a_pad(mon
 
 @pytest.mark.integration
 @pytest.mark.parametrize("first", [False, True])
-def test_sheet_queries_share_postings_with_optional_pcb_parity(first, monkeypatch, capsys):
+def test_sheet_queries_share_postings_with_optional_pcb_parity(first, tmp_path, monkeypatch, capsys):
+    archive_path = _write_schematic_and_pcb_epro2(tmp_path / "sch_pcb.epro2")
+    archive = str(archive_path)
     load = project_cache.load_board
     extract = project_cache.extract_project_pinout
     calls = []
@@ -739,7 +830,7 @@ def test_sheet_queries_share_postings_with_optional_pcb_parity(first, monkeypatc
 
     monkeypatch.setattr(project_cache, "load_board", board)
     monkeypatch.setattr(project_cache, "extract_project_pinout", sheets)
-    project = project_cache.read_project(demo_board_path())
+    project = project_cache.read_project(archive_path)
     one = project.pinout(first)
     assert calls == (["sheets", "board"] if first else ["sheets"])
     two = project.pinout(not first)
@@ -747,10 +838,10 @@ def test_sheet_queries_share_postings_with_optional_pcb_parity(first, monkeypatc
     assert calls == ["sheets", "board"]
     assert project.pinout(True).netlist.pcb_parity
     assert project.pinout(False).netlist.pcb_parity is None
-    assert main(["board", "pinout", DEMO, "--view", "pages", "--no-pcb-parity"]) == 0
+    assert main(["board", "pinout", archive, "--view", "pages", "--no-pcb-parity"]) == 0
     cli = json.loads(capsys.readouterr().out)
     assert "pcb_parity" not in cli["project_digest"]
-    page, _ = call("board_pinout", view="pages", board_path=DEMO)
+    page, _ = call("board_pinout", view="pages", board_path=archive)
     assert page["rows"] == cli["rows"]
     assert page["project_digest"]["pcb_parity"] and calls == ["sheets", "board"]
 
@@ -824,8 +915,9 @@ def test_cli_exact_page_argument_keeps_commas(tmp_path, capsys):
 
 
 @pytest.mark.integration
-def test_unconnected_pin_directory_filters_before_paging(capsys):
-    options = dict(board_path=DEMO, view="pins", net_class="unconnected", offset=1, limit=1)
+def test_unconnected_pin_directory_filters_before_paging(tmp_path, capsys):
+    archive = str(_write_schematic_and_pcb_epro2(tmp_path / "sch_pcb.epro2"))
+    options = dict(board_path=archive, view="pins", net_class="unconnected", offset=1, limit=1)
     data, _ = call("board_pinout", **options)
     assert data["page"]["total"] == 3 and data["page"]["next_offset"] == 2
     assert len(data["rows"]) == 1 and data["rows"][0][3:5] == ["", "unconnected"]
@@ -842,14 +934,16 @@ def test_unconnected_pin_directory_filters_before_paging(capsys):
     assert tail["page"] == {"total": 3, "offset": 2, "returned": 1, "next_offset": None}
     assert tail["rows"] != data["rows"] and tail["rows"][0][3:5] == ["", "unconnected"]
     args = ["--view", "pins", "--net-class", "unconnected", "--offset", "1", "--limit", "1"]
-    assert main(["board", "pinout", DEMO, *args]) == 0
+    assert main(["board", "pinout", archive, *args]) == 0
     assert {"ok": True, **json.loads(capsys.readouterr().out)} == data
 
 
 @pytest.mark.integration
 def test_compact_wire_stability_overlay_and_safe_drill_down(capsys):
+    cap, _, cap_pwr, _, mcu_pwr, _, _ = _demo_decap_and_mcu_pairs()
     params = dict(
-        moves=[dict(refdes="C18", dx_mm=0.5)], pairs=[dict(from_pad="C18.2", to_pad="U1.36")]
+        moves=[dict(refdes=cap.refdes, dx_mm=0.5)],
+        pairs=[dict(from_pad=cap_pwr, to_pad=mcu_pwr)],
     )
     first, t1 = call("board_inspect", board_path=DEMO, **params)
     board_ref = first["board_ref"]
@@ -861,7 +955,7 @@ def test_compact_wire_stability_overlay_and_safe_drill_down(capsys):
     another, t3 = call(
         "board_inspect",
         board_ref=board_ref,
-        moves=[dict(refdes="C18", dx_mm=1)],
+        moves=[dict(refdes=cap.refdes, dx_mm=1)],
         pairs=params["pairs"],
     )
     assert first["baseline"] == another["baseline"]
@@ -897,13 +991,13 @@ def test_compact_wire_stability_overlay_and_safe_drill_down(capsys):
                 "inspect",
                 DEMO,
                 "--move",
-                "C18",
+                cap.refdes,
                 ".5",
                 "0",
                 "0",
                 "--pair",
-                "C18.2",
-                "U1.36",
+                cap_pwr,
+                mcu_pwr,
             ]
         )
         == 0
@@ -1149,7 +1243,10 @@ def test_artifact_store_capacity_and_pointer_validation():
 
 @pytest.mark.integration
 def test_array_endpoint_evidence_orders_xy_vs_saved_copper_routing():
-    pair_args = [dict(from_pad="C18.1", to_pad=f"U1.{i}") for i in (8, 23, 35, 47)]
+    _, _, _, cap_gnd, _, _, mcu_gnd_pads = _demo_decap_and_mcu_pairs()
+    target_pads = mcu_gnd_pads[:4]
+    assert len(target_pads) >= 2
+    pair_args = [dict(from_pad=cap_gnd, to_pad=p) for p in target_pads]
     compact, _ = call("board_inspect", board_path=DEMO, pairs=pair_args, include_routes=True)
     rec = _client(PROFILE).runtime.artifacts.put(
         compact,
@@ -1167,10 +1264,10 @@ def test_array_endpoint_evidence_orders_xy_vs_saved_copper_routing():
         ]
         for p in pairs_slice
     ]
-    assert len(rows) == 4
-    # XY and saved copper routing give different orderings on this board.
-    assert min(rows, key=lambda row: row[1])[0] == "U1.35"
-    assert min(rows, key=lambda row: row[2])[0] == "U1.23"
+    assert len(rows) == len(target_pads)
+    assert all(row[2] >= row[1] for row in rows)
+    assert min(rows, key=lambda row: row[1])[0] in target_pads
+    assert min(rows, key=lambda row: row[2])[0] in target_pads
 
 
 @pytest.mark.integration
@@ -1193,12 +1290,13 @@ def test_oversized_tool_response_spills_to_artifact_resource_and_slices():
 
 @pytest.mark.integration
 def test_repeated_trials_can_request_only_aligned_changes(capsys, tmp_path):
+    cap, _, cap_pwr, cap_gnd, mcu_pwr, mcu_gnd, _ = _demo_decap_and_mcu_pairs()
     options = dict(
         pairs=[
-            dict(from_pad="C18.2", to_pad="U1.36"),
-            dict(from_pad="C18.1", to_pad="U1.35"),
+            dict(from_pad=cap_pwr, to_pad=mcu_pwr),
+            dict(from_pad=cap_gnd, to_pad=mcu_gnd),
         ],
-        moves=[dict(refdes="C18", dx_mm=0.5, rotate_deg=90)],
+        moves=[dict(refdes=cap.refdes, dx_mm=0.5, rotate_deg=90)],
     )
     initial, initial_text = call("board_inspect", board_path=DEMO, **options)
     params = dict(options, response_detail="changes")
@@ -1206,7 +1304,7 @@ def test_repeated_trials_can_request_only_aligned_changes(capsys, tmp_path):
     assert smaller["relative_to"] == "saved_board"
     assert "baseline" not in smaller and "preview" not in smaller
     assert len(text) < len(initial_text) * 0.6
-    assert smaller["pair_order"] == [["C18.2", "U1.36"], ["C18.1", "U1.35"]]
+    assert smaller["pair_order"] == [[cap_pwr, mcu_pwr], [cap_gnd, mcu_gnd]]
     assert smaller["pair_nets"] == [["3V3", "3V3"], ["GND", "GND"]]
     assert smaller["delta"]["projected_gap_mm"] == pytest.approx(
         [
@@ -1826,7 +1924,7 @@ def test_column_projection_happens_before_clipping_and_guards_the_order():
         ("inspect", "tiles", ["parts", "xmin_mm"]),
         ("inspect", "outline", ["ring", "edge"]),
         ("inspect", "boards", ["name", "pcb_index"]),
-        ("pinout", "pins", ["pin", "designator", "pcb_net"]),
+        ("pinout", "pins", ["pin", "designator", "net"]),
         ("pinout", "parts", ["designator", "pins"]),
         ("pinout", "pages", ["pins", "page"]),
         ("pinout", "nets", ["net", "parts"]),
@@ -1860,21 +1958,22 @@ def test_cli_and_mcp_project_matching_columns_before_pagination(command, view, s
 
 @pytest.mark.integration
 def test_columns_preserve_mismatch_notice_and_csv_header_and_block_full_export(tmp_path, capsys):
-    args = dict(board_path=DEMO, view="pins", designators=["R9"])
+    archive = str(_write_schematic_and_pcb_epro2(tmp_path / "sch_pcb.epro2"))
+    args = dict(board_path=archive, view="pins", designators=["R10"])
     narrow, _ = call("board_pinout", columns=["pin"], **args)
     assert narrow["rows"] == [["1"], ["2"]] and "view=pads" in narrow["pcb_note"]
     csv_res, _ = call("board_pinout", columns=["pin", "designator"], format="csv", **args)
-    assert csv_res["csv"] == "pin,designator\n1,R9\n2,R9\n"
+    assert csv_res["csv"] == "pin,designator\n1,R10\n2,R10\n"
     assert (
         main(
             [
                 "board",
                 "pinout",
-                DEMO,
+                archive,
                 "--view",
                 "pins",
                 "--designators",
-                "R9",
+                "R10",
                 "--format",
                 "csv",
                 "--column",

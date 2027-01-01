@@ -705,6 +705,33 @@ def test_si_crosstalk_infers_v_aggressor_from_driver_io_rail(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.unit
+def test_synthetic_boards_gnd_thermal_autofill_smoke(synthetic_autofill_boards: list[Path]) -> None:
+    """Multi-board GND return, thermal catalog, and readiness autofill smoke test in default CI."""
+    from eprjphys.adapters.jlc_schematic import extract_project_pinout
+    from eprjphys.adapters.pcb_documents import load_document, pcb_documents
+    from helpers.corpus_invariants import assert_gnd_thermal_autofill_board
+
+    gnd_catalog_hits = 0
+    thermal_watts_boards = 0
+    readiness_autofill_boards = 0
+
+    for epro2_path in synthetic_autofill_boards:
+        docs = pcb_documents(epro2_path)
+        board = load_document(epro2_path, docs[0])
+        pinout = extract_project_pinout(epro2_path, board=board, include_pcb_parity=False)
+        gnd_hit, thermal_watts, readiness_hit = assert_gnd_thermal_autofill_board(board, pinout)
+        gnd_catalog_hits += int(gnd_hit)
+        thermal_watts_boards += int(thermal_watts)
+        readiness_autofill_boards += int(readiness_hit)
+
+    assert gnd_catalog_hits >= 4, f"Expected catalog/interface hits on >=4/6, got {gnd_catalog_hits}"
+    assert thermal_watts_boards >= 4, f"Expected thermal watts on >=4/6, got {thermal_watts_boards}"
+    assert (
+        readiness_autofill_boards >= 4
+    ), f"Expected readiness autofill on >=4/6, got {readiness_autofill_boards}"
+
+
 @pytest.mark.private_corpus
 def test_real_boards_smoke_from_sample_40() -> None:
     if not SAMPLE_40_PATH.exists():
@@ -713,6 +740,7 @@ def test_real_boards_smoke_from_sample_40() -> None:
     from eprjphys.adapters import load_board
     from eprjphys.adapters.jlc_schematic import extract_project_pinout
     from eprjphys.adapters.pcb_documents import load_document, pcb_documents
+    from helpers.corpus_invariants import assert_gnd_thermal_autofill_board
 
     sample = json.loads(SAMPLE_40_PATH.read_text(encoding="utf-8"))
     by_domain: dict[str, dict] = {}
@@ -740,44 +768,16 @@ def test_real_boards_smoke_from_sample_40() -> None:
             chosen = docs[ordinal - 1]
         board = load_document(epro2_path, chosen) if chosen is not None else load_board(epro2_path)
 
-        # Pass raw PCB board directly with pinout (NO manual caller-side component mutation!)
         pinout = None
         try:
             pinout = extract_project_pinout(epro2_path)
         except Exception:
             pinout = None
 
-        # 1. GND return identification (merges schematic pinout MPN/device metadata internally)
-        ident = auto_identify_gnd_noise_setup(board, pinout=pinout)
-        ident_dict = ident.to_dict()
-        assert ident_dict["primary_gnd_net"]
-        assert "aggressor_meta" in ident_dict and "victim_meta" in ident_dict
-        assert "split_ground_domains" in ident_dict
-        if any(
-            m.get("waveform_source")
-            in {"datasheet_catalog", "interface_profile", "power_tree_derived"}
-            for m in ident_dict["aggressor_meta"].values()
-        ) or any(
-            m.get("victim_source") == "datasheet_catalog"
-            for m in ident_dict["victim_meta"].values()
-        ):
-            gnd_catalog_hits += 1
-
-        # 2. Thermal catalog auto-estimation (merges schematic pinout internally)
-        tcat = thermal_catalog(board, pinout=pinout)
-        assert tcat["components"]
-        if any((c.get("estimated_dissipation_w") or 0.0) > 0.0 for c in tcat["components"]):
-            thermal_watts_boards += 1
-        assert any(c.get("part_family") for c in tcat["components"])
-        for c in tcat["components"]:
-            assert "role" in c and "role_label_zh" in c
-            assert "thermal_source" in c and "thermal_basis" in c
-
-        # 3. Readiness suggested_autofill
-        rep = evaluate_board_readiness(board, PowerIntent())
-        assert "suggested_autofill" in rep
-        if rep["suggested_autofill"]:
-            readiness_autofill_boards += 1
+        gnd_hit, thermal_watts, readiness_hit = assert_gnd_thermal_autofill_board(board, pinout)
+        gnd_catalog_hits += int(gnd_hit)
+        thermal_watts_boards += int(thermal_watts)
+        readiness_autofill_boards += int(readiness_hit)
 
     assert gnd_catalog_hits >= 4, f"Expected catalog/interface hits on >=4/6, got {gnd_catalog_hits}"
     assert thermal_watts_boards >= 4, f"Expected thermal watts on >=4/6, got {thermal_watts_boards}"
@@ -897,9 +897,21 @@ def test_empty_pcb_values_resolved_via_schematic_pinout_in_gnd_and_thermal() -> 
     assert t_by_ref["U1"]["estimated_dissipation_w"] > 0.0
 
 
+@pytest.mark.unit
+def test_thermal_catalog_lazy_epro2_source_path_extraction_synthetic(
+    synthetic_thermal_catalog_board: Path,
+) -> None:
+    """Passing source_path=.epro2 to thermal_catalog lazily extracts schematic MPNs in default CI."""
+    from helpers.corpus_invariants import assert_thermal_catalog_lazy_epro2
+
+    assert_thermal_catalog_lazy_epro2(synthetic_thermal_catalog_board)
+
+
 @pytest.mark.private_corpus
 def test_thermal_catalog_lazy_epro2_source_path_extraction() -> None:
     """Passing source_path=.epro2 to thermal_catalog lazily extracts schematic MPNs."""
+    from helpers.corpus_invariants import assert_thermal_catalog_lazy_epro2
+
     epro2 = (
         REPO_ROOT
         / ".local"
@@ -910,19 +922,4 @@ def test_thermal_catalog_lazy_epro2_source_path_extraction() -> None:
     )
     if not epro2.exists():
         pytest.skip("Local .epro2 fixture not available")
-    from eprjphys.adapters.pcb_documents import load_document, pcb_documents
-
-    docs = pcb_documents(epro2)
-    chosen = next((d for d in docs if getattr(d, "ordinal", None) == 3), docs[-1])
-    raw_board = load_document(epro2, chosen)
-    tcat = thermal_catalog(raw_board, source_path=epro2)
-    by_ref = {c["ref"]: c for c in tcat["components"]}
-    assert by_ref["U1"]["part_family"] == "RTL8156BG"
-    assert by_ref["U2"]["part_family"] == "AMS1117"
-    assert by_ref["U2"]["role"] == "ldo"
-    # U2 on 027_rtl8156bg is AMS1117-3.3V (SOT-89-3, theta_ja=110 C/W, theta_ja-only per V1)
-    assert by_ref["U2"]["theta_ja"] == pytest.approx(110.0)
-    assert by_ref["U2"]["thermal_source"] == "pad_flux"
-    assert by_ref["U2"]["pad_heat_only"] is True
-    assert by_ref["U2"]["status"]["thermal_model_status"] == "theta_ja_only_no_2r"
-    assert any((c.get("estimated_dissipation_w") or 0.0) > 0.0 for c in tcat["components"])
+    assert_thermal_catalog_lazy_epro2(epro2, ordinal=3)

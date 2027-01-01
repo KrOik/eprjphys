@@ -124,6 +124,8 @@
         this._layerBuckets = null;
         this._layerBucketOrder = [];
         this._bucketStamp = null;
+        this._searchIndex = null;
+        this._searchIndexStamp = null;
         this._compByRef = new Map();
         this.viewOptions = normalizeViewOptions(null);
         this._interacting = false;
@@ -455,6 +457,8 @@
         this._bboxCache = null;
         this._visualBboxScene = null;
         this._visualBbox = null;
+        this._searchIndex = null;
+        this._searchIndexStamp = null;
         this._buildLayerBuckets();
         if (this.scene && !this.activeLayer && this._copperLayerOrder.length > 0) {
           this.activeLayer = this._copperLayerOrder[0] || null;
@@ -731,6 +735,325 @@
         this._layerBuckets = byKey;
         this._layerBucketOrder = buckets;
         this._bucketStamp = this._captureBucketStamp(sc);
+        this._searchIndex = null;
+        this._searchIndexStamp = null;
+      }
+
+      _buildSearchIndex() {
+        const sc = this.scene;
+        if (!sc || sc.gridOnly) {
+          this._searchIndex = [];
+          this._searchIndexStamp = null;
+          return this._searchIndex;
+        }
+        if (this._copperLayerOrder.length > 0 && !this._isBucketStampValid()) {
+          this._buildLayerBuckets();
+        }
+        const stamp = this._captureBucketStamp(sc);
+        const cachedStamp = this._searchIndexStamp;
+        if (
+          Array.isArray(this._searchIndex)
+          && cachedStamp
+          && cachedStamp.scene === stamp.scene
+          && cachedStamp.layersLen === stamp.layersLen
+          && cachedStamp.poursLen === stamp.poursLen
+          && cachedStamp.tracesLen === stamp.tracesLen
+          && cachedStamp.padsLen === stamp.padsLen
+          && cachedStamp.viasLen === stamp.viasLen
+          && cachedStamp.compsLen === stamp.compsLen
+        ) {
+          return this._searchIndex;
+        }
+
+        const [bMinX, bMinY, bMaxX, bMaxY] = this.getBoardBbox();
+        const boardSpan = Math.max(10, Math.max(bMaxX - bMinX, bMaxY - bMinY));
+        const maxFrameSpan = boardSpan * 1.15;
+
+        const compMap = new Map();
+        const netMap = new Map();
+
+        const ensureEntry = (map, kind, name) => {
+          const key = String(name || '').trim();
+          if (!key) return null;
+          let entry = map.get(key);
+          if (!entry) {
+            entry = {
+              kind,
+              name: key,
+              nameLower: key.toLowerCase(),
+              minX: Infinity,
+              minY: Infinity,
+              maxX: -Infinity,
+              maxY: -Infinity,
+              layers: new Set(),
+              padSet: new Set(),
+              padCount: 0,
+            };
+            map.set(key, entry);
+          }
+          return entry;
+        };
+
+        const expandPoint = (entry, x, y, hw, hh) => {
+          if (!entry || !Number.isFinite(x) || !Number.isFinite(y)) return;
+          const dx = Number.isFinite(hw) && hw > 0 ? hw : 0;
+          const dy = Number.isFinite(hh) && hh > 0 ? hh : 0;
+          if (x - dx < entry.minX) entry.minX = x - dx;
+          if (x + dx > entry.maxX) entry.maxX = x + dx;
+          if (y - dy < entry.minY) entry.minY = y - dy;
+          if (y + dy > entry.maxY) entry.maxY = y + dy;
+        };
+
+        const expandPad = (entry, pad, layerName) => {
+          if (!entry || !pad) return;
+          if (layerName) entry.layers.add(layerName);
+          else if (pad.layer) entry.layers.add(String(pad.layer).trim());
+          if (!entry.padSet.has(pad)) {
+            entry.padSet.add(pad);
+            entry.padCount += 1;
+          }
+          if (Array.isArray(pad.outline) && pad.outline.length >= 3) {
+            for (let i = 0; i < pad.outline.length; i += 1) {
+              const pt = pad.outline[i];
+              if (pt) expandPoint(entry, Number(pt[0]), Number(pt[1]), 0, 0);
+            }
+          } else if (Number.isFinite(Number(pad.x)) && Number.isFinite(Number(pad.y))) {
+            const w = Number.isFinite(Number(pad.w)) ? Math.abs(Number(pad.w)) * 0.5 : (Number.isFinite(Number(pad.r)) ? Math.abs(Number(pad.r)) : 0.2);
+            const h = Number.isFinite(Number(pad.h)) ? Math.abs(Number(pad.h)) * 0.5 : w;
+            expandPoint(entry, Number(pad.x), Number(pad.y), w, h);
+          }
+        };
+
+        const comps = Array.isArray(sc.components) ? sc.components : [];
+        for (let i = 0; i < comps.length; i += 1) {
+          const c = comps[i];
+          if (!c) continue;
+          const ref = String(c.ref || c.refdes || '').trim();
+          if (!ref) continue;
+          const entry = ensureEntry(compMap, 'component', ref);
+          if (!entry) continue;
+          if (c.layer) entry.layers.add(String(c.layer).trim());
+          if (Number.isFinite(Number(c.x)) && Number.isFinite(Number(c.y))) {
+            const w = Number.isFinite(Number(c.w)) ? Math.abs(Number(c.w)) : 0;
+            const h = Number.isFinite(Number(c.h)) ? Math.abs(Number(c.h)) : 0;
+            const rad = c.angle ? (-Number(c.angle) * Math.PI) / 180 : 0;
+            const cosA = Math.abs(Math.cos(rad));
+            const sinA = Math.abs(Math.sin(rad));
+            const hw = (w * cosA + h * sinA) * 0.5;
+            const hh = (w * sinA + h * cosA) * 0.5;
+            expandPoint(entry, Number(c.x), Number(c.y), hw, hh);
+          }
+          if (Array.isArray(c.graphics)) {
+            for (let g = 0; g < c.graphics.length; g += 1) {
+              const paths = c.graphics[g] && c.graphics[g].paths;
+              if (!Array.isArray(paths)) continue;
+              for (let p = 0; p < paths.length; p += 1) {
+                const ring = paths[p];
+                if (!Array.isArray(ring)) continue;
+                for (let k = 0; k < ring.length; k += 1) {
+                  const pt = ring[k];
+                  if (pt) expandPoint(entry, Number(pt[0]), Number(pt[1]), 0, 0);
+                }
+              }
+            }
+          }
+        }
+
+        const buckets = Array.isArray(this._layerBucketOrder) ? this._layerBucketOrder : [];
+        if (buckets.length > 0) {
+          for (let bi = 0; bi < buckets.length; bi += 1) {
+            const b = buckets[bi];
+            if (!b) continue;
+            if (b.padsByRef) {
+              b.padsByRef.forEach((padList, ref) => {
+                const entry = ensureEntry(compMap, 'component', ref);
+                if (!entry || !Array.isArray(padList)) return;
+                for (let i = 0; i < padList.length; i += 1) {
+                  expandPad(entry, padList[i], b.name);
+                }
+              });
+            }
+            if (b.padsByNet) {
+              b.padsByNet.forEach((padList, net) => {
+                const entry = ensureEntry(netMap, 'net', net);
+                if (!entry || !Array.isArray(padList)) return;
+                for (let i = 0; i < padList.length; i += 1) {
+                  expandPad(entry, padList[i], b.name);
+                }
+              });
+            }
+            if (b.viasByNet) {
+              b.viasByNet.forEach((viaList, net) => {
+                const entry = ensureEntry(netMap, 'net', net);
+                if (!entry || !Array.isArray(viaList)) return;
+                entry.layers.add(b.name);
+                for (let i = 0; i < viaList.length; i += 1) {
+                  const v = viaList[i];
+                  if (!v) continue;
+                  const r = Number.isFinite(Number(v.r)) ? Math.abs(Number(v.r)) : 0.25;
+                  expandPoint(entry, Number(v.x), Number(v.y), r, r);
+                }
+              });
+            }
+            if (b.tracesByNet) {
+              b.tracesByNet.forEach((traceList, net) => {
+                const entry = ensureEntry(netMap, 'net', net);
+                if (!entry || !Array.isArray(traceList)) return;
+                entry.layers.add(b.name);
+                for (let i = 0; i < traceList.length; i += 1) {
+                  const tr = traceList[i];
+                  if (!tr) continue;
+                  const hw = Number.isFinite(Number(tr.w)) ? Math.abs(Number(tr.w)) * 0.5 : 0.1;
+                  if (Array.isArray(tr.pts) && tr.pts.length > 0) {
+                    for (let p = 0; p < tr.pts.length; p += 1) {
+                      const pt = tr.pts[p];
+                      if (pt) expandPoint(entry, Number(pt[0]), Number(pt[1]), hw, hw);
+                    }
+                  } else if (Number.isFinite(Number(tr.x1)) && Number.isFinite(Number(tr.y1))) {
+                    expandPoint(entry, Number(tr.x1), Number(tr.y1), hw, hw);
+                    if (Number.isFinite(Number(tr.x2)) && Number.isFinite(Number(tr.y2))) {
+                      expandPoint(entry, Number(tr.x2), Number(tr.y2), hw, hw);
+                    }
+                  }
+                }
+              });
+            }
+            if (b.poursByNet) {
+              b.poursByNet.forEach((pourList, net) => {
+                const entry = ensureEntry(netMap, 'net', net);
+                if (!entry || !Array.isArray(pourList)) return;
+                entry.layers.add(b.name);
+                for (let i = 0; i < pourList.length; i += 1) {
+                  const p = pourList[i];
+                  if (!p) continue;
+                  if (Array.isArray(p.bbox) && p.bbox.length === 4) {
+                    expandPoint(entry, Number(p.bbox[0]), Number(p.bbox[1]), 0, 0);
+                    expandPoint(entry, Number(p.bbox[2]), Number(p.bbox[3]), 0, 0);
+                  } else if (Array.isArray(p.exterior)) {
+                    for (let k = 0; k < p.exterior.length; k += 1) {
+                      const pt = p.exterior[k];
+                      if (pt) expandPoint(entry, Number(pt[0]), Number(pt[1]), 0, 0);
+                    }
+                  }
+                }
+              });
+            }
+          }
+        } else {
+          const pads = Array.isArray(sc.pads) ? sc.pads : [];
+          for (let i = 0; i < pads.length; i += 1) {
+            const pad = pads[i];
+            if (!pad) continue;
+            if (pad.ref) expandPad(ensureEntry(compMap, 'component', pad.ref), pad, pad.layer || '');
+            if (pad.net) expandPad(ensureEntry(netMap, 'net', pad.net), pad, pad.layer || '');
+          }
+        }
+
+        const layerOrderIndex = new Map();
+        for (let i = 0; i < this._copperLayerOrder.length; i += 1) {
+          layerOrderIndex.set(String(this._copperLayerOrder[i]).trim().toLowerCase(), i);
+        }
+        const finalize = (entry) => {
+          if (!Number.isFinite(entry.minX) || !Number.isFinite(entry.maxX) || !Number.isFinite(entry.minY) || !Number.isFinite(entry.maxY)) {
+            return null;
+          }
+          const w = Math.max(0, entry.maxX - entry.minX);
+          const h = Math.max(0, entry.maxY - entry.minY);
+          const rawSpan = Math.max(w, h);
+          const minSpan = entry.kind === 'component' ? 6 : 8;
+          const mult = entry.kind === 'component' ? 2.2 : 1.45;
+          const spanMm = Math.max(minSpan, Math.min(maxFrameSpan, rawSpan * mult));
+          const layers = Array.from(entry.layers).filter(Boolean).sort((a, b) => {
+            const ia = layerOrderIndex.has(a.toLowerCase()) ? layerOrderIndex.get(a.toLowerCase()) : 999;
+            const ib = layerOrderIndex.has(b.toLowerCase()) ? layerOrderIndex.get(b.toLowerCase()) : 999;
+            return ia !== ib ? ia - ib : a.localeCompare(b);
+          });
+          return {
+            kind: entry.kind,
+            name: entry.name,
+            nameLower: entry.nameLower,
+            layers,
+            padCount: entry.padCount,
+            xMm: (entry.minX + entry.maxX) * 0.5,
+            yMm: (entry.minY + entry.maxY) * 0.5,
+            spanMm,
+            bbox: [entry.minX, entry.minY, entry.maxX, entry.maxY],
+          };
+        };
+
+        const out = [];
+        compMap.forEach((e) => {
+          const item = finalize(e);
+          if (item) out.push(item);
+        });
+        netMap.forEach((e) => {
+          const item = finalize(e);
+          if (item) out.push(item);
+        });
+        out.sort((a, b) => {
+          if (a.kind !== b.kind) return a.kind === 'component' ? -1 : 1;
+          return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+        });
+
+        this._searchIndex = out;
+        this._searchIndexStamp = stamp;
+        return out;
+      }
+
+      searchTargets(query, opts) {
+        const index = this._buildSearchIndex();
+        if (!index || index.length === 0) return [];
+        const o = opts && typeof opts === 'object' ? opts : {};
+        const limit = Number.isFinite(Number(o.limit)) && Number(o.limit) > 0 ? Math.floor(Number(o.limit)) : 12;
+        const q = String(query == null ? '' : query).trim().toLowerCase();
+        if (!q) {
+          return index.slice(0, limit).map((item) => ({
+            kind: item.kind,
+            name: item.name,
+            layers: item.layers.slice(),
+            padCount: item.padCount,
+            xMm: item.xMm,
+            yMm: item.yMm,
+            spanMm: item.spanMm,
+            bbox: item.bbox.slice(),
+          }));
+        }
+        const scored = [];
+        for (let i = 0; i < index.length; i += 1) {
+          const item = index[i];
+          const nl = item.nameLower;
+          const pos = nl.indexOf(q);
+          if (pos < 0) continue;
+          let rank = 3;
+          if (nl === q) {
+            rank = 0;
+          } else if (pos === 0) {
+            rank = 1;
+          } else {
+            const prevCh = nl.charAt(pos - 1);
+            if (prevCh === '_' || prevCh === '-' || prevCh === '/' || prevCh === '.' || prevCh === ' ') {
+              rank = 2;
+            }
+          }
+          scored.push({ item, rank, pos });
+        }
+        scored.sort((a, b) => {
+          if (a.rank !== b.rank) return a.rank - b.rank;
+          if (a.item.kind !== b.item.kind) return a.item.kind === 'component' ? -1 : 1;
+          if (a.pos !== b.pos) return a.pos - b.pos;
+          if (a.item.name.length !== b.item.name.length) return a.item.name.length - b.item.name.length;
+          return a.item.name.localeCompare(b.item.name, undefined, { numeric: true, sensitivity: 'base' });
+        });
+        return scored.slice(0, limit).map(({ item }) => ({
+          kind: item.kind,
+          name: item.name,
+          layers: item.layers.slice(),
+          padCount: item.padCount,
+          xMm: item.xMm,
+          yMm: item.yMm,
+          spanMm: item.spanMm,
+          bbox: item.bbox.slice(),
+        }));
       }
 
       _getLayerBucket(targetLayer) {
@@ -2319,6 +2642,18 @@
           return () => {};
         }
         const cb = callbacks || {};
+        if (typeof EDS !== 'undefined' && EDS && typeof EDS.attachCanvasSemantics === 'function') {
+          EDS.attachCanvasSemantics(canvas, {
+            label: cb.ariaLabel || 'PCB 画布',
+            focusable: true,
+          });
+        } else if (typeof canvas.setAttribute === 'function') {
+          if (!canvas.getAttribute('role')) canvas.setAttribute('role', 'img');
+          if (!canvas.hasAttribute('tabindex')) canvas.setAttribute('tabindex', '0');
+          if (!(canvas.getAttribute('aria-label') || '').trim()) {
+            canvas.setAttribute('aria-label', (cb.ariaLabel && String(cb.ariaLabel).trim()) || (canvas.getAttribute('title') || '').trim() || 'PCB 画布');
+          }
+        }
         const fallbackControls = {
           leftClick: 'select',
           leftDblClick: 'locate_eda',
@@ -2333,6 +2668,7 @@
           fitKey: 'k',
           clearKey: 'Escape',
           probeKey: 'm',
+          searchKey: 'Ctrl+F',
         };
         const readControls = () => (
           typeof getCanvasControls === 'function'
@@ -2552,7 +2888,10 @@
         };
 
         const onKeyDown = (ev) => {
-          if (!this.scene || canvas.offsetParent === null) return;
+          if (!this.scene) return;
+          const isCanvasFocused = (typeof document !== 'undefined' && document.activeElement === canvas)
+            || ev.target === canvas;
+          if (!isCanvasFocused && canvas.offsetParent === null) return;
           if (ev.defaultPrevented || ev.isComposing) return;
           const shortcutsApi = (typeof EDS !== 'undefined' && EDS && EDS.Shortcuts)
             || (typeof globalThis !== 'undefined' && globalThis.__EDS_SHORTCUTS__)
@@ -2564,9 +2903,43 @@
             if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
           }
           if (document.querySelector('.jlc-rules-backdrop.open, #edsSettingsBackdrop.open')) return;
+          if (isCanvasFocused && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+            const panStep = ev.shiftKey ? 120 : 40;
+            if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight' || ev.key === 'ArrowUp' || ev.key === 'ArrowDown') {
+              ev.preventDefault();
+              const dx = ev.key === 'ArrowLeft' ? panStep : (ev.key === 'ArrowRight' ? -panStep : 0);
+              const dy = ev.key === 'ArrowUp' ? panStep : (ev.key === 'ArrowDown' ? -panStep : 0);
+              this.pushCameraHistory();
+              this.panBy(dx, dy);
+              this.pushCameraHistory();
+              emitCameraChangeImmediate();
+              return;
+            }
+            if (ev.key === '+' || ev.key === '=' || ev.code === 'NumpadAdd') {
+              ev.preventDefault();
+              dispatchAction('zoom_in', null);
+              return;
+            }
+            if (ev.key === '-' || ev.code === 'NumpadSubtract') {
+              ev.preventDefault();
+              dispatchAction('zoom_out', null);
+              return;
+            }
+            if (ev.key === '0' || ev.code === 'Digit0' || ev.code === 'Numpad0') {
+              ev.preventDefault();
+              dispatchAction('fit_view', null);
+              return;
+            }
+          }
           const ctrl = readControls();
           const matchOpts = { singleCharEnabled: ctrl.singleCharShortcutsEnabled !== false };
           if (shortcutsApi && typeof shortcutsApi.matchesEvent === 'function') {
+            if (ctrl.searchKey && shortcutsApi.matchesEvent(ev, ctrl.searchKey, matchOpts)) {
+              ev.preventDefault();
+              dispatchAction('open_search', ev);
+              return;
+            }
+            if (!this.scene) return;
             if (shortcutsApi.matchesEvent(ev, ctrl.fitKey, matchOpts)) {
               ev.preventDefault();
               dispatchAction('fit_view', null);
@@ -2579,8 +2952,14 @@
             }
             return;
           }
-          if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
           const key = String(ev.key || '').toLowerCase();
+          if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && ctrl.searchKey && key === 'f') {
+            ev.preventDefault();
+            dispatchAction('open_search', ev);
+            return;
+          }
+          if (!this.scene) return;
+          if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
           if (ctrl.singleCharShortcutsEnabled !== false && ctrl.fitKey && key === String(ctrl.fitKey).toLowerCase()) {
             ev.preventDefault();
             dispatchAction('fit_view', null);

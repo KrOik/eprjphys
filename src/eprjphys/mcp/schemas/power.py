@@ -69,6 +69,7 @@ class PowerAnalysisBaseRequest(BoardSourceMixin):
     gnd_net: str | None = Field(default=None, description="GND.")
     roi_zoom: bool = Field(default=False, description="ROI zoom.")
     roi_bc_mode: RoiBcModeLiteral = Field(default="flux_matched", description="ROI BC")
+    refine_3d_rois: bool = Field(default=False, description="3D ROI FEM.")
     calibrate_vias: bool = Field(default=False, description="Cal vias.")
     port_radius_mm: float | None = Field(default=None, gt=0.0, description="Port R (mm)")
     roi_dx_mm: float | None = Field(default=None, gt=0.0, description="ROI dx (mm)")
@@ -325,6 +326,16 @@ class PowerProbePointRequest(BoardSourceMixin):
 
     x_mm: float = Field(description="X (mm).")
     y_mm: float = Field(description="Y (mm).")
+    z_mm: float | None = Field(
+        default=None, description="Optional Z coordinate (mm) for 3D solid or interlayer query."
+    )
+    time_s: float | None = Field(default=None, description="Optional transient timestamp (s).")
+    snapshot_index: int | None = Field(
+        default=None, ge=0, description="Optional transient snapshot index."
+    )
+    volume_key: str | None = Field(
+        default=None, description="Optional trial volume_key returned by thermal_solve."
+    )
     intent_path: str | None = Field(
         default=None, description="Intent YAML.", json_schema_extra=path_extra()
     )
@@ -339,6 +350,16 @@ class PowerLineProfileRequest(BoardSourceMixin):
     y1_mm: float = Field(description="Y1 (mm).")
     layer: str | None = Field(default=None, description="Layer.")
     n_samples: int = Field(default=64, ge=2, le=512, description="Samples.")
+    z_mm: float | None = Field(
+        default=None, description="Optional Z coordinate (mm) for 3D solid or interlayer query."
+    )
+    time_s: float | None = Field(default=None, description="Optional transient timestamp (s).")
+    snapshot_index: int | None = Field(
+        default=None, ge=0, description="Optional transient snapshot index."
+    )
+    volume_key: str | None = Field(
+        default=None, description="Optional trial volume_key returned by thermal_solve."
+    )
     intent_path: str | None = Field(
         default=None, description="Intent YAML.", json_schema_extra=path_extra()
     )
@@ -352,6 +373,16 @@ class PowerCrossSectionRequest(BoardSourceMixin):
     x1_mm: float = Field(description="X1 (mm).")
     y1_mm: float = Field(description="Y1 (mm).")
     n_samples: int = Field(default=32, ge=2, le=512, description="Samples.")
+    z_mm: float | None = Field(
+        default=None, description="Optional Z coordinate (mm) to include a horizontal Z slice."
+    )
+    time_s: float | None = Field(default=None, description="Optional transient timestamp (s).")
+    snapshot_index: int | None = Field(
+        default=None, ge=0, description="Optional transient snapshot index."
+    )
+    volume_key: str | None = Field(
+        default=None, description="Optional trial volume_key returned by thermal_solve."
+    )
     intent_path: str | None = Field(
         default=None, description="Intent YAML.", json_schema_extra=path_extra()
     )

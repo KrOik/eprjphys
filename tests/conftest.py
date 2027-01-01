@@ -159,6 +159,9 @@ def pytest_collection_modifyitems(
                     required = analysis.required_tiers_for(_item_qualname(item))
                     if not required:
                         item.add_marker(pytest.mark.unit)
+                    else:
+                        for tier in sorted(required):
+                            item.add_marker(getattr(pytest.mark, tier))
                 else:
                     item.add_marker(pytest.mark.unit)
 
@@ -592,6 +595,60 @@ def enable_auto_watermark(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> It
         reset_default_tracker()
 
 
+@pytest.fixture(autouse=True)
+def _activate_watermark_marker(request: pytest.FixtureRequest) -> None:
+    """Automatically activate ``enable_auto_watermark`` for tests marked ``@pytest.mark.watermark``."""
+    if request.node.get_closest_marker("watermark") is not None:
+        request.getfixturevalue("enable_auto_watermark")
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_setup(item: pytest.Item) -> Iterator[None]:
+    """Re-assert watermark opt-in after all module/function fixtures finish setup.
+
+    Module-level ``autouse`` fixtures (e.g. ``local`` or ``isolated_home``) run
+    after ``conftest.py`` fixtures and often override ``EPRJPHYS_HOME`` and call
+    ``reset_default_tracker()``. Re-enabling watermarking here ensures
+    ``@pytest.mark.watermark`` always takes effect in the test's active isolated
+    home directory.
+    """
+    yield
+    if item.get_closest_marker("watermark") is not None:
+        from eprjphys.core.telemetry import get_telemetry_tracker, reset_default_tracker
+
+        reset_default_tracker()
+        get_telemetry_tracker().set_watermark(enabled=True)
+
+
+def assert_seal_valid(
+    payload: Any,
+    *,
+    expected_surface: str | None = None,
+    key: str | bytes | None = None,
+    field_name: str = "integrity_seal",
+) -> Any:
+    """Verify a structured export payload carries a valid EPWM integrity seal.
+
+    Raises a descriptive ``AssertionError`` when ``verify_structured_dict`` returns
+    ``None`` (for example, when a test forgot ``@pytest.mark.watermark`` or
+    ``enable_auto_watermark``).
+    """
+    from eprjphys.core.watermark import verify_structured_dict
+
+    wm = verify_structured_dict(payload, key=key, field_name=field_name)
+    if wm is None:
+        raise AssertionError(
+            "verify_structured_dict(payload) returned None (missing or invalid integrity_seal). "
+            "Opt in with @pytest.mark.watermark or the enable_auto_watermark fixture."
+        )
+    assert wm.mac_valid, f"integrity_seal MAC validation failed (surface={wm.surface!r})"
+    if expected_surface is not None:
+        assert wm.surface == expected_surface, (
+            f"Expected watermark surface {expected_surface!r}, got {wm.surface!r}"
+        )
+    return wm
+
+
 @pytest.fixture(scope="module")
 def shared_bridge_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     """Module-scoped local HTTP bridge server shared across isolated per-test workspaces."""
@@ -603,3 +660,76 @@ def shared_bridge_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]
         allowed_repo_roots=(tmp_path_factory.getbasetemp(),),
     ) as base_url:
         yield base_url
+
+
+@pytest.fixture(scope="session")
+def synthetic_multi_rev_mcu_board(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Session-scoped multi-revision + multi-hop MCU synthetic ``.epro2`` archive."""
+    from helpers.synthetic_epro2 import build_multi_rev_mcu_epro2
+
+    root = tmp_path_factory.mktemp("synthetic_epro2_mcu")
+    return build_multi_rev_mcu_epro2(root / "synthetic_multi_rev_mcu.epro2")
+
+
+@pytest.fixture(scope="session")
+def synthetic_isolated_power_board(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Session-scoped isolated-power + optocoupler synthetic ``.epro2`` archive."""
+    from helpers.synthetic_epro2 import build_isolated_power_epro2
+
+    root = tmp_path_factory.mktemp("synthetic_epro2_iso")
+    return build_isolated_power_epro2(root / "synthetic_isolated_power.epro2")
+
+
+@pytest.fixture(scope="session")
+def synthetic_fpga_buck_hdmi_board(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Session-scoped multi-buck FPGA + HDMI ESD synthetic ``.epro2`` archive."""
+    from helpers.synthetic_epro2 import build_fpga_buck_hdmi_epro2
+
+    root = tmp_path_factory.mktemp("synthetic_epro2_fpga")
+    return build_fpga_buck_hdmi_epro2(root / "synthetic_fpga_buck_hdmi.epro2")
+
+
+@pytest.fixture(scope="session")
+def synthetic_scaled_soc_board(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Session-scoped scaled SoC (>100 nodes, >30 power stages) synthetic ``.epro2`` archive."""
+    from helpers.synthetic_epro2 import build_scaled_soc_epro2
+
+    root = tmp_path_factory.mktemp("synthetic_epro2_soc")
+    return build_scaled_soc_epro2(root / "synthetic_scaled_soc.epro2")
+
+
+@pytest.fixture(scope="session")
+def synthetic_thermal_catalog_board(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Session-scoped schematic-annotated catalog MPN synthetic ``.epro2`` archive."""
+    from helpers.synthetic_epro2 import build_thermal_catalog_epro2
+
+    root = tmp_path_factory.mktemp("synthetic_epro2_tcat")
+    return build_thermal_catalog_epro2(root / "synthetic_thermal_catalog.epro2")
+
+
+@pytest.fixture(scope="session")
+def synthetic_autofill_boards(tmp_path_factory: pytest.TempPathFactory) -> list[Path]:
+    """Session-scoped 6-board synthetic ``.epro2`` corpus for converter & thermal autofill."""
+    from helpers.synthetic_epro2 import build_autofill_corpus_epro2s
+
+    root = tmp_path_factory.mktemp("synthetic_epro2_autofill")
+    return build_autofill_corpus_epro2s(root)
+
+
+@pytest.fixture(scope="session")
+def synthetic_routed_unrouted_pair(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+    """Session-scoped routed and unrouted ``.epro2`` board pair with identical pads."""
+    from helpers.synthetic_epro2 import build_routed_unrouted_pair
+
+    root = tmp_path_factory.mktemp("synthetic_epro2_ratlines")
+    return build_routed_unrouted_pair(root)
+
+
+@pytest.fixture(scope="session")
+def synthetic_eval_manifest(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Session-scoped synthetic eval manifest with high-speed diff pairs and probe entries."""
+    from helpers.synthetic_epro2 import build_synthetic_eval_manifest
+
+    root = tmp_path_factory.mktemp("synthetic_eval_manifest")
+    return build_synthetic_eval_manifest(root)
+

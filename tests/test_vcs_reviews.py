@@ -484,3 +484,215 @@ def test_offline_html_escapes_xss_in_review_comments(tmp_path: Path) -> None:
     assert "<script>window.__xss=1</script>" not in html_out
     assert "\\u003cscript>window.__xss=1\\u003c/script>" in html_out
     assert not re.search(r"https?://", html_out)
+
+
+@pytest.mark.unit
+def test_review_store_delete_pin_and_checklist_empty_persistence(tmp_path: Path) -> None:
+    repo = HardwareRepo(tmp_path)
+    repo.init()
+
+    pin1, _ = repo.upsert_review_pin(
+        BASE_SHA, HEAD_SHA, x_mm=1.5, y_mm=2.5, body="First pin", author="alice"
+    )
+    pin2, _ = repo.upsert_review_pin(
+        BASE_SHA, HEAD_SHA, x_mm=4.5, y_mm=6.5, body="Second pin", author="bob"
+    )
+
+    deleted_pin, rec_after_del = repo.delete_review_pin(BASE_SHA, HEAD_SHA, pin1["pin_id"])
+    assert deleted_pin["pin_id"] == pin1["pin_id"]
+    assert [p["pin_id"] for p in rec_after_del["pins"]] == [pin2["pin_id"]]
+
+    # Deleting unknown or already-deleted pin_id must raise VcsError
+    with pytest.raises(VcsError) as exc_pin:
+        repo.delete_review_pin(BASE_SHA, HEAD_SHA, pin1["pin_id"])
+    assert exc_pin.value.error_code == "VCS_REVIEW_PIN_NOT_FOUND"
+
+    with pytest.raises(VcsError) as exc_empty_pin:
+        repo.delete_review_pin(BASE_SHA, HEAD_SHA, "   ")
+    assert exc_empty_pin.value.error_code == "VCS_INVALID_PIN"
+
+    # Add a custom checklist item, rename it, then delete every checklist item
+    rec_custom = repo.update_review_checklist(
+        BASE_SHA,
+        HEAD_SHA,
+        [{"item_id": "chk_emc_shield", "label": "EMC shield vias verified", "checked": False}],
+        author="alice",
+    )
+    item_ids = [item["item_id"] for item in rec_custom["checklist"]]
+    assert "chk_emc_shield" in item_ids
+
+    for item_id in item_ids:
+        deleted_item, rec_now = repo.delete_review_checklist_item(BASE_SHA, HEAD_SHA, item_id)
+        assert deleted_item["item_id"] == item_id
+
+    assert rec_now["checklist"] == []
+
+    # Reload from disk: explicit empty checklist must persist and NOT re-seed defaults
+    reloaded = HardwareRepo(tmp_path).get_review(BASE_SHA, HEAD_SHA)
+    assert reloaded["checklist"] == []
+    assert [p["pin_id"] for p in reloaded["pins"]] == [pin2["pin_id"]]
+
+    # Deleting unknown or empty item_id must raise VcsError
+    with pytest.raises(VcsError) as exc_cl:
+        repo.delete_review_checklist_item(BASE_SHA, HEAD_SHA, "chk_does_not_exist")
+    assert exc_cl.value.error_code == "VCS_REVIEW_CHECKLIST_NOT_FOUND"
+
+    with pytest.raises(VcsError) as exc_empty_cl:
+        repo.delete_review_checklist_item(BASE_SHA, HEAD_SHA, "")
+    assert exc_empty_cl.value.error_code == "VCS_INVALID_CHECKLIST"
+
+
+@pytest.mark.e2e
+@pytest.mark.integration
+def test_bridge_reviews_export_bundle_and_delete_actions(
+    tmp_path: Path, shared_bridge_url: str
+) -> None:
+    repo_dir = tmp_path / "repo_src"
+    repo_dir.mkdir()
+    board = repo_dir / "board.kicad_pcb"
+    board.write_text(KICAD_REV1, encoding="utf-8")
+
+    repo = HardwareRepo(repo_dir)
+    repo.init()
+    c1 = repo.commit(board, message="rev1", author="alice")
+    board.write_text(KICAD_REV2, encoding="utf-8")
+    c2 = repo.commit(board, message="rev2", author="alice")
+
+    base_sha = c1["canonical_sha256"]
+    head_sha = c2["canonical_sha256"]
+    base_url = shared_bridge_url
+
+    # Seed pin + custom checklist item
+    st, body = _post_json(
+        base_url,
+        "/api/v1/vcs/reviews",
+        {
+            "repo_root": str(repo_dir),
+            "action": "upsert_pin",
+            "base_canonical_sha256": base_sha,
+            "head_canonical_sha256": head_sha,
+            "x_mm": 12.35,
+            "y_mm": 8.77,
+            "body": "Check clearance around R1",
+            "author": "alice",
+        },
+    )
+    assert st == 200 and body["ok"] is True
+    pin_id = body["pin"]["pin_id"]
+
+    st, body = _post_json(
+        base_url,
+        "/api/v1/vcs/reviews",
+        {
+            "repo_root": str(repo_dir),
+            "action": "update_checklist",
+            "base_canonical_sha256": base_sha,
+            "head_canonical_sha256": head_sha,
+            "items": [
+                {"item_id": "chk_emc_custom", "label": "EMC 屏蔽罩接地过孔已核对", "checked": True}
+            ],
+            "author": "alice",
+        },
+    )
+    assert st == 200 and body["ok"] is True
+
+    # export_bundle returns portable JSON payload with optional labels
+    st, exp = _post_json(
+        base_url,
+        "/api/v1/vcs/reviews",
+        {
+            "repo_root": str(repo_dir),
+            "action": "export_bundle",
+            "base_canonical_sha256": base_sha,
+            "head_canonical_sha256": head_sha,
+            "base_label": "v2.1.0-rc1",
+            "head_label": "v2.2.0-ecn4",
+        },
+    )
+    assert st == 200 and exp["ok"] is True
+    bundle = exp["bundle"]
+    assert bundle["schema_version"] == "eprjphys/vcs-review-bundle/v1"
+    assert bundle["base_label"] == "v2.1.0-rc1"
+    assert bundle["head_label"] == "v2.2.0-ecn4"
+    assert len(bundle["pins"]) == 1
+    assert bundle["pins"][0]["pin_id"] == pin_id
+    assert any(i["item_id"] == "chk_emc_custom" and i["checked"] for i in bundle["checklist"])
+
+    # Round-trip import into a second repo via the bridge
+    repo2_dir = tmp_path / "repo_dst"
+    repo2_dir.mkdir()
+    HardwareRepo(repo2_dir).init()
+    st, imp = _post_json(
+        base_url,
+        "/api/v1/vcs/reviews",
+        {
+            "repo_root": str(repo2_dir),
+            "action": "import_bundle",
+            "base_canonical_sha256": base_sha,
+            "head_canonical_sha256": head_sha,
+            "bundle": bundle,
+        },
+    )
+    assert st == 200 and imp["ok"] is True
+    assert imp["merge_stats"]["added_pins"] == 1
+    assert any(i["item_id"] == "chk_emc_custom" and i["checked"] for i in imp["review"]["checklist"])
+
+    # delete_pin succeeds and returns updated review
+    st, del_pin = _post_json(
+        base_url,
+        "/api/v1/vcs/reviews",
+        {
+            "repo_root": str(repo_dir),
+            "action": "delete_pin",
+            "base_canonical_sha256": base_sha,
+            "head_canonical_sha256": head_sha,
+            "pin_id": pin_id,
+        },
+    )
+    assert st == 200 and del_pin["ok"] is True
+    assert del_pin["deleted_pin"]["pin_id"] == pin_id
+    assert del_pin["review"]["pins"] == []
+
+    # delete_pin with unknown pin_id returns error
+    st_err, err_pin = _post_json(
+        base_url,
+        "/api/v1/vcs/reviews",
+        {
+            "repo_root": str(repo_dir),
+            "action": "delete_pin",
+            "base_canonical_sha256": base_sha,
+            "head_canonical_sha256": head_sha,
+            "pin_id": "pin_missing_999",
+        },
+    )
+    assert st_err >= 400 and err_pin["ok"] is False
+
+    # delete_checklist_item removes custom item and rejects unknown item_id
+    st, del_cl = _post_json(
+        base_url,
+        "/api/v1/vcs/reviews",
+        {
+            "repo_root": str(repo_dir),
+            "action": "delete_checklist_item",
+            "base_canonical_sha256": base_sha,
+            "head_canonical_sha256": head_sha,
+            "item_id": "chk_emc_custom",
+        },
+    )
+    assert st == 200 and del_cl["ok"] is True
+    assert del_cl["deleted_item"]["item_id"] == "chk_emc_custom"
+    assert all(i["item_id"] != "chk_emc_custom" for i in del_cl["review"]["checklist"])
+
+    st_cl_err, err_cl = _post_json(
+        base_url,
+        "/api/v1/vcs/reviews",
+        {
+            "repo_root": str(repo_dir),
+            "action": "delete_checklist_item",
+            "base_canonical_sha256": base_sha,
+            "head_canonical_sha256": head_sha,
+            "item_id": "chk_missing_999",
+        },
+    )
+    assert st_cl_err >= 400 and err_cl["ok"] is False
+

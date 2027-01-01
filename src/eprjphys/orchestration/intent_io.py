@@ -201,6 +201,20 @@ def intent_to_dict(
             d_item["theta_jb_c_per_w"] = quantize_float(d.theta_jb_c_per_w, PREC_TEMP_C)
         if d.theta_jc_c_per_w is not None:
             d_item["theta_jc_c_per_w"] = quantize_float(d.theta_jc_c_per_w, PREC_TEMP_C)
+        if getattr(d, "theta_jc_bottom_c_per_w", None) is not None:
+            d_item["theta_jc_bottom_c_per_w"] = quantize_float(
+                d.theta_jc_bottom_c_per_w, PREC_TEMP_C
+            )
+        if getattr(d, "psi_jt_c_per_w", None) is not None:
+            d_item["psi_jt_c_per_w"] = quantize_float(d.psi_jt_c_per_w, PREC_TEMP_C)
+        if getattr(d, "psi_jb_c_per_w", None) is not None:
+            d_item["psi_jb_c_per_w"] = quantize_float(d.psi_jb_c_per_w, PREC_TEMP_C)
+        if getattr(d, "interconnect_mode", None) in ("auto", "legacy_2r"):
+            d_item["interconnect_mode"] = d.interconnect_mode
+        if isinstance(getattr(d, "interconnect", None), Mapping) and d.interconnect:
+            clean_ic = {k: v for k, v in d.interconnect.items() if v is not None}
+            if clean_ic:
+                d_item["interconnect"] = clean_ic
         if d.heatsink_rth_c_per_w is not None:
             d_item["heatsink_rth_c_per_w"] = quantize_float(d.heatsink_rth_c_per_w, PREC_TEMP_C)
         if getattr(d, "heatsink_fin_density_per_cm", None) is not None:
@@ -384,6 +398,9 @@ def intent_from_dict(
                 "estimated_dissipation_w",
                 "theta_jb_c_per_w",
                 "theta_jc_c_per_w",
+                "theta_jc_bottom_c_per_w",
+                "psi_jt_c_per_w",
+                "psi_jb_c_per_w",
                 "heatsink_rth_c_per_w",
                 "heatsink_fin_density_per_cm",
                 "heatsink_conductivity_w_per_mk",
@@ -412,6 +429,14 @@ def intent_from_dict(
             raw_dfp = raw_d.get("field_provenance")
             if isinstance(raw_dfp, Mapping) and raw_dfp:
                 dkw["field_provenance"] = dict(raw_dfp)
+            raw_ic_mode = raw_d.get("interconnect_mode")
+            if isinstance(raw_ic_mode, str) and raw_ic_mode.strip() in ("auto", "legacy_2r"):
+                dkw["interconnect_mode"] = raw_ic_mode.strip()
+            raw_ic = raw_d.get("interconnect")
+            if isinstance(raw_ic, Mapping) and raw_ic:
+                clean_ic = {k: v for k, v in raw_ic.items() if v is not None}
+                if clean_ic:
+                    dkw["interconnect"] = clean_ic
             raw_layer = raw_d.get("layer")
             if not (isinstance(raw_layer, str) and raw_layer.strip()):
                 raw_layer = raw_d.get("mounting_side")
