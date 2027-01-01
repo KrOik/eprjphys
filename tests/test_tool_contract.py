@@ -59,6 +59,53 @@ def test_doc_update_preserves_handwritten_rules(tmp_path, monkeypatch):
     assert review.update_document(generated)
 
 
+def test_review_fields_enforces_path_metadata_and_allows_non_filesystem_exemptions():
+    from types import SimpleNamespace
+
+    from eprjphys.core.path_anchoring import PATH_KIND_PATH_LIST, PATH_METADATA_KEY, path_extra
+
+    checker = _checker()
+
+    class UnannotatedPaths(McpRequestModel):
+        manifest_path: str | None = Field(default=None, description="Manifest YAML.")
+        extra_files: list[str] | None = Field(default=None, description="Extra files.")
+        annotated_dir: str | None = Field(
+            default=None, description="Output dir.", json_schema_extra=path_extra()
+        )
+        annotated_paths: list[str] | None = Field(
+            default=None,
+            description="Input paths.",
+            json_schema_extra=path_extra(PATH_KIND_PATH_LIST),
+        )
+        skip_return_path: bool = Field(default=False, description="Skip return.")
+        return_paths: list[tuple[str, str]] | None = Field(
+            default=None, description="Structured return pairs."
+        )
+
+    tool = SimpleNamespace(
+        name="eprjphys_test_paths",
+        input_schema=build_tool_input_schema(UnannotatedPaths),
+    )
+    errors = checker.review_fields(tool)
+    assert errors == [
+        f"eprjphys_test_paths.manifest_path needs {PATH_METADATA_KEY} metadata",
+        f"eprjphys_test_paths.extra_files needs {PATH_METADATA_KEY} metadata",
+    ]
+
+    class ExemptApiPath(McpRequestModel):
+        api_path: str = Field(description="Dotted API path.")
+
+    exempt_tool = SimpleNamespace(
+        name="eprjphys_unsafe_check_eda_api",
+        input_schema=build_tool_input_schema(ExemptApiPath),
+    )
+    assert checker.review_fields(exempt_tool) == []
+
+    # Every registered tool in the live catalog must satisfy review_registry with the path guard.
+    tools = create_mcp_server(enable_unsafe=True).catalog.all_tools
+    assert checker.review_registry(tools) == []
+
+
 @pytest.mark.integration
 def test_review_registry_delegates_write_lane_safety_flags():
     from dataclasses import replace
