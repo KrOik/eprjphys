@@ -14,6 +14,7 @@ from typing import Literal
 
 import numpy as np
 
+from eprjphys.core.units import mm_to_m
 from eprjphys.solvers.collision_3d import (
     VOXEL_MAX_STEP_MM,
     VOXEL_MIN_STEP_MM,
@@ -23,129 +24,23 @@ from eprjphys.solvers.collision_3d import (
     check_solid_manifold,
     point_inside_bvh,
 )
+from eprjphys.solvers.thermal_3d_voxel import (
+    SOLID_MATERIAL_PRESETS as SOLID_MATERIAL_PRESETS,
+)
+from eprjphys.solvers.thermal_3d_voxel import (
+    SolidMaterialProps as SolidMaterialProps,
+)
+from eprjphys.solvers.thermal_3d_voxel import (
+    ThermalInterfaceSpec,
+    interface_conductance_w_per_k,
+)
+from eprjphys.solvers.thermal_3d_voxel import (
+    resolve_solid_material as resolve_solid_material,
+)
 
 DEFAULT_CONTACT_TOL_MM: float = 0.15
 DEFAULT_MAX_VOXELS_PER_SOLID: int = 8_000
 DEFAULT_MAX_TOTAL_VOXELS: int = 40_000
-
-
-@dataclass(frozen=True, slots=True)
-class SolidMaterialProps:
-    """Isotropic thermal material properties for a 3D solid region."""
-
-    name: str
-    k_w_per_mk: float
-    rho_cp_j_per_m3k: float
-    emissivity: float = 0.85
-    is_die: bool = False
-
-
-SOLID_MATERIAL_PRESETS: dict[str, SolidMaterialProps] = {
-    "epoxy_mold": SolidMaterialProps(
-        name="epoxy_mold",
-        k_w_per_mk=0.8,
-        rho_cp_j_per_m3k=1.90e6,
-        emissivity=0.90,
-    ),
-    "copper_slug": SolidMaterialProps(
-        name="copper_slug",
-        k_w_per_mk=385.0,
-        rho_cp_j_per_m3k=3.45e6,
-        emissivity=0.15,
-    ),
-    "aluminum_heatsink": SolidMaterialProps(
-        name="aluminum_heatsink",
-        k_w_per_mk=205.0,
-        rho_cp_j_per_m3k=2.43e6,
-        emissivity=0.80,
-    ),
-    "elastomer_tim": SolidMaterialProps(
-        name="elastomer_tim",
-        k_w_per_mk=3.0,
-        rho_cp_j_per_m3k=2.00e6,
-        emissivity=0.85,
-    ),
-    "silicon_die": SolidMaterialProps(
-        name="silicon_die",
-        k_w_per_mk=148.0,
-        rho_cp_j_per_m3k=1.63e6,
-        emissivity=0.70,
-        is_die=True,
-    ),
-    "solder": SolidMaterialProps(
-        name="solder",
-        k_w_per_mk=58.0,
-        rho_cp_j_per_m3k=1.70e6,
-        emissivity=0.30,
-    ),
-    "ceramic": SolidMaterialProps(
-        name="ceramic",
-        k_w_per_mk=25.0,
-        rho_cp_j_per_m3k=3.00e6,
-        emissivity=0.85,
-    ),
-}
-
-_MATERIAL_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
-    (("silicon", "die", "chip_core", "core_die"), "silicon_die"),
-    (
-        ("copper", "cu_", "_cu", "slug", "leadframe", "lead_frame", "exposed_pad", "epad", "tab", "pin", "lead"),
-        "copper_slug",
-    ),
-    (("heatsink", "heat_sink", "radiator", "fin", "alum", "al6061", "al6063", "al_"), "aluminum_heatsink"),
-    (("tim", "thermal_pad", "gap_pad", "elastomer", "silicone", "grease", "interface_pad"), "elastomer_tim"),
-    (("solder", "sac305", "tin"), "solder"),
-    (("ceramic", "alumina", "al2o3", "aln"), "ceramic"),
-    (("epoxy", "mold", "emc", "plastic", "body", "package", "resin"), "epoxy_mold"),
-)
-
-
-def resolve_solid_material(
-    solid: Solid3D,
-    overrides: Mapping[str, SolidMaterialProps] | None = None,
-) -> SolidMaterialProps:
-    """Resolve thermal conductivity and volumetric heat capacity for a :class:`Solid3D`.
-
-    Precedence:
-    1. Explicit user ``overrides`` keyed by ``solid.name``, ``solid.material_tag``,
-       ``solid.refdes``, or ``str(solid.solid_id)`` (case-insensitive fallback).
-    2. Keyword match on ``solid.material_tag`` and ``solid.name``.
-    3. STEP RGB color tag heuristic (copper/orange, aluminum/silver, TIM/blue-pink,
-       epoxy/dark-gray).
-    4. Default ``epoxy_mold`` preset.
-    """
-    if overrides:
-        for key in (solid.name, solid.material_tag, solid.refdes, str(solid.solid_id)):
-            if key and key in overrides:
-                return overrides[key]
-        low_overrides = {k.lower(): v for k, v in overrides.items()}
-        for key in (solid.name, solid.material_tag, solid.refdes):
-            if key and key.lower() in low_overrides:
-                return low_overrides[key.lower()]
-
-    label = f"{solid.material_tag} {solid.name}".strip().lower()
-    if label:
-        for preset_name, preset in SOLID_MATERIAL_PRESETS.items():
-            if preset_name in label:
-                return preset
-        for keywords, preset_name in _MATERIAL_KEYWORDS:
-            if any(kw in label for kw in keywords):
-                return SOLID_MATERIAL_PRESETS[preset_name]
-
-    if solid.color_rgb is not None:
-        r, g, b = (float(solid.color_rgb[0]), float(solid.color_rgb[1]), float(solid.color_rgb[2]))
-        if r > 0.55 and 0.20 <= g <= 0.70 and b < 0.35 and r > g > b:
-            return SOLID_MATERIAL_PRESETS["copper_slug"]
-        if abs(r - g) < 0.08 and abs(g - b) < 0.08:
-            avg = (r + g + b) / 3.0
-            if avg >= 0.55:
-                return SOLID_MATERIAL_PRESETS["aluminum_heatsink"]
-            if avg <= 0.25:
-                return SOLID_MATERIAL_PRESETS["epoxy_mold"]
-        if b > 0.55 or (r > 0.65 and b > 0.45 and g < 0.55):
-            return SOLID_MATERIAL_PRESETS["elastomer_tim"]
-
-    return SOLID_MATERIAL_PRESETS["epoxy_mold"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,6 +51,16 @@ class TimInterfaceSpec:
     k_w_per_mk: float = 3.0
     contact_resistance_k_per_w: float = 0.0
     contact_resistance_m2k_per_w: float = 0.0
+
+    def to_thermal_interface(self) -> ThermalInterfaceSpec:
+        """Adapt millimeter-based TIM fields to the canonical SI-meter :class:`ThermalInterfaceSpec`."""
+        return ThermalInterfaceSpec(
+            t_tim_m=mm_to_m(self.thickness_mm),
+            k_tim_w_per_mk=self.k_w_per_mk,
+            r_c1_m2k_per_w=self.contact_resistance_m2k_per_w,
+            r_c2_m2k_per_w=0.0,
+            contact_resistance_k_per_w=self.contact_resistance_k_per_w,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -724,20 +629,17 @@ def assemble_3d_voxel_network(
             cv_list: list[int] = []
             cg_list: list[float] = []
             for s_idx, vnode, pnode, _li, area_m2, kv, _is_top in raw_contacts:
-                tim = specs[s_idx].tim
-                r_half = 0.5 * vdz_m / max(kv * area_m2, 1.0e-30)
-                r_bulk = (
-                    (tim.thickness_mm * 1.0e-3) / max(tim.k_w_per_mk * area_m2, 1.0e-30)
-                    if tim.thickness_mm > 0.0
-                    else 0.0
+                iface = specs[s_idx].tim.to_thermal_interface()
+                r_half_area = 0.5 * vdz_m / max(kv, 1.0e-30)
+                a_tot = area_by_spec.get(s_idx, area_m2)
+                g_val = float(
+                    interface_conductance_w_per_k(
+                        area_m2,
+                        iface,
+                        half_cell_resistance_m2k_per_w=r_half_area,
+                        total_contact_area_m2=a_tot,
+                    )
                 )
-                r_c = 0.0
-                if tim.contact_resistance_m2k_per_w > 0.0:
-                    r_c += tim.contact_resistance_m2k_per_w / max(area_m2, 1.0e-30)
-                if tim.contact_resistance_k_per_w > 0.0:
-                    a_tot = area_by_spec.get(s_idx, area_m2)
-                    r_c += tim.contact_resistance_k_per_w * (a_tot / max(area_m2, 1.0e-30))
-                g_val = 1.0 / max(r_half + r_bulk + r_c, 1.0e-30)
                 cu_list.append(vnode)
                 cv_list.append(pnode)
                 cg_list.append(g_val)

@@ -15,7 +15,13 @@ from typing import Any
 
 import numpy as np
 
-from eprjphys.core.units import MM_TO_METERS, mm_to_m
+from eprjphys.core.units import (
+    CELSIUS_TO_KELVIN,
+    CU_VOLUMETRIC_HEAT_CAPACITY_J_PER_M3K,
+    MM_TO_METERS,
+    STEFAN_BOLTZMANN,
+    mm_to_m,
+)
 from eprjphys.solvers.collision_3d import (
     BoardSurface3D,
     Solid3D,
@@ -23,16 +29,13 @@ from eprjphys.solvers.collision_3d import (
     point_inside_bvh,
 )
 
-STEFAN_BOLTZMANN: float = 5.670374419e-8  # W / (m^2 * K^4)
-CELSIUS_TO_KELVIN: float = 273.15
-
-# Common volumetric thermal properties: (k [W/(m*K)], rho*cp [J/(m^3*K)], emissivity)
-RHO_CP_ALUMINUM_J_PER_M3K: float = 2.42e6  # 2700 kg/m^3 * 897 J/(kg*K)
-RHO_CP_COPPER_J_PER_M3K: float = 3.45e6  # 8960 kg/m^3 * 385 J/(kg*K)
+# Reconciled volumetric thermal properties: (k [W/(m*K)], rho*cp [J/(m^3*K)], emissivity)
+RHO_CP_ALUMINUM_J_PER_M3K: float = 2.43e6  # ~2700 kg/m^3 * 900 J/(kg*K)
+RHO_CP_COPPER_J_PER_M3K: float = CU_VOLUMETRIC_HEAT_CAPACITY_J_PER_M3K  # 3.45e6 J/(m^3*K)
 RHO_CP_STEEL_J_PER_M3K: float = 3.80e6  # 7850 kg/m^3 * 484 J/(kg*K)
-RHO_CP_PACKAGE_J_PER_M3K: float = 1.80e6  # epoxy mold compound + silicon die average
-K_ALUMINUM_W_PER_MK: float = 200.0
-K_COPPER_W_PER_MK: float = 398.0
+RHO_CP_PACKAGE_J_PER_M3K: float = 1.90e6  # epoxy mold compound volumetric heat capacity
+K_ALUMINUM_W_PER_MK: float = 205.0  # extruded 6061/6063 heatsink aluminum
+K_COPPER_W_PER_MK: float = 385.0  # electronic-grade copper slug / leadframe
 K_AIR_300K_W_PER_MK: float = 0.0263
 
 DEFAULT_MAX_SOLID_VOXELS: int = 100_000
@@ -67,10 +70,11 @@ _FACE_ORIENT: tuple[int, ...] = (
 class SolidMaterialProps:
     """Isotropic thermal material properties for a 3D solid domain."""
 
+    name: str = "aluminum"
     k_w_per_mk: float = K_ALUMINUM_W_PER_MK
     rho_cp_j_per_m3k: float = RHO_CP_ALUMINUM_J_PER_M3K
     emissivity: float = 0.85
-    name: str = "aluminum"
+    is_die: bool = False
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.k_w_per_mk) or self.k_w_per_mk <= 0.0:
@@ -81,19 +85,152 @@ class SolidMaterialProps:
             raise ValueError("SolidMaterialProps.emissivity must be in [0.0, 1.0].")
 
 
+SOLID_MATERIAL_PRESETS: dict[str, SolidMaterialProps] = {
+    "epoxy_mold": SolidMaterialProps(
+        name="epoxy_mold",
+        k_w_per_mk=0.8,
+        rho_cp_j_per_m3k=RHO_CP_PACKAGE_J_PER_M3K,
+        emissivity=0.90,
+    ),
+    "copper_slug": SolidMaterialProps(
+        name="copper_slug",
+        k_w_per_mk=K_COPPER_W_PER_MK,
+        rho_cp_j_per_m3k=RHO_CP_COPPER_J_PER_M3K,
+        emissivity=0.15,
+    ),
+    "aluminum_heatsink": SolidMaterialProps(
+        name="aluminum_heatsink",
+        k_w_per_mk=K_ALUMINUM_W_PER_MK,
+        rho_cp_j_per_m3k=RHO_CP_ALUMINUM_J_PER_M3K,
+        emissivity=0.80,
+    ),
+    "elastomer_tim": SolidMaterialProps(
+        name="elastomer_tim",
+        k_w_per_mk=3.0,
+        rho_cp_j_per_m3k=2.00e6,
+        emissivity=0.85,
+    ),
+    "silicon_die": SolidMaterialProps(
+        name="silicon_die",
+        k_w_per_mk=148.0,
+        rho_cp_j_per_m3k=1.63e6,
+        emissivity=0.70,
+        is_die=True,
+    ),
+    "solder": SolidMaterialProps(
+        name="solder",
+        k_w_per_mk=58.0,
+        rho_cp_j_per_m3k=1.70e6,
+        emissivity=0.30,
+    ),
+    "ceramic": SolidMaterialProps(
+        name="ceramic",
+        k_w_per_mk=25.0,
+        rho_cp_j_per_m3k=3.00e6,
+        emissivity=0.85,
+    ),
+}
+
+_MATERIAL_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("silicon", "die", "chip_core", "core_die"), "silicon_die"),
+    (
+        (
+            "copper",
+            "cu_",
+            "_cu",
+            "slug",
+            "leadframe",
+            "lead_frame",
+            "exposed_pad",
+            "epad",
+            "tab",
+            "pin",
+            "lead",
+        ),
+        "copper_slug",
+    ),
+    (
+        ("heatsink", "heat_sink", "radiator", "fin", "alum", "al6061", "al6063", "al_"),
+        "aluminum_heatsink",
+    ),
+    (
+        ("tim", "thermal_pad", "gap_pad", "elastomer", "silicone", "grease", "interface_pad"),
+        "elastomer_tim",
+    ),
+    (("solder", "sac305", "tin"), "solder"),
+    (("ceramic", "alumina", "al2o3", "aln"), "ceramic"),
+    (("epoxy", "mold", "emc", "plastic", "body", "package", "resin"), "epoxy_mold"),
+)
+
+
+def resolve_solid_material(
+    solid: Solid3D,
+    overrides: Mapping[str, SolidMaterialProps] | None = None,
+) -> SolidMaterialProps:
+    """Resolve thermal conductivity and volumetric heat capacity for a :class:`Solid3D`.
+
+    Precedence:
+    1. Explicit user ``overrides`` keyed by ``solid.name``, ``solid.material_tag``,
+       ``solid.refdes``, or ``str(solid.solid_id)`` (case-insensitive fallback).
+    2. Keyword match on ``solid.material_tag`` and ``solid.name``.
+    3. STEP RGB color tag heuristic (copper/orange, aluminum/silver, TIM/blue-pink,
+       epoxy/dark-gray).
+    4. Default ``epoxy_mold`` preset.
+    """
+    if overrides:
+        for key in (solid.name, solid.material_tag, solid.refdes, str(solid.solid_id)):
+            if key and key in overrides:
+                return overrides[key]
+        low_overrides = {k.lower(): v for k, v in overrides.items()}
+        for key in (solid.name, solid.material_tag, solid.refdes):
+            if key and key.lower() in low_overrides:
+                return low_overrides[key.lower()]
+
+    label = f"{solid.material_tag} {solid.name}".strip().lower()
+    if label:
+        for preset_name, preset in SOLID_MATERIAL_PRESETS.items():
+            if preset_name in label:
+                return preset
+        for keywords, preset_name in _MATERIAL_KEYWORDS:
+            if any(kw in label for kw in keywords):
+                return SOLID_MATERIAL_PRESETS[preset_name]
+
+    if solid.color_rgb is not None:
+        r, g, b = (
+            float(solid.color_rgb[0]),
+            float(solid.color_rgb[1]),
+            float(solid.color_rgb[2]),
+        )
+        if r > 0.55 and 0.20 <= g <= 0.70 and b < 0.35 and r > g > b:
+            return SOLID_MATERIAL_PRESETS["copper_slug"]
+        if abs(r - g) < 0.08 and abs(g - b) < 0.08:
+            avg = (r + g + b) / 3.0
+            if avg >= 0.55:
+                return SOLID_MATERIAL_PRESETS["aluminum_heatsink"]
+            if avg <= 0.25:
+                return SOLID_MATERIAL_PRESETS["epoxy_mold"]
+        if b > 0.55 or (r > 0.65 and b > 0.45 and g < 0.55):
+            return SOLID_MATERIAL_PRESETS["elastomer_tim"]
+
+    return SOLID_MATERIAL_PRESETS["epoxy_mold"]
+
+
 @dataclass(frozen=True, slots=True)
 class ThermalInterfaceSpec:
-    """Thermal interface material (TIM) and contact resistance specification.
+    """Thermal interface material (TIM) and contact resistance specification in SI meters.
 
     Total area-specific interface resistance is
     ``R''_iface = t_tim_m / k_tim_w_per_mk + r_c1_m2k_per_w + r_c2_m2k_per_w`` [m^2*K/W],
-    yielding ``G_iface = A_patch / R''_iface`` [W/K].
+    plus an optional lumped contact resistance ``contact_resistance_k_per_w`` [K/W]
+    distributed uniformly across the total contact patch area ``A_tot`` as
+    ``R''_lumped = contact_resistance_k_per_w * A_tot``.
     """
 
     t_tim_m: float = 0.0
     k_tim_w_per_mk: float = 3.0
     r_c1_m2k_per_w: float = 0.0
     r_c2_m2k_per_w: float = 0.0
+    contact_resistance_k_per_w: float = 0.0
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.t_tim_m) or self.t_tim_m < 0.0:
@@ -104,6 +241,11 @@ class ThermalInterfaceSpec:
             raise ValueError("r_c1_m2k_per_w must be non-negative and finite.")
         if not math.isfinite(self.r_c2_m2k_per_w) or self.r_c2_m2k_per_w < 0.0:
             raise ValueError("r_c2_m2k_per_w must be non-negative and finite.")
+        if (
+            not math.isfinite(self.contact_resistance_k_per_w)
+            or self.contact_resistance_k_per_w < 0.0
+        ):
+            raise ValueError("contact_resistance_k_per_w must be non-negative and finite.")
 
     @property
     def area_resistance_m2k_per_w(self) -> float:
@@ -119,9 +261,14 @@ def interface_conductance_w_per_k(
     interface: ThermalInterfaceSpec,
     *,
     half_cell_resistance_m2k_per_w: float | np.ndarray = 0.0,
+    total_contact_area_m2: float | None = None,
 ) -> float | np.ndarray:
-    """Compute thermal interface conductance ``G = A / (t_TIM/k_TIM + R_c1 + R_c2 + R_half)``."""
-    r_tot = interface.area_resistance_m2k_per_w + half_cell_resistance_m2k_per_w
+    """Compute thermal interface conductance ``G = A / (t_TIM/k_TIM + R_c1 + R_c2 + R_c*A_tot + R_half)``."""
+    r_area: float | np.ndarray = interface.area_resistance_m2k_per_w
+    if interface.contact_resistance_k_per_w > 0.0:
+        a_tot = area_m2 if total_contact_area_m2 is None else float(total_contact_area_m2)
+        r_area = r_area + interface.contact_resistance_k_per_w * a_tot
+    r_tot = r_area + half_cell_resistance_m2k_per_w
     if isinstance(area_m2, np.ndarray) or isinstance(r_tot, np.ndarray):
         a_arr = np.asarray(area_m2, dtype=np.float64)
         r_arr = np.asarray(r_tot, dtype=np.float64)
@@ -296,22 +443,6 @@ def _harmonic_face_conductance(
     """
     r_series = 0.5 * d1_m / np.maximum(k1, 1.0e-30) + 0.5 * d2_m / np.maximum(k2, 1.0e-30)
     return area_m2 / np.maximum(r_series, 1.0e-30)
-
-
-def _box_intersects_box(
-    a_min: np.ndarray,
-    a_max: np.ndarray,
-    b_box: tuple[float, float, float, float, float, float],
-) -> np.ndarray:
-    """Vectorized AABB intersection test between ``(N, 3)`` boxes and one 6-tuple box."""
-    return (
-        (a_max[:, 0] >= b_box[0] - 1.0e-9)
-        & (a_min[:, 0] <= b_box[3] + 1.0e-9)
-        & (a_max[:, 1] >= b_box[1] - 1.0e-9)
-        & (a_min[:, 1] <= b_box[4] + 1.0e-9)
-        & (a_max[:, 2] >= b_box[2] - 1.0e-9)
-        & (a_min[:, 2] <= b_box[5] + 1.0e-9)
-    )
 
 
 def _resolve_voxel_step(
@@ -1740,6 +1871,7 @@ __all__ = [
     "RHO_CP_COPPER_J_PER_M3K",
     "RHO_CP_PACKAGE_J_PER_M3K",
     "RHO_CP_STEEL_J_PER_M3K",
+    "SOLID_MATERIAL_PRESETS",
     "Solid3DThermalResult",
     "SolidHeatPatch",
     "SolidMaterialProps",
@@ -1751,5 +1883,6 @@ __all__ = [
     "build_solid_junction_couplings",
     "build_solid_pcb_couplings",
     "interface_conductance_w_per_k",
+    "resolve_solid_material",
     "voxelize_solid_spec",
 ]

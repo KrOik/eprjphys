@@ -31,6 +31,10 @@ CU_VOLUMETRIC_LATENT_HEAT_FUSION_J_PER_M3: float = (
 FR4_DEFAULT_TG_C: float = 135.0  # deg C (standard FR4 glass-transition temperature)
 FR4_VOLUMETRIC_HEAT_CAPACITY_J_PER_M3K: float = 1.60e6  # J / (m^3 * K)
 
+# Fundamental thermal / radiative constants shared across 2.5D and 3D thermal solvers.
+STEFAN_BOLTZMANN: float = 5.670374419e-8  # W / (m^2 * K^4)
+CELSIUS_TO_KELVIN: float = 273.15
+
 
 def mm_to_m(value_mm: float) -> float:
     """Convert millimeters to SI meters."""
