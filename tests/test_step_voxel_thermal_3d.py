@@ -995,3 +995,186 @@ def test_obj_bridge_and_transient_and_baseline_invariance() -> None:
     assert np.array_equal(base1.temperature_c, base2.temperature_c)
     assert base1.peak_temp_c == base2.peak_temp_c
     assert base1.solid_3d_results == []
+
+
+def test_tim_interface_spec_matches_canonical_thermal_interface_spec() -> None:
+    """ThermalInterfaceSpec(t_tim_m=0.2e-3) and TimInterfaceSpec(thickness_mm=0.2) agree exactly."""
+    from eprjphys.solvers.thermal_3d_voxel import (
+        ThermalInterfaceSpec,
+        ThermalSolid3DSpec,
+        coerce_thermal_interface,
+        interface_conductance_w_per_k,
+    )
+
+    canonical = ThermalInterfaceSpec(
+        t_tim_m=0.2e-3,
+        k_tim_w_per_mk=2.5,
+        r_c1_m2k_per_w=1.5e-5,
+        contact_resistance_k_per_w=0.4,
+    )
+    legacy = TimInterfaceSpec(
+        thickness_mm=0.2,
+        k_w_per_mk=2.5,
+        contact_resistance_m2k_per_w=1.5e-5,
+        contact_resistance_k_per_w=0.4,
+    )
+    adapted = coerce_thermal_interface(legacy)
+    assert adapted == canonical
+
+    area_m2 = 4.0e-6
+    total_area_m2 = 1.0e-4
+    g_canonical = interface_conductance_w_per_k(
+        area_m2, canonical, total_contact_area_m2=total_area_m2
+    )
+    g_legacy = interface_conductance_w_per_k(
+        area_m2, adapted, total_contact_area_m2=total_area_m2
+    )
+    assert g_legacy == pytest.approx(g_canonical, rel=1e-12)
+
+    # Also verify end-to-end solved temperatures match on equivalent 3D boxes
+    # sharing identical geometry, material, voxelization, and TIM properties.
+    dx_mm = 2.0
+    xs = np.arange(1.0, 20.0, dx_mm)
+    ys = np.arange(1.0, 20.0, dx_mm)
+    layers = [
+        ThermalLayerSpec(name="TopLayer", copper_thickness_m=35e-6, copper_fill=0.5, z_mm=0.0),
+        ThermalLayerSpec(name="BottomLayer", copper_thickness_m=35e-6, copper_fill=0.5, z_mm=-1.6),
+    ]
+    mats = ThermalMaterialProps(
+        h_conv_top_w_per_m2k=10.0, h_conv_bottom_w_per_m2k=10.0, include_radiation=False
+    )
+    mat_al = SolidMaterialProps(
+        name="al_block", k_w_per_mk=205.0, rho_cp_j_per_m3k=2.43e6, emissivity=0.85
+    )
+    hs = HeatSourceSpec(name="U1", layer="TopLayer", region=(10.0, 10.0, 4.0, 4.0), power_w=2.0)
+
+    # Parametric solid using canonical ThermalInterfaceSpec(t_tim_m=0.2e-3)
+    tim_si = ThermalInterfaceSpec(t_tim_m=0.2e-3, k_tim_w_per_mk=2.5)
+    param_spec = ThermalSolid3DSpec(
+        name="HS_SI",
+        box_mm=(6.0, 6.0, 0.0, 14.0, 14.0, 4.0),
+        voxel_size_mm=2.0,
+        k_w_per_mk=mat_al.k_w_per_mk,
+        rho_cp_j_per_m3k=mat_al.rho_cp_j_per_m3k,
+        emissivity=mat_al.emissivity,
+        attach_layer="TopLayer",
+        interface=tim_si,
+    )
+    res_si = solve_thermal_25d(
+        layers=layers,
+        x_coords_mm=xs,
+        y_coords_mm=ys,
+        dx_mm=dx_mm,
+        dy_mm=dx_mm,
+        materials=mats,
+        heat_sources=(hs,),
+        solids_3d=(param_spec,),
+    )
+
+    # CAD solid using legacy TimInterfaceSpec(thickness_mm=0.2)
+    tim_mm = TimInterfaceSpec(thickness_mm=0.2, k_w_per_mk=2.5)
+    box = _make_box_solid(6.0, 6.0, 0.0, 14.0, 14.0, 4.0, name="HS_MM")
+    cad_spec = Solid3DThermalSpec(
+        solids=(box,),
+        refdes="HS_MM",
+        power_w=0.0,
+        tim=tim_mm,
+        material_overrides={"HS_MM": mat_al},
+        target_voxel_mm=2.0,
+    )
+    res_mm = solve_thermal_25d(
+        layers=layers,
+        x_coords_mm=xs,
+        y_coords_mm=ys,
+        dx_mm=dx_mm,
+        dy_mm=dx_mm,
+        materials=mats,
+        heat_sources=(hs,),
+        solid_3d_specs=(cad_spec,),
+    )
+
+    s_si = res_si.solid_results["HS_SI"]
+    s_mm = res_mm.solid_3d_results[0]
+    assert s_mm.peak_temp_c == pytest.approx(s_si.peak_temp_c, rel=1e-2)
+    assert s_mm.mean_temp_c == pytest.approx(s_si.mean_temp_c, rel=1e-2)
+    assert res_mm.peak_temp_c == pytest.approx(res_si.peak_temp_c, rel=1e-2)
+
+
+def test_unified_pipeline_handles_parametric_and_cad_solids_together() -> None:
+    """Simultaneous solids_3d and solid_3d_specs share one unified pipeline and satisfy energy balance."""
+    from eprjphys.solvers.thermal_3d_voxel import (
+        ThermalInterfaceSpec,
+        ThermalSolid3DSpec,
+    )
+
+    dx_mm = 2.0
+    xs = np.arange(1.0, 30.0, dx_mm)
+    ys = np.arange(1.0, 20.0, dx_mm)
+    layers = [
+        ThermalLayerSpec(name="TopLayer", copper_thickness_m=35e-6, copper_fill=0.5, z_mm=0.0),
+        ThermalLayerSpec(name="BottomLayer", copper_thickness_m=35e-6, copper_fill=0.5, z_mm=-1.6),
+    ]
+    mats = ThermalMaterialProps(
+        h_conv_top_w_per_m2k=12.0, h_conv_bottom_w_per_m2k=12.0, include_radiation=True
+    )
+
+    hs_board = HeatSourceSpec(name="R1", layer="TopLayer", region=(7.0, 10.0, 4.0, 4.0), power_w=1.5)
+    param_hs = ThermalSolid3DSpec(
+        name="PARAM_HS",
+        box_mm=(4.0, 7.0, 0.0, 10.0, 13.0, 4.0),
+        voxel_size_mm=2.0,
+        k_w_per_mk=205.0,
+        rho_cp_j_per_m3k=2.43e6,
+        attach_layer="TopLayer",
+        interface=ThermalInterfaceSpec(t_tim_m=0.1e-3, k_tim_w_per_mk=3.0),
+    )
+    cad_pkg = Solid3DThermalSpec(
+        solids=(_make_box_solid(18.0, 7.0, 0.0, 24.0, 13.0, 3.0, name="U2_pkg"),),
+        refdes="U2",
+        power_w=2.0,
+        tim=TimInterfaceSpec(thickness_mm=0.1, k_w_per_mk=3.0),
+        target_voxel_mm=1.5,
+    )
+
+    res = solve_thermal_25d(
+        layers=layers,
+        x_coords_mm=xs,
+        y_coords_mm=ys,
+        dx_mm=dx_mm,
+        dy_mm=dx_mm,
+        materials=mats,
+        heat_sources=(hs_board,),
+        solids_3d=(param_hs,),
+        solid_3d_specs=(cad_pkg,),
+    )
+
+    assert "PARAM_HS" in res.solid_results
+    assert "U2" in res.solid_results
+    assert [r.refdes for r in res.solid_3d_results] == ["U2"]
+    assert res.solid_results["U2"].peak_temp_c == pytest.approx(
+        res.solid_3d_results[0].peak_temp_c, rel=1e-12
+    )
+    assert abs(res.heat_balance_error_w) < 1e-6
+
+
+def test_compatibility_facade_reexports_and_material_validation() -> None:
+    """thermal_3d_mesh_voxel is a thin re-export facade and SolidMaterialProps validates inputs."""
+    from eprjphys.solvers import thermal_3d_mesh_voxel as facade
+    from eprjphys.solvers import thermal_3d_voxel as canonical
+
+    assert facade.SolidMaterialProps is canonical.SolidMaterialProps
+    assert facade.SOLID_MATERIAL_PRESETS is canonical.SOLID_MATERIAL_PRESETS
+    assert facade.Solid3DThermalSpec is canonical.Solid3DThermalSpec
+    assert facade.Solid3DThermalResult is canonical.MeshSolid3DThermalResult
+    assert facade.TimInterfaceSpec is canonical.TimInterfaceSpec
+    assert facade.Assembled3DVoxelNetwork is canonical.Assembled3DVoxelNetwork
+    assert facade.assemble_3d_voxel_network is canonical.assemble_3d_voxel_network
+    assert facade.resolve_solid_material is canonical.resolve_solid_material
+
+    with pytest.raises(ValueError, match="k_w_per_mk"):
+        SolidMaterialProps(name="bad_k", k_w_per_mk=0.0)
+    with pytest.raises(ValueError, match="rho_cp_j_per_m3k"):
+        SolidMaterialProps(name="bad_rcp", rho_cp_j_per_m3k=-1.0)
+    with pytest.raises(ValueError, match="emissivity"):
+        SolidMaterialProps(name="bad_eps", emissivity=1.5)
+
