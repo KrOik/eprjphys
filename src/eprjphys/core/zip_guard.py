@@ -146,6 +146,61 @@ def iter_guarded_zip_lines(
         yield b"".join(pending)
 
 
+def read_guarded_zip_member(
+    zf: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    budget: ZipByteBudget,
+    *,
+    chunk_size: int = 64 * 1024,
+    max_member_bytes: int = MAX_ZIP_MEMBER_BYTES,
+    max_total_bytes: int = MAX_ZIP_TOTAL_BYTES,
+    max_compression_ratio: float = MAX_ZIP_COMPRESSION_RATIO,
+    ratio_min_bytes: int = ZIP_RATIO_MIN_BYTES,
+    member_checker: Callable[[zipfile.ZipInfo], None] | None = None,
+) -> bytes:
+    """Stream `info` into bytes while enforcing size and ratio caps on *actual* inflated bytes."""
+    if member_checker is not None:
+        member_checker(info)
+    else:
+        check_zip_member_metadata(
+            info,
+            max_member_bytes=max_member_bytes,
+            max_compression_ratio=max_compression_ratio,
+            ratio_min_bytes=ratio_min_bytes,
+        )
+    member_bytes = 0
+    chunks: list[bytes] = []
+    with zf.open(info, "r") as fh:
+        while True:
+            read_limit = min(chunk_size, max_member_bytes - member_bytes + 1)
+            chunk = fh.read(max(read_limit, 1))
+            if not chunk:
+                break
+            member_bytes += len(chunk)
+            budget.total += len(chunk)
+            if member_bytes > max_member_bytes:
+                raise ValueError(
+                    f"Zip-bomb guard: archive member {info.filename!r} exceeded the "
+                    f"{max_member_bytes}-byte size cap while streaming."
+                )
+            if budget.total > max_total_bytes:
+                raise ValueError(
+                    f"Zip-bomb guard: archive exceeded the {max_total_bytes}-byte total "
+                    "decompressed size cap while streaming."
+                )
+            if (
+                info.compress_type != zipfile.ZIP_STORED
+                and member_bytes > ratio_min_bytes
+                and member_bytes > max_compression_ratio * max(info.compress_size, 1)
+            ):
+                raise ValueError(
+                    f"Zip-bomb guard: archive member {info.filename!r} exceeded compression "
+                    f"ratio {max_compression_ratio:.0f} while streaming."
+                )
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def validate_zip_member(name: str) -> None:
     """Reject zip-slip / absolute / drive-qualified archive member names."""
     if not name or name.startswith(("/", "\\")) or ":" in name:
@@ -165,5 +220,6 @@ __all__ = [
     "check_zip_archive_metadata",
     "check_zip_member_metadata",
     "iter_guarded_zip_lines",
+    "read_guarded_zip_member",
     "validate_zip_member",
 ]

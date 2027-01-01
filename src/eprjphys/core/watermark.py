@@ -47,6 +47,12 @@ from typing import Any
 
 import numpy as np
 
+from .zip_guard import (
+    ZipByteBudget,
+    check_zip_archive_metadata,
+    read_guarded_zip_member,
+)
+
 # ---------------------------------------------------------------------------
 # Protocol constants & enumerations
 # ---------------------------------------------------------------------------
@@ -88,6 +94,16 @@ SCREEN_DATA_SLOTS_PER_BIT: int = (SCREEN_TOTAL_BLOCKS * len(SCREEN_DATA_COEFFS))
 
 PNG_SIGNATURE: bytes = b"\x89PNG\r\n\x1a\n"
 ZIP_SIGNATURES: tuple[bytes, ...] = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
+
+# Decompression safety limits for untrusted PNG and ZIP text inputs.
+MAX_PNG_DIMENSION: int = 16384
+MAX_PNG_PIXELS: int = 64_000_000
+MAX_PNG_DECOMPRESSED_BYTES: int = 256 * 1024 * 1024
+MAX_ZIP_TEXT_MEMBER_BYTES: int = 8 * 1024 * 1024
+
+
+class _PngDecompressionGuardError(ValueError):
+    """Internal ValueError subclass for PNG dimension/inflation guard rejections."""
 
 _ZW_DELIM: str = "\u2060"
 _ZW_BASE_CP: int = 0xE0100
@@ -542,7 +558,13 @@ def _unfilter_scanlines(raw_bytes: bytes, width: int, height: int, bpp: int) -> 
     return out
 
 
-def read_png_rgba(source: bytes | bytearray | memoryview | str | Path) -> np.ndarray:
+def read_png_rgba(
+    source: bytes | bytearray | memoryview | str | Path,
+    *,
+    max_dimension: int = MAX_PNG_DIMENSION,
+    max_pixels: int = MAX_PNG_PIXELS,
+    max_decompressed_bytes: int = MAX_PNG_DECOMPRESSED_BYTES,
+) -> np.ndarray:
     """Decode an 8-bit (or 16-bit downshifted) PNG into an `(H, W, 4)` `uint8` RGBA array."""
     data = Path(source).read_bytes() if isinstance(source, (str, Path)) else bytes(source)
 
@@ -582,6 +604,17 @@ def read_png_rgba(source: bytes | bytearray | memoryview | str | Path) -> np.nda
 
     if width <= 0 or height <= 0:
         raise ValueError("Missing or invalid PNG IHDR dimensions.")
+    if width > max_dimension or height > max_dimension:
+        raise _PngDecompressionGuardError(
+            f"PNG decompression guard: dimensions {width}x{height} exceed "
+            f"maximum dimension {max_dimension}."
+        )
+    pixels = width * height
+    if pixels > max_pixels:
+        raise _PngDecompressionGuardError(
+            f"PNG decompression guard: pixel count {pixels} ({width}x{height}) exceeds "
+            f"maximum {max_pixels}."
+        )
     if comp != 0 or filt != 0:
         raise ValueError(f"Unsupported PNG compression/filter method: ({comp}, {filt})")
     if interlace != 0:
@@ -596,12 +629,58 @@ def read_png_rgba(source: bytes | bytearray | memoryview | str | Path) -> np.nda
     if color_type == 3 and bit_depth != 8:
         raise ValueError("Only 8-bit indexed PNG palettes are supported.")
 
-    try:
-        decompressed = zlib.decompress(b"".join(idat_chunks))
-    except zlib.error as exc:
-        raise ValueError(f"Corrupt PNG IDAT stream: {exc}") from exc
     bytes_per_sample = bit_depth // 8
     bpp = channels * bytes_per_sample
+    expected = height * (1 + width * bpp)
+    if expected > max_decompressed_bytes:
+        raise _PngDecompressionGuardError(
+            f"PNG decompression guard: expected scanline bytes {expected} exceed "
+            f"maximum {max_decompressed_bytes}."
+        )
+
+    decomp = zlib.decompressobj()
+    parts: list[bytes] = []
+    total_out = 0
+    limit = min(expected, max_decompressed_bytes)
+    try:
+        for chunk in idat_chunks:
+            if not chunk:
+                continue
+            if decomp.eof:
+                raise _PngDecompressionGuardError(
+                    "PNG decompression guard: unexpected trailing IDAT data after zlib EOF."
+                )
+            remaining = limit - total_out + 1
+            out = decomp.decompress(chunk, remaining)
+            if out:
+                total_out += len(out)
+                if total_out > limit:
+                    raise _PngDecompressionGuardError(
+                        f"PNG decompression guard: IDAT stream exceeded {limit} bytes."
+                    )
+                parts.append(out)
+            if decomp.unconsumed_tail:
+                raise _PngDecompressionGuardError(
+                    f"PNG decompression guard: IDAT stream exceeded {limit} bytes."
+                )
+            if decomp.unused_data:
+                raise _PngDecompressionGuardError(
+                    "PNG decompression guard: unexpected trailing bytes after zlib EOF."
+                )
+        tail = decomp.flush(limit - total_out + 1)
+        if tail:
+            total_out += len(tail)
+            if total_out > limit:
+                raise _PngDecompressionGuardError(
+                    f"PNG decompression guard: IDAT stream exceeded {limit} bytes."
+                )
+            parts.append(tail)
+        if not decomp.eof:
+            raise ValueError("Truncated PNG IDAT zlib stream.")
+    except zlib.error as exc:
+        raise ValueError(f"Corrupt PNG IDAT stream: {exc}") from exc
+
+    decompressed = b"".join(parts)
     unfiltered = _unfilter_scanlines(decompressed, width, height, bpp)
 
     if bit_depth == 16:
@@ -2008,8 +2087,10 @@ def embed_zip_watermark(
         zipfile.ZipFile(out_buf, "w") as zout,
     ):
         infos = zin.infolist()
+        check_zip_archive_metadata(infos)
+        budget = ZipByteBudget()
         for idx, info in enumerate(infos):
-            member_bytes = zin.read(info.filename)
+            member_bytes = read_guarded_zip_member(zin, info, budget)
             norm_name = info.filename.replace("\\", "/").lstrip("/")
 
             if norm_name in png_targets and member_bytes.startswith(PNG_SIGNATURE):
@@ -2064,6 +2145,8 @@ def extract_zip_watermarks(
 
     with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as zf:
         infos = zf.infolist()
+        check_zip_archive_metadata(infos)
+        budget = ZipByteBudget()
         # Layer 1: Custom ZIP Extra Field 0x4550
         for info in infos:
             extra_data = _find_zip_extra_field(info.extra, EPWM_ZIP_EXTRA_ID)
@@ -2084,11 +2167,13 @@ def extract_zip_watermarks(
             ),
         )
         for info in png_infos:
-            member_bytes = zf.read(info.filename)
+            member_bytes = read_guarded_zip_member(zf, info, budget)
             if not member_bytes.startswith(PNG_SIGNATURE):
                 continue
             try:
                 rgba = read_png_rgba(member_bytes)
+            except _PngDecompressionGuardError:
+                raise
             except ValueError:
                 continue
             payload = extract_dwt_dct_svd(rgba, key=key, require_valid_mac=require_valid_mac)
@@ -2101,10 +2186,15 @@ def extract_zip_watermarks(
         for info in infos:
             if not info.filename.lower().endswith(text_exts):
                 continue
-            if info.file_size > 8 * 1024 * 1024:
+            if info.file_size > MAX_ZIP_TEXT_MEMBER_BYTES:
                 continue
             try:
-                text = zf.read(info.filename).decode("utf-8", errors="ignore")
+                text = read_guarded_zip_member(
+                    zf,
+                    info,
+                    budget,
+                    max_member_bytes=MAX_ZIP_TEXT_MEMBER_BYTES,
+                ).decode("utf-8", errors="ignore")
             except OSError:
                 continue
             for match in _SEAL_TOKEN_RE.finditer(text):
@@ -2641,6 +2731,10 @@ __all__ = [
     "EPWM_SEAL_PREFIX",
     "EPWM_VERSION",
     "EPWM_ZIP_EXTRA_ID",
+    "MAX_PNG_DECOMPRESSED_BYTES",
+    "MAX_PNG_DIMENSION",
+    "MAX_PNG_PIXELS",
+    "MAX_ZIP_TEXT_MEMBER_BYTES",
     "PNG_SIGNATURE",
     "SCREEN_TILE_SIZE",
     "SURFACE_CODES",
