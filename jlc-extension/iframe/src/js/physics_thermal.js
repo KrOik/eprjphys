@@ -267,6 +267,8 @@
       const out = {
         ...result,
         fields: snap.fields,
+        solid_voxels: Array.isArray(snap.solid_voxels) ? snap.solid_voxels : result.solid_voxels,
+        _snapshot_index: idx,
         peak_temp_c: Number.isFinite(snap.peak_temp_c) ? snap.peak_temp_c : result.peak_temp_c,
         min_temp_c: Number.isFinite(snap.min_temp_c) ? snap.min_temp_c : result.min_temp_c,
       };

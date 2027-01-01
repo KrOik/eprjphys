@@ -292,6 +292,16 @@
 
     const sectionDrawer = typeof createThermalSectionDrawer === 'function'
       ? createThermalSectionDrawer({
+          isPointOnBoard: (xMm, yMm) => Boolean(engine && engine.isPointOnBoard(xMm, yMm)),
+          fetchServerCrossSection: typeof bridgeRequest === 'function'
+            ? (reqBody) => {
+                if (typeof state === 'undefined' || !state?.boardToken) return Promise.resolve(null);
+                return bridgeRequest('/api/v1/board/thermal/cross_section', {
+                  board_token: state.boardToken,
+                  ...reqBody,
+                });
+              }
+            : null,
           onRemovePin: (id) => {
             if (engine && typeof engine.removeProbePin === 'function') {
               engine.removeProbePin(id);
@@ -301,6 +311,43 @@
           },
         })
       : null;
+
+    let viewMode = '2d';
+    const viewer3d = typeof createThermalViewer3D === 'function'
+      ? createThermalViewer3D({
+          isPointOnBoard: (xMm, yMm) => Boolean(engine && engine.isPointOnBoard(xMm, yMm)),
+          onFallbackTo2D: (reason) => {
+            viewMode = '2d';
+            const btn = $('thView3dToggle');
+            if (btn) btn.setAttribute('aria-pressed', 'false');
+            const wrap = $('th3dWrap');
+            if (wrap) wrap.hidden = true;
+            if (reason && $('thReadout')) $('thReadout').textContent = reason;
+            redraw();
+          },
+        })
+      : null;
+
+    function setViewMode(nextMode) {
+      const want3d = nextMode === '3d';
+      const btn = $('thView3dToggle');
+      if (want3d && viewer3d) {
+        const ok = viewer3d.setActive(true);
+        viewMode = ok ? '3d' : '2d';
+      } else {
+        viewMode = '2d';
+        if (viewer3d) viewer3d.setActive(false);
+        const wrap = $('th3dWrap');
+        if (wrap) wrap.hidden = true;
+        redraw();
+      }
+      if (btn) btn.setAttribute('aria-pressed', String(viewMode === '3d'));
+      return viewMode;
+    }
+
+    if ($('thView3dToggle')) {
+      $('thView3dToggle').onclick = () => setViewMode(viewMode === '3d' ? '2d' : '3d');
+    }
 
     function buildViewOptions() {
       const showTraces = !$('thTraces') || $('thTraces').checked;
@@ -566,6 +613,7 @@
           pins: pinMeas,
           scaleLow,
           scaleHigh,
+          colorRamp: overlayRamp,
         });
       }
       if (typeof renderProbeFooter !== 'function') return false;
@@ -1068,6 +1116,9 @@
       sampleBoardTemp,
       sampleBoardStack,
       sectionDrawer,
+      viewer3d,
+      setViewMode,
+      getViewMode: () => viewMode,
       getExportContext() {
         return {
           canvas,
@@ -1162,8 +1213,20 @@
           cancelAnimationFrame(frame);
           frame = 0;
         }
+        if (viewer3d) {
+          viewer3d.update({
+            result,
+            scaleLow,
+            scaleHigh,
+            colorRamp: overlayRamp,
+            isPointOnBoard: (xMm, yMm) => Boolean(engine && engine.isPointOnBoard(xMm, yMm)),
+          });
+        }
         draw();
       },
-      dispose,
+      dispose() {
+        if (viewer3d) viewer3d.dispose();
+        dispose();
+      },
     };
   }

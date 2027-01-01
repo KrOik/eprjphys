@@ -1466,13 +1466,25 @@ class BoardController(DomainController):
         geom_hash = entry.geometry_hash if board is entry.board else ""
         if not geom_hash:
             geom_hash = compute_geometry_hash(board)
-        active_scenario_key = (
-            entry.last_thermal_scenario_key
-            if entry.last_thermal_scenario_key and entry.last_thermal_geometry_hash == geom_hash
-            else None
-        )
-        vol = resolve_cached_thermal_volume(geom_hash, scenario_key=active_scenario_key)
+        raw_vk = data.get("volume_key")
+        volume_key = str(raw_vk).strip() if isinstance(raw_vk, str) and raw_vk.strip() else None
+        if raw_vk is not None and volume_key is None:
+            raise BridgeValidationError("无效的 volume_key 参数")
+        if volume_key is not None:
+            vol = resolve_cached_thermal_volume(geom_hash, volume_key=volume_key)
+        else:
+            active_scenario_key = (
+                entry.last_thermal_scenario_key
+                if entry.last_thermal_scenario_key and entry.last_thermal_geometry_hash == geom_hash
+                else None
+            )
+            vol = resolve_cached_thermal_volume(geom_hash, scenario_key=active_scenario_key)
         if vol is None:
+            if volume_key is not None:
+                raise BridgeValidationError(
+                    f"未找到指定的 thermal volume_key ({volume_key})，缓存可能已失效，请重新运行热检求解。",
+                    error_code="THERMAL_VOLUME_NOT_FOUND",
+                )
             raise BridgeValidationError(
                 "当前板卡尚无缓存的多层热分析结果，请先运行热检求解。",
                 error_code="THERMAL_CACHE_MISS",
@@ -1492,6 +1504,21 @@ class BoardController(DomainController):
             raise BridgeValidationError(f"参数 {key} 必须为有限数值")
         return val
 
+    @classmethod
+    def _parse_optional_spatial_float(cls, data, key: str) -> float | None:
+        if data.get(key) is None:
+            return None
+        return cls._parse_spatial_float(data, key)
+
+    @staticmethod
+    def _parse_optional_spatial_int(data, key: str) -> int | None:
+        raw = data.get(key)
+        if raw is None:
+            return None
+        if isinstance(raw, bool) or not isinstance(raw, int):
+            raise BridgeValidationError(f"参数 {key} 必须为整数")
+        return raw
+
     def _handle_thermal_probe_point(self, body):
         from eprjphys.server.thermal_study import thermal_probe_point
 
@@ -1499,8 +1526,21 @@ class BoardController(DomainController):
         entry, vol = self._require_thermal_volume(data)
         x_mm = self._parse_spatial_float(data, "x_mm")
         y_mm = self._parse_spatial_float(data, "y_mm")
+        z_mm = self._parse_optional_spatial_float(data, "z_mm")
+        time_s = self._parse_optional_spatial_float(data, "time_s")
+        snapshot_index = self._parse_optional_spatial_int(data, "snapshot_index")
         with self._maybe_enforce_session_routing(data):
-            payload = thermal_probe_point(vol, x_mm, y_mm)
+            try:
+                payload = thermal_probe_point(
+                    vol,
+                    x_mm,
+                    y_mm,
+                    z_mm=z_mm,
+                    time_s=time_s,
+                    snapshot_index=snapshot_index,
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
         return dict(ok=True, board_token=entry.board_token, **payload)
 
     def _handle_thermal_line_profile(self, body):
@@ -1514,6 +1554,9 @@ class BoardController(DomainController):
         y1_mm = self._parse_spatial_float(data, "y1_mm")
         n_samples = data.get("n_samples", 64)
         layer = data.get("layer")
+        z_mm = self._parse_optional_spatial_float(data, "z_mm")
+        time_s = self._parse_optional_spatial_float(data, "time_s")
+        snapshot_index = self._parse_optional_spatial_int(data, "snapshot_index")
         with self._maybe_enforce_session_routing(data):
             try:
                 payload = thermal_line_profile(
@@ -1524,6 +1567,9 @@ class BoardController(DomainController):
                     y1_mm,
                     layer=layer,
                     n_samples=n_samples,
+                    z_mm=z_mm,
+                    time_s=time_s,
+                    snapshot_index=snapshot_index,
                 )
             except (ValueError, TypeError) as exc:
                 raise BridgeValidationError(str(exc)) from exc
@@ -1539,6 +1585,9 @@ class BoardController(DomainController):
         x1_mm = self._parse_spatial_float(data, "x1_mm")
         y1_mm = self._parse_spatial_float(data, "y1_mm")
         n_samples = data.get("n_samples", 32)
+        z_mm = self._parse_optional_spatial_float(data, "z_mm")
+        time_s = self._parse_optional_spatial_float(data, "time_s")
+        snapshot_index = self._parse_optional_spatial_int(data, "snapshot_index")
         with self._maybe_enforce_session_routing(data):
             try:
                 payload = thermal_cross_section(
@@ -1548,6 +1597,9 @@ class BoardController(DomainController):
                     x1_mm,
                     y1_mm,
                     n_samples=n_samples,
+                    z_mm=z_mm,
+                    time_s=time_s,
+                    snapshot_index=snapshot_index,
                 )
             except (ValueError, TypeError) as exc:
                 raise BridgeValidationError(str(exc)) from exc

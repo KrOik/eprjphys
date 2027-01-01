@@ -1093,6 +1093,15 @@ interface PanelTags {
   "tabCntRails": "span";
   "tabCntSplits": "span";
   "tabCntVias": "span";
+  "th3dCanvas": "canvas";
+  "th3dClipBar": "div";
+  "th3dClipX": "input";
+  "th3dClipY": "input";
+  "th3dClipZ": "input";
+  "th3dReadout": "div";
+  "th3dResetCam": "button";
+  "th3dWrap": "div";
+  "th3dZScale": "input";
   "thAdd": "select";
   "thAddChassis": "button";
   "thAddClamp": "button";
@@ -1193,6 +1202,7 @@ interface PanelTags {
   "thSectionMode1d": "button";
   "thSectionMode2d": "button";
   "thSectionPins": "div";
+  "thSectionSamples": "select";
   "thSectionToggle": "button";
   "thShowInspector": "button";
   "thShowSources": "button";
@@ -1209,6 +1219,7 @@ interface PanelTags {
   "thTransientSummary": "span";
   "thUseSuggested": "button";
   "thVias": "input";
+  "thView3dToggle": "button";
   "thWind": "input";
   "thWindBox": "label";
   "thermalStudy": "section";
