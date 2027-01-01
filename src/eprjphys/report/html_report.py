@@ -1540,52 +1540,56 @@ def encode_stitch_maps(audit, fields, *, store=None):
 def render_stitch_report(report, *, preview=None):
     """Offline reference-plane and pour inspector. User text is bound via textContent."""
     from eprjphys.report.design_tokens import EDS_TOKENS_CSS
+    from eprjphys.report.html_shell import render_html_shell
     from eprjphys.report.stitch_canvas import STITCH_CANVAS_JS
 
     data = _json_for_script_tag({**report, "preview": preview})
-    doc = (
-        """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>回流距离与铺铜覆盖 · EprjPhys</title><style>"""
-        + EDS_TOKENS_CSS
+    styles = (
+        EDS_TOKENS_CSS
         + """
+*,*::before,*::after{box-sizing:border-box}
 body{background:var(--bg-dialog);color:var(--text-primary);font:var(--fs-section) var(--font-ui);
 max-width:1180px;margin:auto;padding:var(--sp-6);font-variant-numeric:tabular-nums}
-h1{font-size:var(--fs-display)} header,footer{display:flex;gap:var(--sp-4);align-items:center;
+header{margin-bottom:var(--sp-4)}
+h1{margin:0 0 var(--sp-2);font-size:var(--fs-display)}
+#summary{margin:0;color:var(--text-secondary)}
+.toolbar,.legend{display:flex;gap:var(--sp-4);align-items:center;
 flex-wrap:wrap;padding:var(--sp-3);background:var(--bg-recessed)}
-select{font:inherit;padding:var(--sp-1);background:var(--bg-control);color:inherit}
+select{font:inherit;padding:var(--sp-1);background:var(--bg-control);color:inherit;max-width:100%}
 canvas{width:100%;display:block;background:var(--pcb-bg);max-height:65vh;object-fit:contain}
-b{background:var(--heat-gradient);width:160px;height:12px}
+.heat-scale{display:inline-block;background:var(--heat-gradient);width:160px;height:12px;vertical-align:middle}
 output{margin-left:auto}table{width:100%;border-collapse:collapse}
 td,th{text-align:left;padding:var(--sp-2);border-bottom:1px solid var(--border-seam)}
-</style></head><body>
-<h1>回流距离与铺铜覆盖</h1><p id="summary"></p>
-<section id="preview" hidden>
+"""
+    )
+    header_html = '<h1>回流距离与铺铜覆盖</h1><p id="summary"></p>'
+    main_html = """<section id="preview" hidden>
 <h2>虚拟方案预览</h2><p id="forecast"></p>
-<header id="switches">原板热力图上叠加</header>
+<div id="switches" class="toolbar">原板热力图上叠加</div>
 </section>
-<header><label>网络与铜层　<select id="plane"></select></label>
+<div class="toolbar"><label>网络与铜层　<select id="plane"></select></label>
 <span id="target"></span>
 <label><input type="checkbox" id="fit">放大所选铜皮</label>
-<output id="probe"></output></header>
-<canvas id="field"></canvas><footer>近 <b></b> 远　紫色斜纹为无回流路径　
+<output id="probe" aria-live="polite"></output></div>
+<canvas id="field" role="img" tabindex="0" aria-label="回流距离与铺铜覆盖热力图"></canvas>
+<div class="legend">近 <span class="heat-scale" aria-hidden="true"></span> 远　紫色斜纹为无回流路径　
 灰色斜纹为不可缝合　粉色圆环为未服务换层孔
-</footer>
+</div>
 <p id="warnings"></p>
 <section id="details" hidden>
 <h2>剪枝前物理试算</h2>
-<table><thead><tr><th>对象</th><th>指标</th><th>原值</th><th>预计值</th><th>减少量</th>
-</tr></thead><tbody id="benefit"></tbody></table></section>
+<div class="table-wrap"><table><thead><tr><th>对象</th><th>指标</th><th>原值</th><th>预计值</th><th>减少量</th>
+</tr></thead><tbody id="benefit"></tbody></table></div></section>
 <section id="obstacles" hidden>
-<h2>阻塞点</h2><table><thead><tr><th>网络</th><th>位置 mm</th>
-<th>步骤</th><th>原因</th></tr></thead><tbody id="spots"></tbody></table></section>
+<h2>阻塞点</h2><div class="table-wrap"><table><thead><tr><th>网络</th><th>位置 mm</th>
+<th>步骤</th><th>原因</th></tr></thead><tbody id="spots"></tbody></table></div></section>
 <h2>各层覆盖率</h2>
-<table><thead><tr><th>网络</th><th>铜层</th><th>可缝合区覆盖率</th>
-<th>待补孔 mm²</th><th>不可缝合 mm²</th></tr></thead><tbody id="layers"></tbody></table>
-<h2>未服务换层端</h2><table><thead><tr><th>网络</th><th>位置 mm</th>
-<th>信号层</th><th>参考地</th><th>距离 mm</th></tr></thead><tbody id="ends"></tbody></table>
-<script>"""
-        + STITCH_CANVAS_JS
+<div class="table-wrap"><table><thead><tr><th>网络</th><th>铜层</th><th>可缝合区覆盖率</th>
+<th>待补孔 mm²</th><th>不可缝合 mm²</th></tr></thead><tbody id="layers"></tbody></table></div>
+<h2>未服务换层端</h2><div class="table-wrap"><table><thead><tr><th>网络</th><th>位置 mm</th>
+<th>信号层</th><th>参考地</th><th>距离 mm</th></tr></thead><tbody id="ends"></tbody></table></div>"""
+    script = (
+        STITCH_CANVAS_JS
         + "const report="
         + data
         + """;
@@ -1648,16 +1652,58 @@ for(const t of report.targets) for(const e of t.ends) if(!e.served) row('ends',
   e.distance_mm==null?'不可达':e.distance_mm.toFixed(2)]);
 for (const [i,m] of report.maps.entries()) select.add(new Option(
   (m.kind==='return_distance_mm'?'回流测地距离':'铺铜缝合覆盖')+' · '+m.net+' / '+m.layer,i));
-let view;
+let view, cursor=null;
+function setProbe(text){
+  const out=el('probe');
+  if(out.textContent!==text) out.textContent=text;
+}
+function formatProbe(m,x,y){
+  const [ox,oy]=m.origin_mm;
+  const xmm=ox+(x+0.5)*m.dx_mm, ymm=oy+(y+0.5)*m.dx_mm;
+  const u=StitchCanvas.decode(m).pixels.getUint16(2*(m.nx*y+x),true);
+  const status=u===65535?'无铜':u===65534?'不可达':u===65533?'不可缝合':
+    (u/100).toFixed(2)+' mm · '+(u/100>m.target_mm?'超距':'达标');
+  return '('+xmm.toFixed(2)+', '+ymm.toFixed(2)+') mm · '+status;
+}
+function drawCrosshair(){
+  if(!cursor||!view)return;
+  const ctx=canvas.getContext('2d');
+  if(!ctx)return;
+  const px=(cursor.x+0.5-view.x0)*view.scale;
+  const py=canvas.height-(cursor.y+0.5-view.y0)*view.scale;
+  const arm=Math.max(12,Math.min(28,Math.min(canvas.width,canvas.height)*0.04));
+  const r=Math.max(4,arm*0.35);
+  ctx.save();
+  for(const [color,width] of [['#000000',4],['#ffffff',2]]){
+    ctx.strokeStyle=color;ctx.lineWidth=width;
+    ctx.beginPath();
+    ctx.moveTo(px-arm,py);ctx.lineTo(px+arm,py);
+    ctx.moveTo(px,py-arm);ctx.lineTo(px,py+arm);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(px,py,r,0,2*Math.PI);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
 function draw(){
   const m=report.maps[select.selectedIndex];
-  if(!m){el('target').textContent='没有可显示的参考面或多层铺铜';canvas.hidden=true;return;}
+  if(!m){
+    el('target').textContent='没有可显示的参考面或多层铺铜';
+    canvas.hidden=true;
+    canvas.setAttribute('aria-label','没有可显示的参考面或多层铺铜');
+    return;
+  }
+  canvas.hidden=false;
+  const kindLabel=m.kind==='return_distance_mm'?'回流测地距离':'铺铜缝合覆盖';
+  canvas.setAttribute('aria-label',
+    kindLabel+'热力图 · '+m.net+' / '+m.layer+'，方向键移动探针，Shift+方向键步进10格，Home居中');
   const b=el('fit').checked && StitchCanvas.decode(m).bounds;
   const pad=Math.ceil(0.8/m.dx_mm);
   const [x0,y0,x1,y1]=b?[b[0]-pad,b[1]-pad,b[2]+pad,b[3]+pad]:[0,0,m.nx,m.ny];
   const w=Math.max(1,x1-x0),h=Math.max(1,y1-y0);
   const scale=Math.min(1800/w,1200/h);
-  view={x0,y0,w,h};
+  view={x0,y0,w,h,scale};
   canvas.width=Math.max(1,Math.round(w*scale));canvas.height=Math.max(1,Math.round(h*scale));
   el('target').textContent='阈值 '+m.target_mm.toFixed(2)+' mm';
   const [ox,oy]=m.origin_mm;
@@ -1665,6 +1711,7 @@ function draw(){
     blocked:plan.blocked.filter(b=>visible.has(b.step))};
   StitchCanvas.draw(canvas,report,m,(x,y)=>[((x-ox)/m.dx_mm-x0)*scale,
     canvas.height-((y-oy)/m.dx_mm-y0)*scale],overlay);
+  if(cursor&&cursor.x>=0&&cursor.y>=0&&cursor.x<m.nx&&cursor.y<m.ny) drawCrosshair();
 }
 canvas.onmousemove=ev=>{
   const m=report.maps[select.selectedIndex];
@@ -1673,12 +1720,39 @@ canvas.onmousemove=ev=>{
   const r=canvas.getBoundingClientRect(),s=Math.min(r.width/w,r.height/h);
   const x=Math.floor((ev.clientX-r.left-r.width/2)/s+w/2+x0);
   const y=Math.floor((r.top+r.height/2-ev.clientY)/s+h/2+y0);
-  if(x<0||y<0||x>=m.nx||y>=m.ny){el('probe').textContent='';return;}
-  const u=StitchCanvas.decode(m).pixels.getUint16(2*(m.nx*y+x),true);
-  el('probe').textContent=u===65535?'无铜':u===65534?'不可达':u===65533?'不可缝合':
-    (u/100).toFixed(2)+' mm · '+(u/100>m.target_mm?'超距':'达标');
+  if(x<0||y<0||x>=m.nx||y>=m.ny){setProbe('');return;}
+  setProbe(formatProbe(m,x,y));
 };
-select.onchange=el('fit').onchange=draw;draw();
-</script></body></html>"""
+canvas.onkeydown=ev=>{
+  const m=report.maps[select.selectedIndex];
+  if(!m||!view)return;
+  const key=ev.key;
+  if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home'].includes(key))return;
+  ev.preventDefault();
+  const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
+  const cx=clamp(Math.floor(view.x0+view.w/2),0,m.nx-1);
+  const cy=clamp(Math.floor(view.y0+view.h/2),0,m.ny-1);
+  if(key==='Home'){
+    cursor={x:cx,y:cy};
+  }else{
+    const base=cursor||{x:cx,y:cy};
+    const delta=ev.shiftKey?10:1;
+    const dx=key==='ArrowRight'?delta:key==='ArrowLeft'?-delta:0;
+    const dy=key==='ArrowUp'?delta:key==='ArrowDown'?-delta:0;
+    cursor={x:clamp(base.x+dx,0,m.nx-1),y:clamp(base.y+dy,0,m.ny-1)};
+  }
+  draw();
+  setProbe(formatProbe(m,cursor.x,cursor.y));
+};
+select.onchange=()=>{cursor=null;setProbe('');draw();};
+el('fit').onchange=draw;draw();
+"""
+    )
+    doc = render_html_shell(
+        title="回流距离与铺铜覆盖 · EprjPhys",
+        styles=styles,
+        header_html=header_html,
+        main_html=main_html,
+        script=script,
     )
     return maybe_embed_html_watermark(doc, surface="html_report", build_stamp=__version__)
