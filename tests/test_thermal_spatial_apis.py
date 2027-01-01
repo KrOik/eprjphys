@@ -201,6 +201,7 @@ def test_resolve_cached_thermal_volume_from_trial_cache() -> None:
         thermal_study.clear_thermal_study_cache()
 
 
+@pytest.mark.integration
 def test_thermal_trial_and_mcp_spatial_tools_end_to_end() -> None:
     """Verify _thermal_trial layer_z_mm and MCP probe_point / line_profile / cross_section."""
     thermal_study.clear_thermal_study_cache()
@@ -309,6 +310,7 @@ def test_thermal_trial_and_mcp_spatial_tools_end_to_end() -> None:
     anyio.run(_run)
 
 
+@pytest.mark.integration
 def test_http_bridge_spatial_routes() -> None:
     """Verify /api/v1/board/thermal/{probe_point,line_profile,cross_section} HTTP bridge routes."""
     import threading
@@ -319,7 +321,7 @@ def test_http_bridge_spatial_routes() -> None:
     thermal_study.clear_thermal_study_cache()
     server = BridgeServer("127.0.0.1", 0, quiet=True)
     port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
 
     def _post(path: str, payload: dict) -> dict:

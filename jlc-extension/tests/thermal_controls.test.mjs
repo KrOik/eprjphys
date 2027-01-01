@@ -158,8 +158,8 @@ describe('thermal transient mode, waveforms, and scrubber', () => {
     const canvasUpdates = [];
     vi.stubGlobal('createThermalCanvas', () => ({
       fit: vi.fn(),
-      update: vi.fn((board, data, side, items, ref) => {
-        canvasUpdates.push({ board, data, side, items, ref });
+      update: vi.fn((board, data, side, items, ref, opts) => {
+        canvasUpdates.push({ board, data, side, items, ref, opts });
       }),
     }));
 
@@ -266,7 +266,7 @@ describe('thermal transient mode, waveforms, and scrubber', () => {
     range.dispatchEvent(new window.Event('input', { bubbles: true }));
     expect(find('#thScrubTime').textContent).toContain('60.00 ms');
     expect(find('#thScrubTime').textContent).toContain('帧 2/3');
-    expect(canvasUpdates.length).toBeGreaterThanOrEqual(1);
+    await vi.waitFor(() => expect(canvasUpdates.length).toBeGreaterThanOrEqual(1));
     const snapUpdate = canvasUpdates.at(-1).data;
     expect(snapUpdate.peak_temp_c).toBe(68.4);
     expect(snapUpdate._locked_scale_min_c).toBe(25.0);
@@ -310,6 +310,223 @@ describe('thermal transient mode, waveforms, and scrubber', () => {
     expect(lastReq.devices[0].junction_capacitance_j_per_k).toBe(0);
   });
 
+  test('rapid thScrubRange input coalesces via rAF with scrubbing=true, patches playhead in place, and settles on release/idle/change', async () => {
+    const { canvasUpdates } = await setupTransientHarness('board-tr-scrub-1');
+
+    const rafQueue = new Map();
+    let nextRafId = 1;
+    const origRaf = window.requestAnimationFrame;
+    const origCaf = window.cancelAnimationFrame;
+    const rafMock = vi.fn(cb => {
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
+    });
+    const cafMock = vi.fn(id => {
+      rafQueue.delete(id);
+    });
+    const flushRaf = () => {
+      const entries = [...rafQueue.entries()];
+      rafQueue.clear();
+      for (const [, cb] of entries) cb(performance.now());
+    };
+
+    vi.useFakeTimers();
+    vi.stubGlobal('requestAnimationFrame', rafMock);
+    vi.stubGlobal('cancelAnimationFrame', cafMock);
+    try {
+      find('#thMode').value = 'transient';
+      find('#thMode').dispatchEvent(new window.Event('change', { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(400);
+
+      const tableEl = find('#thTable');
+      const svgBefore = find('#thTable svg.th-transient-svg');
+      const cursorBefore = svgBefore?.querySelector('.th-transient-cursor');
+      expect(svgBefore).toBeTruthy();
+      expect(cursorBefore).toBeTruthy();
+
+      const range = find('#thScrubRange');
+      canvasUpdates.length = 0;
+      rafMock.mockClear();
+
+      // Spy on innerHTML setter on #thTable to ensure no full rebuild happens during scrubbing
+      const protoDesc = Object.getOwnPropertyDescriptor(window.Element.prototype, 'innerHTML');
+      let innerHtmlWrites = 0;
+      Object.defineProperty(tableEl, 'innerHTML', {
+        configurable: true,
+        get() { return protoDesc.get.call(this); },
+        set(val) {
+          innerHtmlWrites += 1;
+          protoDesc.set.call(this, val);
+        },
+      });
+
+      try {
+        // Rapid drag burst within a single frame
+        for (const idx of ['0', '1', '2', '0', '1']) {
+          range.value = idx;
+          range.dispatchEvent(new window.Event('input', { bubbles: true }));
+        }
+        // syncScrubberUI() updates immediately on pointer input
+        expect(find('#thScrubTime').textContent).toContain('60.00 ms');
+        expect(find('#thScrubTime').textContent).toContain('帧 2/3');
+        // At most one rAF queued, zero synchronous canvas updates yet
+        expect(rafMock).toHaveBeenCalledTimes(1);
+        expect(canvasUpdates).toHaveLength(0);
+
+        // Flush the animation frame -> single scrubbing=true update + in-place playhead move
+        flushRaf();
+        expect(canvasUpdates).toHaveLength(1);
+        expect(canvasUpdates[0].opts).toEqual({ scrubbing: true });
+        expect(canvasUpdates[0].data.peak_temp_c).toBe(68.4);
+        expect(innerHtmlWrites).toBe(0);
+        expect(find('#thTable svg.th-transient-svg')).toBe(svgBefore);
+        expect(svgBefore.querySelector('.th-transient-cursor')).toBe(cursorBefore);
+        // t = 0.06 in [0, 0.2], plotLeft = 48, plotWidth = 564 -> 48 + 0.3 * 564 = 217.2
+        expect(cursorBefore.getAttribute('x1')).toBe('217.2');
+        expect(cursorBefore.getAttribute('x2')).toBe('217.2');
+
+        // Releasing pointer settles to full 768px resolution (scrubbing: false)
+        canvasUpdates.length = 0;
+        range.dispatchEvent(new window.Event('pointerup', { bubbles: true }));
+        expect(canvasUpdates).toHaveLength(1);
+        expect(canvasUpdates[0].opts).toEqual({ scrubbing: false });
+        expect(innerHtmlWrites).toBe(0);
+        expect(find('#thTable svg.th-transient-svg')).toBe(svgBefore);
+
+        // Subsequent browser 'change' event for the same already-settled index does not duplicate redraw
+        range.dispatchEvent(new window.Event('change', { bubbles: true }));
+        expect(canvasUpdates).toHaveLength(1);
+
+        // Idle debounce timeout after final input triggers settled full-res redraw
+        canvasUpdates.length = 0;
+        range.value = '0';
+        range.dispatchEvent(new window.Event('input', { bubbles: true }));
+        flushRaf();
+        expect(canvasUpdates).toHaveLength(1);
+        expect(canvasUpdates[0].opts).toEqual({ scrubbing: true });
+        expect(cursorBefore.getAttribute('x1')).toBe('48.0');
+        expect(cursorBefore.getAttribute('x2')).toBe('48.0');
+
+        await vi.advanceTimersByTimeAsync(200);
+        expect(canvasUpdates).toHaveLength(2);
+        expect(canvasUpdates[1].opts).toEqual({ scrubbing: false });
+        expect(canvasUpdates[1].data.peak_temp_c).toBe(25.0);
+        expect(innerHtmlWrites).toBe(0);
+
+        // Slider 'change' cancels pending rAF and settles immediately
+        canvasUpdates.length = 0;
+        range.value = '2';
+        range.dispatchEvent(new window.Event('input', { bubbles: true }));
+        expect(rafQueue.size).toBe(1);
+        range.dispatchEvent(new window.Event('change', { bubbles: true }));
+        expect(rafQueue.size).toBe(0);
+        expect(canvasUpdates).toHaveLength(1);
+        expect(canvasUpdates[0].opts).toEqual({ scrubbing: false });
+        expect(canvasUpdates[0].data.peak_temp_c).toBe(44.1);
+        expect(cursorBefore.getAttribute('x1')).toBe('612.0');
+        expect(cursorBefore.getAttribute('x2')).toBe('612.0');
+        expect(innerHtmlWrites).toBe(0);
+      } finally {
+        delete tableEl.innerHTML;
+      }
+    } finally {
+      vi.stubGlobal('requestAnimationFrame', origRaf);
+      vi.stubGlobal('cancelAnimationFrame', origCaf);
+      vi.useRealTimers();
+    }
+  });
+
+  test('playback stop settles canvas, SVG click scrubs in place, missing SVG falls back to rank(), and mode switch / pagehide cancel timers', async () => {
+    const { canvasUpdates } = await setupTransientHarness('board-tr-scrub-2');
+
+    const rafQueue = new Map();
+    let nextRafId = 1;
+    const origRaf = window.requestAnimationFrame;
+    const origCaf = window.cancelAnimationFrame;
+    vi.useFakeTimers();
+    vi.stubGlobal('requestAnimationFrame', vi.fn(cb => {
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
+    }));
+    vi.stubGlobal('cancelAnimationFrame', vi.fn(id => {
+      rafQueue.delete(id);
+    }));
+    try {
+      find('#thMode').value = 'transient';
+      find('#thMode').dispatchEvent(new window.Event('change', { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(400);
+
+      const svgBefore = find('#thTable svg.th-transient-svg');
+      const cursorBefore = svgBefore?.querySelector('.th-transient-cursor');
+      expect(svgBefore).toBeTruthy();
+      expect(cursorBefore).toBeTruthy();
+
+      // 1. Playback loop + pause leaves canvas in settled full-res state
+      const playBtn = find('#thScrubPlay');
+      canvasUpdates.length = 0;
+      playBtn.click();
+      expect(playBtn.getAttribute('aria-pressed')).toBe('true');
+      await vi.advanceTimersByTimeAsync(450);
+      expect(canvasUpdates.length).toBeGreaterThanOrEqual(1);
+      expect(canvasUpdates.at(-1).opts).toEqual({ scrubbing: false });
+
+      canvasUpdates.length = 0;
+      playBtn.click(); // pause -> stopScrubPlay()
+      expect(playBtn.getAttribute('aria-pressed')).toBe('false');
+      expect(canvasUpdates).toHaveLength(1);
+      expect(canvasUpdates[0].opts).toEqual({ scrubbing: false });
+      expect(find('#thTable svg.th-transient-svg')).toBe(svgBefore);
+
+      // 2. Click on transient SVG jumps to snapshot at full resolution and updates playhead in place
+      canvasUpdates.length = 0;
+      svgBefore.getBoundingClientRect = () => ({ left: 0, width: 640, top: 0, height: 136, right: 640, bottom: 136 });
+      svgBefore.dispatchEvent(new window.MouseEvent('click', { bubbles: true, clientX: 217 }));
+      expect(canvasUpdates).toHaveLength(1);
+      expect(canvasUpdates[0].opts).toEqual({ scrubbing: false });
+      expect(canvasUpdates[0].data.peak_temp_c).toBe(68.4);
+      expect(find('#thTable svg.th-transient-svg')).toBe(svgBefore);
+      expect(cursorBefore.getAttribute('x1')).toBe('217.2');
+
+      // 3. Fallback to full rank() when transient SVG is missing
+      find('#thTable').innerHTML = '';
+      const range = find('#thScrubRange');
+      range.value = '0';
+      range.dispatchEvent(new window.Event('change', { bubbles: true }));
+      const rebuiltSvg = find('#thTable svg.th-transient-svg');
+      expect(rebuiltSvg).toBeTruthy();
+      expect(rebuiltSvg).not.toBe(svgBefore);
+      expect(rebuiltSvg.querySelector('.th-transient-cursor')?.getAttribute('x1')).toBe('48.0');
+
+      // 4. Mode switch cancels pending scrub rAF and settle timer
+      canvasUpdates.length = 0;
+      range.value = '1';
+      range.dispatchEvent(new window.Event('input', { bubbles: true }));
+      expect(rafQueue.size).toBe(1);
+      find('#thMode').value = 'steady';
+      find('#thMode').dispatchEvent(new window.Event('change', { bubbles: true }));
+      expect(rafQueue.size).toBe(0);
+
+      // 5. pagehide cancels pending scrub rAF and settle timer without throwing
+      find('#thMode').value = 'transient';
+      find('#thMode').dispatchEvent(new window.Event('change', { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(400);
+      canvasUpdates.length = 0;
+      range.value = '1';
+      range.dispatchEvent(new window.Event('input', { bubbles: true }));
+      expect(rafQueue.size).toBe(1);
+      window.dispatchEvent(new window.Event('pagehide'));
+      expect(rafQueue.size).toBe(0);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(canvasUpdates).toHaveLength(0);
+    } finally {
+      vi.stubGlobal('requestAnimationFrame', origRaf);
+      vi.stubGlobal('cancelAnimationFrame', origCaf);
+      vi.useRealTimers();
+    }
+  });
+
   test('pad_heat_only preserves waveforms and presets/custom selections propagate transient.waveform and joule_waveform when DC Joule is active', async () => {
     const { calls } = await setupTransientHarness('board-tr-3');
 
@@ -323,10 +540,12 @@ describe('thermal transient mode, waveforms, and scrubber', () => {
 
       const jouleCb = find('#thJoule');
       expect(jouleCb).toBeTruthy();
-      const curInput = find('#thCurrent');
-      if (curInput) curInput.value = '5';
       jouleCb.checked = true;
       jouleCb.dispatchEvent(new window.Event('change', { bubbles: true }));
+      const curInput = find('[data-rail-current="VCC"]');
+      expect(curInput).toBeTruthy();
+      curInput.value = '5';
+      curInput.dispatchEvent(new window.Event('change', { bubbles: true }));
 
       // Switch to transient mode and apply cooldown preset
       find('#thMode').value = 'transient';
@@ -814,14 +1033,15 @@ describe('thermal result context and race cancellation', () => {
     expect(find('#thForcedH').textContent).toContain('30.0');
     find('#thBaseline').click();
 
-    find('#thLoopGnd').click();
-    editChange('#thCurrent', '0.6');
+    find('[data-rail-gnd="+5V"]').click();
+    editChange('[data-rail-current="+5V"]', '0.6');
     find('#thJoule').click();
     selectRail('3V3');
     find('#thJoule').click();
+    find('[data-rail-gnd="3V3"]').click();
     expect(calls).toHaveLength(2);
-    expect(find('#thNet').textContent).toBe('3V3');
-    expect(find('#thCurrent').value).toBe('0.1');
+    expect(find('[data-rail-enable="3V3"]').checked).toBe(true);
+    expect(find('[data-rail-current="3V3"]').value).toBe('0.1');
     expect(find('#thMetrics').textContent).toContain('上次结果 · 待重算');
     expect(find('#thDrop').textContent).toBe('上次结果 · +5V · 压降 2.200 mV · 焦耳热 0.400 mW');
     expect(find('#thBalance').textContent).toContain('+5V · 0.3 A · 含地回流');

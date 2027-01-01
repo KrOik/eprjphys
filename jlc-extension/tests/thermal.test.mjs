@@ -284,19 +284,18 @@ test('thermal study preserves manual heatsink Rth, respects autoSolve on rail sw
   find('#thAutoSolve').dispatchEvent(new Event('change', { bubbles: true }));
   find('#thJoule').checked = true;
   find('#thJoule').dispatchEvent(new Event('change', { bubbles: true }));
-  expect(find('#thPorts').textContent).toBe('自动识别供电端和负载端');
-  expect(find('#thCurrent').value).toBe('');
-  expect(find('#thCurrentSource').textContent).toContain('压力测试 2.5 A（未代入）');
+  expect(find('[data-rail-net="VCC"] .th-rail-name').title).toContain('自动识别供电端和负载端');
+  expect(find('[data-rail-current="VCC"]').value).toBe('');
+  expect(find('[data-rail-net="VCC"] .th-rail-name').title).toContain('压力测试 2.5 A（未代入）');
   expect(find('#thUseSuggested').hidden).toBe(false);
   find('#thUseSuggested').click();
-  expect(find('#thCurrent').value).toBe('0.033');
-  expect(find('#thCurrentSource').textContent).toContain('采用估算工作电流');
+  expect(find('[data-rail-current="VCC"]').value).toBe('0.033');
   const countBeforeSwitch = solveReqs.length;
   find('#railSelect').value = 'V3V3';
   find('#inputCurrent').value = '1.2';
   ThermalStudy.sync();
   expect(solveReqs.length).toBe(countBeforeSwitch);
-  expect(find('#thCurrent').value).toBe('0.04');
+  expect(find('[data-rail-current="V3V3"]').value).toBe('0.04');
 
   // Low #2 & Round 2 #1/#2: Forced convection with manual h_conv override allows wind = 0 and empty wind -> null,
   // and sends explicit null for cleared optional overrides so backend intent thermal_env is not re-injected.
@@ -313,6 +312,8 @@ test('thermal study preserves manual heatsink Rth, respects autoSolve on rail sw
   await vi.waitFor(() => expect(find('#thSolve').disabled).toBe(false));
   expect(solveReqs.at(-1).h_conv_top_w_per_m2k).toBe(25);
   expect(solveReqs.at(-1)).toMatchObject({current_a:0.04,net:'V3V3'});
+  expect(solveReqs.at(-1).joule_rails).toHaveLength(1);
+  expect(solveReqs.at(-1).joule_rails[0]).toMatchObject({current_a:0.04,net:'V3V3'});
   expect(solveReqs.at(-1).h_conv_bottom_w_per_m2k).toBeNull();
   expect(solveReqs.at(-1).airflow_char_length_mm).toBeNull();
   expect(solveReqs.at(-1).connector_conductance_w_per_k).toBeNull();
@@ -326,17 +327,19 @@ test('thermal study preserves manual heatsink Rth, respects autoSolve on rail sw
   expect(solveReqs.at(-1).airflow).toBeNull();
 
   // DC stress edits are independent of thermal currents, including while Joule heat is off.
-  find('#thCurrent').value = '9.9';
-  find('#thCurrent').dispatchEvent(new Event('change', { bubbles: true }));
+  find('[data-rail-current="V3V3"]').value = '9.9';
+  find('[data-rail-current="V3V3"]').dispatchEvent(new Event('change', { bubbles: true }));
   find('#thJoule').checked = false;
   find('#thJoule').dispatchEvent(new Event('change', { bubbles: true }));
   find('#inputCurrent').value = '3.3';
   find('#inputCurrent').dispatchEvent(new Event('change', { bubbles: true }));
-  expect(find('#thCurrent').value).toBe('9.9');
+  find('#thJoule').checked = true;
+  find('#thJoule').dispatchEvent(new Event('change', { bubbles: true }));
+  expect(find('[data-rail-current="V3V3"]').value).toBe('9.9');
   find('#railSelect').value = 'VCC';
   find('#inputCurrent').value = '4.4';
   ThermalStudy.sync();
-  expect(find('#thCurrent').value).toBe('0.033');
+  expect(find('[data-rail-current="VCC"]').value).toBe('0.033');
 });
 
 async function stagedPanel(token, powerBasis='') {

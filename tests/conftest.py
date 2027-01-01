@@ -159,6 +159,9 @@ def pytest_collection_modifyitems(
                     required = analysis.required_tiers_for(_item_qualname(item))
                     if not required:
                         item.add_marker(pytest.mark.unit)
+                    else:
+                        for tier in sorted(required):
+                            item.add_marker(getattr(pytest.mark, tier))
                 else:
                     item.add_marker(pytest.mark.unit)
 

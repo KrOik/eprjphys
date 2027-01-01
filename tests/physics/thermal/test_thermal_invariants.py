@@ -22,7 +22,7 @@ from eprjphys.core.ir import (
     Via,
 )
 from eprjphys.core.units import oz_to_m
-from eprjphys.server import thermal_feedback
+from eprjphys.orchestration import thermal_feedback
 from eprjphys.solvers import (
     IPC2152_TEST_BOARD_PROPS,
     IPC2152_TEST_BOARD_THICKNESS_MM,

@@ -473,6 +473,317 @@
       ctx.restore();
     }
 
+    const CURRENT_VECTOR_LIMITS = { minPitch: 26, maxPitch: 64, maxCount: 960 };
+    const CURRENT_VECTOR_TOOLTIP_ENABLED = '叠加显示缩放自适应 DC 电流流向矢量箭头';
+    const CURRENT_VECTOR_TOOLTIP_MISSING = '当前热图快照不含电流矢量数据，请重新运行 DC IR 检查';
+    const vectorPeakCache = new WeakMap();
+    let vectorScratchCanvas = null;
+
+    function getVectorPeakMagnitude(hm) {
+      if (!hm || !Array.isArray(hm.jx_a_mm2) || !Array.isArray(hm.jy_a_mm2)) return 0;
+      const nx = Number(hm.nx) || 0;
+      const ny = Number(hm.ny) || 0;
+      const expected = nx * ny;
+      if (expected <= 0 || hm.jx_a_mm2.length !== expected || hm.jy_a_mm2.length !== expected) return 0;
+      const cached = vectorPeakCache.get(hm.jx_a_mm2);
+      if (cached && cached.jy === hm.jy_a_mm2 && cached.len === expected) return cached.peak;
+      let peak = 0;
+      const jx = hm.jx_a_mm2;
+      const jy = hm.jy_a_mm2;
+      for (let i = 0; i < expected; i += 1) {
+        const vx = jx[i];
+        const vy = jy[i];
+        if (vx == null || vy == null) continue;
+        const mag = Math.hypot(vx, vy);
+        if (Number.isFinite(mag) && mag > peak) peak = mag;
+      }
+      vectorPeakCache.set(hm.jx_a_mm2, { jy: hm.jy_a_mm2, len: expected, peak });
+      return peak;
+    }
+
+    function hasCurrentVectorData(hm) {
+      return getVectorPeakMagnitude(hm) > 1e-12;
+    }
+
+    function syncCurrentVectorsToggle(hm) {
+      const chk = /** @type {HTMLInputElement|null} */ (typeof $ === 'function' ? $('chkCurrentVectors') : null);
+      if (!chk) return false;
+      const lbl = (typeof $ === 'function' ? $('lblCurrentVectors') : null) || chk.closest?.('label') || null;
+      const available = hasCurrentVectorData(hm);
+      const legacyMissing = Boolean(hm) && !available;
+      chk.disabled = !available;
+      const tip = legacyMissing ? CURRENT_VECTOR_TOOLTIP_MISSING : CURRENT_VECTOR_TOOLTIP_ENABLED;
+      chk.title = tip;
+      if (lbl) {
+        lbl.title = tip;
+        lbl.classList?.toggle('is-disabled', !available);
+      }
+      return available;
+    }
+
+    function computeCurrentVectorPitch(width, height, hm, scale) {
+      const { minPitch, maxPitch, maxCount } = CURRENT_VECTOR_LIMITS;
+      const dx = Number(hm && hm.dx_mm) || 0.5;
+      const dy = Number(hm && hm.dy_mm) || dx;
+      const stepMm = Math.max(0.45, Math.max(dx, dy) / 2);
+      const pitch = Math.max(minPitch, Math.min(maxPitch, stepMm * scale));
+      const safeH = Math.max(1, height);
+      const cols = Math.max(1, Math.min(maxCount, Math.round(Math.sqrt(maxCount * width / safeH))));
+      const rows = Math.max(1, Math.floor(maxCount / cols));
+      return Math.max(pitch, Math.ceil(width / cols), Math.ceil(height / rows));
+    }
+
+    function sampleVectorGrid(arr, nx, ny, gx, gy) {
+      if (typeof PcbCanvasEngine !== 'undefined' && PcbCanvasEngine && typeof PcbCanvasEngine.sampleScalar === 'function') {
+        return PcbCanvasEngine.sampleScalar(arr, nx, ny, gx, gy);
+      }
+      const col = Math.floor(gx + 0.5);
+      const row = Math.floor(gy + 0.5);
+      if (col < 0 || row < 0 || col >= nx || row >= ny) return NaN;
+      const v = arr[row * nx + col];
+      return v == null ? NaN : Number(v);
+    }
+
+    function sampleCurrentVectorAt(hm, xMm, yMm) {
+      if (!hasCurrentVectorData(hm)) return null;
+      const [ox, oy] = hm.origin_mm || [0, 0];
+      const dx = Number(hm.dx_mm);
+      const dy = Number(hm.dy_mm || hm.dx_mm);
+      if (!(dx > 0) || !(dy > 0)) return null;
+      const gx = (xMm - ox) / dx - 0.5;
+      const gy = (yMm - oy) / dy - 0.5;
+      if (gx < -0.5 || gy < -0.5 || gx >= hm.nx - 0.5 || gy >= hm.ny - 0.5) return null;
+      const jx = sampleVectorGrid(hm.jx_a_mm2, hm.nx, hm.ny, gx, gy);
+      const jy = sampleVectorGrid(hm.jy_a_mm2, hm.nx, hm.ny, gx, gy);
+      if (!Number.isFinite(jx) || !Number.isFinite(jy)) return null;
+      const mag = Math.hypot(jx, jy);
+      if (!(mag > 1e-9)) return null;
+      return { jx, jy, mag, angleDeg: Math.atan2(jy, jx) * (180 / Math.PI) };
+    }
+
+    function drawCurrentVectorsOverlay(canvas, engine, hm, _theme) {
+      const chk = /** @type {HTMLInputElement|null} */ (typeof $ === 'function' ? $('chkCurrentVectors') : null);
+      if (!chk || !chk.checked || chk.disabled) return 0;
+      if (!canvas || !engine || !hasCurrentVectorData(hm)) return 0;
+      const vp = engine.viewport;
+      if (!vp || !(vp.width > 0) || !(vp.height > 0)) return 0;
+      const width = vp.width;
+      const height = vp.height;
+      const dpr = vp.dpr || 1;
+      const scale = engine.cam && engine.cam.scale;
+      if (!(scale > 0)) return 0;
+
+      const [ox, oy] = hm.origin_mm || [0, 0];
+      const dxMm = Number(hm.dx_mm);
+      const dyMm = Number(hm.dy_mm || hm.dx_mm);
+      if (!(dxMm > 0) || !(dyMm > 0)) return 0;
+      const [left, bottom] = engine.worldToScreen(ox, oy);
+      const sx = dxMm * scale;
+      const sy = dyMm * scale;
+      if (!(sx > 0) || !(sy > 0)) return 0;
+
+      const jMax = getVectorPeakMagnitude(hm);
+      if (!(jMax > 1e-12)) return 0;
+
+      const pitch = computeCurrentVectorPitch(width, height, hm, scale);
+      const mask = typeof engine.getCopperMask === 'function' ? engine.getCopperMask() : null;
+      const maskSample = mask && typeof engine.copperMaskSample === 'function'
+        ? engine.copperMaskSample()
+        : null;
+      let coverage = null;
+
+      const isCopperSite = (x, y) => {
+        if (x < 0 || y < 0 || x >= width || y >= height) return false;
+        const col = Math.floor((x - left) / sx);
+        const row = Math.floor((bottom - y) / sy);
+        if (col < 0 || row < 0 || col >= hm.nx || row >= hm.ny) return false;
+        const idx = row * hm.nx + col;
+        if (hm.jx_a_mm2[idx] == null || hm.jy_a_mm2[idx] == null) return false;
+        if (!mask) return true;
+        if (maskSample) {
+          const mx = Math.floor((x / width) * maskSample.width);
+          const my = Math.floor((y / height) * maskSample.height);
+          if (mx < 0 || my < 0 || mx >= maskSample.width || my >= maskSample.height) return false;
+          return maskSample.data[((my * maskSample.width + mx) << 2) + 3] > 100;
+        }
+        if (typeof engine.isCopperAt === 'function') {
+          return engine.isCopperAt(x, y);
+        }
+        if (!coverage && typeof engine.copperPixels === 'function') coverage = engine.copperPixels();
+        if (!coverage) return true;
+        const px = Math.floor(x * dpr);
+        const py = Math.floor(y * dpr);
+        if (px < 0 || py < 0 || px >= mask.width || py >= mask.height) return false;
+        const offset = 4 * (py * mask.width + px) + 3;
+        return offset >= 0 && offset < coverage.length && coverage[offset] > 100;
+      };
+
+      // Anchor the sampling lattice to board coordinates so panning never shifts sites.
+      const first = (start, span) => {
+        const center = start + Math.min(pitch, span) / 2;
+        return center + pitch * Math.max(0, Math.ceil(-center / pitch));
+      };
+      const x0 = first(left, hm.nx * sx);
+      const y0 = first(bottom - hm.ny * sy, hm.ny * sy);
+      const xMax = Math.min(width, left + hm.nx * sx);
+      const yMax = Math.min(height, bottom);
+
+      // Bucket arrows into 3 magnitude tiers so high-current paths stand out cleanly at 60 FPS.
+      const tiers = [
+        { alpha: 0.64, strokeW: 1.35, items: [] },
+        { alpha: 0.84, strokeW: 1.75, items: [] },
+        { alpha: 0.98, strokeW: 2.25, items: [] },
+      ];
+      let drawnCount = 0;
+
+      for (let y = y0; y < yMax && drawnCount < CURRENT_VECTOR_LIMITS.maxCount; y += pitch) {
+        for (let x = x0; x < xMax && drawnCount < CURRENT_VECTOR_LIMITS.maxCount; x += pitch) {
+          if (!isCopperSite(x, y)) continue;
+          const gx = (x - left) / sx - 0.5;
+          const gy = (bottom - y) / sy - 0.5;
+          const jx = sampleVectorGrid(hm.jx_a_mm2, hm.nx, hm.ny, gx, gy);
+          const jy = sampleVectorGrid(hm.jy_a_mm2, hm.nx, hm.ny, gx, gy);
+          if (!Number.isFinite(jx) || !Number.isFinite(jy)) continue;
+          const mag = Math.hypot(jx, jy);
+          if (!(mag > 1e-12)) continue;
+          const strength = Math.cbrt(mag / jMax);
+          if (!(strength > 0.036)) continue;
+          // Screen Y points down while board Y points up.
+          const u = jx / mag;
+          const v = -jy / mag;
+          const length = Math.min(pitch * 0.78, 28) * (0.45 + 0.55 * Math.min(1, strength));
+          const tierIdx = strength >= 0.72 ? 2 : strength >= 0.45 ? 1 : 0;
+          tiers[tierIdx].items.push(x, y, u, v, length);
+          drawnCount += 1;
+        }
+      }
+
+      if (drawnCount === 0) return 0;
+
+      const mainCtx = canvas.getContext('2d');
+      if (!mainCtx) return 0;
+
+      // Render onto a reusable offscreen scratch canvas when copper masking is active so
+      // destination-in clips only the vector arrows without erasing the board background.
+      let targetCtx = mainCtx;
+      let useScratch = false;
+      if (mask && typeof document !== 'undefined' && typeof document.createElement === 'function') {
+        if (!vectorScratchCanvas) vectorScratchCanvas = document.createElement('canvas');
+        const cw = Math.max(1, canvas.width || Math.round(width * dpr));
+        const ch = Math.max(1, canvas.height || Math.round(height * dpr));
+        if (vectorScratchCanvas.width !== cw) vectorScratchCanvas.width = cw;
+        if (vectorScratchCanvas.height !== ch) vectorScratchCanvas.height = ch;
+        const sctx = vectorScratchCanvas.getContext('2d');
+        if (sctx) {
+          sctx.setTransform(1, 0, 0, 1, 0, 0);
+          sctx.clearRect(0, 0, cw, ch);
+          targetCtx = sctx;
+          useScratch = true;
+        }
+      }
+
+      targetCtx.save();
+      targetCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      targetCtx.lineCap = 'round';
+      targetCtx.lineJoin = 'round';
+
+      for (let t = 0; t < tiers.length; t += 1) {
+        const tier = tiers[t];
+        const items = tier.items;
+        if (!items.length) continue;
+
+        // Pass 1: subtle dark halo for legibility over bright yellow/red hotspots.
+        targetCtx.globalAlpha = tier.alpha * 0.65;
+        targetCtx.strokeStyle = 'rgba(15, 23, 42, 0.72)';
+        targetCtx.lineWidth = tier.strokeW + 1.6;
+        targetCtx.beginPath();
+        for (let i = 0; i < items.length; i += 5) {
+          const cx = items[i];
+          const cy = items[i + 1];
+          const u = items[i + 2];
+          const v = items[i + 3];
+          const len = items[i + 4];
+          const half = len * 0.5;
+          const tipX = cx + u * half;
+          const tipY = cy + v * half;
+          const tailX = cx - u * half;
+          const tailY = cy - v * half;
+          const head = Math.min(len * 0.42, 6.2);
+          const wing = head * 0.52;
+          const baseX = tipX - u * head;
+          const baseY = tipY - v * head;
+          targetCtx.moveTo(tailX, tailY);
+          targetCtx.lineTo(tipX, tipY);
+          targetCtx.moveTo(baseX - v * wing, baseY + u * wing);
+          targetCtx.lineTo(tipX, tipY);
+          targetCtx.lineTo(baseX + v * wing, baseY - u * wing);
+        }
+        targetCtx.stroke();
+
+        // Pass 2: crisp white shaft and filled arrowhead.
+        targetCtx.globalAlpha = tier.alpha;
+        targetCtx.strokeStyle = '#ffffff';
+        targetCtx.fillStyle = '#ffffff';
+        targetCtx.lineWidth = tier.strokeW;
+        targetCtx.beginPath();
+        for (let i = 0; i < items.length; i += 5) {
+          const cx = items[i];
+          const cy = items[i + 1];
+          const u = items[i + 2];
+          const v = items[i + 3];
+          const len = items[i + 4];
+          const half = len * 0.5;
+          const head = Math.min(len * 0.42, 6.2);
+          const tipX = cx + u * half;
+          const tipY = cy + v * half;
+          const tailX = cx - u * half;
+          const tailY = cy - v * half;
+          targetCtx.moveTo(tailX, tailY);
+          targetCtx.lineTo(tipX - u * (head * 0.7), tipY - v * (head * 0.7));
+        }
+        targetCtx.stroke();
+
+        targetCtx.beginPath();
+        for (let i = 0; i < items.length; i += 5) {
+          const cx = items[i];
+          const cy = items[i + 1];
+          const u = items[i + 2];
+          const v = items[i + 3];
+          const len = items[i + 4];
+          const half = len * 0.5;
+          const head = Math.min(len * 0.42, 6.2);
+          const wing = head * 0.54;
+          const tipX = cx + u * half;
+          const tipY = cy + v * half;
+          const baseX = tipX - u * head;
+          const baseY = tipY - v * head;
+          targetCtx.moveTo(tipX, tipY);
+          targetCtx.lineTo(baseX - v * wing, baseY + u * wing);
+          targetCtx.lineTo(baseX + v * wing, baseY - u * wing);
+          targetCtx.closePath();
+        }
+        targetCtx.fill();
+      }
+
+      targetCtx.restore();
+
+      if (useScratch && vectorScratchCanvas) {
+        targetCtx.save();
+        targetCtx.setTransform(1, 0, 0, 1, 0, 0);
+        targetCtx.globalCompositeOperation = 'destination-in';
+        targetCtx.globalAlpha = 1;
+        targetCtx.drawImage(mask, 0, 0, vectorScratchCanvas.width, vectorScratchCanvas.height);
+        targetCtx.restore();
+
+        mainCtx.save();
+        mainCtx.setTransform(1, 0, 0, 1, 0, 0);
+        mainCtx.drawImage(vectorScratchCanvas, 0, 0);
+        mainCtx.restore();
+      }
+
+      return drawnCount;
+    }
+
     return {
       readEdsToken,
       layerNamesMatch,
@@ -481,5 +792,11 @@
       isLayoutPitfallFinding,
       getSelectedLayoutFinding,
       drawLayoutFindingOverlay,
+      CURRENT_VECTOR_LIMITS,
+      hasCurrentVectorData,
+      syncCurrentVectorsToggle,
+      computeCurrentVectorPitch,
+      sampleCurrentVectorAt,
+      drawCurrentVectorsOverlay,
     };
   })();

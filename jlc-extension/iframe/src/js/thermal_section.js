@@ -6,14 +6,18 @@
 
     let open = false;
     let mode = '2d';
-    let nSamples = 64;
+    let nSamples = clamp(Math.round(Number(cfg.nSamples) || 64), 2, 512);
     let result = null;
     let activeLayer = '';
     let measurement = null;
     let pins = [];
     let scaleLow = 25;
     let scaleHigh = 85;
+    let colorRamp = 'physics_heat';
     let lastSlice = null;
+    let serverSliceKey = '';
+    let serverSlice = null;
+    let serverFetchSeq = 0;
 
     function resolveLayerZ(resultObj, fieldObj, idx, total) {
       if (fieldObj && Number.isFinite(Number(fieldObj.z_mm))) {
@@ -42,6 +46,9 @@
       const ny = Number(res.ny);
       if (!(nx > 0) || !(ny > 0)) return null;
       if (xMm < ox || xMm > ox + nx * dx || yMm < oy || yMm > oy + ny * dx) return null;
+      if (typeof cfg.isPointOnBoard === 'function' && !cfg.isPointOnBoard(xMm, yMm)) {
+        return null;
+      }
       const v = PcbCanvasEngine.sampleScalar(
         fieldArr,
         nx,
@@ -50,6 +57,76 @@
         (yMm - oy) / dx - 0.5,
       );
       return Number.isFinite(v) ? v : null;
+    }
+
+    function normalizeServerSlice(raw, aPt, bPt) {
+      if (!raw || !Array.isArray(raw.s_mm) || !Array.isArray(raw.layers) || !raw.layers.length) return null;
+      const n = raw.s_mm.length;
+      const x0 = Number(aPt.xMm);
+      const y0 = Number(aPt.yMm);
+      const x1 = Number(bPt.xMm);
+      const y1 = Number(bPt.yMm);
+      const xMm = [];
+      const yMm = [];
+      for (let k = 0; k < n; k += 1) {
+        const u = n > 1 ? k / (n - 1) : 0;
+        xMm.push(x0 + (x1 - x0) * u);
+        yMm.push(y0 + (y1 - y0) * u);
+      }
+      const layers = raw.layers.map((l, idx) => ({
+        layer: String(l.layer || ('L' + (idx + 1))),
+        zMm: Number(l.z_mm),
+        tempC: Array.isArray(l.temp_c) ? l.temp_c.map(v => (v !== null && Number.isFinite(Number(v)) ? Number(v) : null)) : [],
+      }));
+      const solids = Array.isArray(raw.solids) ? raw.solids : [];
+      return {
+        sMm: raw.s_mm.map(Number),
+        xMm,
+        yMm,
+        lengthMm: Number(raw.length_mm) || Math.hypot(x1 - x0, y1 - y0),
+        nSamples: n,
+        layers,
+        solids,
+        minTempC: raw.min_temp_c !== null && Number.isFinite(Number(raw.min_temp_c)) ? Number(raw.min_temp_c) : null,
+        maxTempC: raw.max_temp_c !== null && Number.isFinite(Number(raw.max_temp_c)) ? Number(raw.max_temp_c) : null,
+        source: 'server',
+      };
+    }
+
+    function maybeFetchServerSlice(res, aPt, bPt, count) {
+      if (typeof cfg.fetchServerCrossSection !== 'function' || !res || !aPt || !bPt) return;
+      const has3d = Array.isArray(res.solid_voxels) && res.solid_voxels.length > 0;
+      if (!has3d && !cfg.preferServerCrossSection) return;
+      const snapIdx = Number.isInteger(res._snapshot_index) ? res._snapshot_index : '';
+      const key = [
+        res.volume_key || '',
+        snapIdx,
+        Number(aPt.xMm).toFixed(3),
+        Number(aPt.yMm).toFixed(3),
+        Number(bPt.xMm).toFixed(3),
+        Number(bPt.yMm).toFixed(3),
+        count,
+      ].join('|');
+      if (key === serverSliceKey) return;
+      serverSliceKey = key;
+      serverSlice = null;
+      const seq = ++serverFetchSeq;
+      Promise.resolve(cfg.fetchServerCrossSection({
+        x0_mm: Number(aPt.xMm),
+        y0_mm: Number(aPt.yMm),
+        x1_mm: Number(bPt.xMm),
+        y1_mm: Number(bPt.yMm),
+        n_samples: count,
+        volume_key: res.volume_key || undefined,
+        snapshot_index: Number.isInteger(res._snapshot_index) ? res._snapshot_index : undefined,
+      })).then(raw => {
+        if (seq !== serverFetchSeq || key !== serverSliceKey) return;
+        const norm = normalizeServerSlice(raw, aPt, bPt);
+        if (norm) {
+          serverSlice = norm;
+          draw();
+        }
+      }).catch(() => {});
     }
 
     function computeSliceData(res, aPt, bPt, count) {
@@ -131,7 +208,13 @@
 
     function thermalRgb(tNorm) {
       const t = clamp(tNorm, 0, 1);
-      // Smooth perceptually legible thermal ramp (deep indigo -> crimson -> amber -> pale yellow)
+      if (typeof PcbCanvasEngine !== 'undefined' && PcbCanvasEngine && typeof PcbCanvasEngine.getScalarPalette === 'function') {
+        const pal = PcbCanvasEngine.getScalarPalette(colorRamp || 'physics_heat');
+        if (pal && typeof pal.sample === 'function') {
+          const rgb = pal.sample(t);
+          return 'rgb(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ')';
+        }
+      }
       const stops = [
         [0.0, 24, 34, 88],
         [0.25, 114, 38, 128],
@@ -213,7 +296,12 @@
       const metaEl = $('thSectionMeta');
       const exportBtn = /** @type {HTMLButtonElement | null} */ ($('thSectionExportCsv'));
       const hasSegment = Boolean(measurement && measurement.a && measurement.b && result && Array.isArray(result.fields) && result.fields.length);
-      lastSlice = hasSegment ? computeSliceData(result, measurement.a, measurement.b, nSamples) : null;
+      if (hasSegment && open) {
+        maybeFetchServerSlice(result, measurement.a, measurement.b, nSamples);
+      }
+      lastSlice = hasSegment
+        ? (serverSlice && serverSlice.nSamples === nSamples ? serverSlice : computeSliceData(result, measurement.a, measurement.b, nSamples))
+        : null;
 
       if (exportBtn) {
         exportBtn.disabled = !lastSlice;
@@ -406,6 +494,17 @@
       const b2 = $('thSectionMode2d');
       if (b1) b1.setAttribute('aria-pressed', String(mode === '1d'));
       if (b2) b2.setAttribute('aria-pressed', String(mode === '2d'));
+      const sampEl = /** @type {HTMLSelectElement | null} */ ($('thSectionSamples'));
+      if (sampEl) sampEl.value = String(nSamples);
+    }
+
+    function setSamples(nextCount) {
+      nSamples = clamp(Math.round(Number(nextCount) || 64), 2, 512);
+      serverSliceKey = '';
+      serverSlice = null;
+      syncControls();
+      draw();
+      return nSamples;
     }
 
     function setOpen(next) {
@@ -456,6 +555,10 @@
       if (expBtn) {
         expBtn.onclick = () => exportCsv();
       }
+      const sampEl = /** @type {HTMLSelectElement | null} */ ($('thSectionSamples'));
+      if (sampEl) {
+        sampEl.onchange = () => setSamples(Number(sampEl.value));
+      }
       syncControls();
     }
 
@@ -464,20 +567,29 @@
     return {
       isOpen: () => open,
       getMode: () => mode,
+      getSamples: () => nSamples,
       setOpen,
       setMode,
+      setSamples,
       computeSliceData,
       buildCsv,
       exportCsv,
       getLastSlice: () => lastSlice,
       update(next) {
         const s = next || {};
-        if ('result' in s) result = s.result;
+        if ('result' in s) {
+          if (result !== s.result) {
+            serverSliceKey = '';
+            serverSlice = null;
+          }
+          result = s.result;
+        }
         if ('activeLayer' in s) activeLayer = s.activeLayer || '';
         if ('measurement' in s) measurement = s.measurement || null;
         if ('pins' in s) pins = Array.isArray(s.pins) ? s.pins : [];
         if (Number.isFinite(s.scaleLow)) scaleLow = s.scaleLow;
         if (Number.isFinite(s.scaleHigh)) scaleHigh = s.scaleHigh;
+        if (typeof s.colorRamp === 'string' && s.colorRamp) colorRamp = s.colorRamp;
         draw();
       },
       draw,
