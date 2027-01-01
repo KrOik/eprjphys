@@ -303,6 +303,7 @@
       <div class="canvas-toolbar" id="pcbCanvasToolbar">
         <button id="btnCanvasFit" class="btn btn-xs" type="button" title="重置缩放并适配整板视图">适配视图</button>
         <button id="btnCanvasProbe" class="btn btn-xs" type="button" aria-pressed="false" title="启用/关闭两点差分探针与测距 (快捷键 M)">差分探针 (M)</button>
+        <button id="btnCanvasSearch" class="btn btn-xs canvas-search-btn" type="button" aria-haspopup="dialog" aria-expanded="false" title="查找元件或网络并缩放定位 (快捷键 Ctrl+F)">查找 (Ctrl+F)</button>
         <span class="v-sep v-sep-sm" aria-hidden="true"></span>
         <label class="check-wrap" title="叠加显示电热物理场分布">
           <input id="chkShowHeatmapOverlay" type="checkbox" checked />
@@ -312,6 +313,10 @@
         <label class="check-wrap" title="以当前色阶范围的 1/8 为间隔绘制等值线">
           <input id="chkFieldContours" type="checkbox" checked />
           <span>等值线</span>
+        </label>
+        <label id="lblCurrentVectors" class="check-wrap" title="叠加显示缩放自适应 DC 电流流向矢量箭头">
+          <input id="chkCurrentVectors" type="checkbox" />
+          <span>电流矢量</span>
         </label>
         <button id="btnPhyScale" class="btn btn-xs scale-pop-btn" type="button" aria-haspopup="dialog" aria-expanded="false" title="色阶范围、对数刻度、不透明度与配色方案">色阶<span class="scale-pop-badge" hidden></span></button>
         <label class="check-wrap" title="仅显示热点精算范围和编号，不改变求解精度">

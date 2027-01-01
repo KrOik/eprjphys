@@ -126,6 +126,12 @@
   width: 56px;
   accent-color: var(--accent);
 }
+.ws-rev-blink-hz {
+  font-size: var(--fs-meta);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
 
 /* Compact Layer Filter & Legend Strip (26px) */
 .ws-rev-filters {
@@ -975,4 +981,40 @@ body.wb-standard .ws-rev-adv-only {
   color: var(--text-primary);
   cursor: pointer;
 }
+
+/* ===== Schematic Diff Tab & Cross-Probing ===== */
+.ws-rev-sch-sheet {
+  width: auto;
+  min-width: 156px;
+  max-width: 240px;
+  height: var(--row-h-compact);
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-meta);
+}
+.ws-rev-sch-delta {
+  font-variant-numeric: tabular-nums;
+}
+.ws-rev-sch-match {
+  color: var(--text-secondary);
+}
+.ws-rev-sch-unplaced {
+  color: var(--text-muted, var(--text-secondary));
+  opacity: 0.72;
+}
+.ws-rev-sch-act-col,
+.ws-rev-sch-act-cell {
+  text-align: right;
+  white-space: nowrap;
+}
+.ws-rev-sch-locate {
+  height: var(--row-h-compact);
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+}
+.ws-rev-sch-locate:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
 

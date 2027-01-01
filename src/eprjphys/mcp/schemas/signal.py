@@ -400,7 +400,9 @@ class SignalIbisBoundaryRequest(BoardSourceMixin):
     board_source_alternatives = ("ibis_path", "ibis_text")
 
     net: str | None = Field(default=None, description="Net.")
-    ibis_path: str | None = Field(default=None, description=".ibs path.")
+    ibis_path: str | None = Field(
+        default=None, description=".ibs path.", json_schema_extra=path_extra()
+    )
     ibis_text: str | None = Field(default=None, description="IBIS text.")
     model_name: str | None = Field(default=None, description="Model name.")
     corners: list[Literal["min", "typ", "max"]] = Field(

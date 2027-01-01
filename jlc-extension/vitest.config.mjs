@@ -8,7 +8,7 @@ import ts from 'typescript';
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 const version = JSON.parse(read('extension.json')).version;
 // Expose private functions while retaining the whole closure and its original return value.
-function instrument(source, { private: names = [], enableWidening = false }) {
+function instrument(source, { private: names = [], enableWidening = false, emitHeader = true }) {
   const file = ts.createSourceFile('panel.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
   const found = new Set();
   const result = ts.transform(file, [context => {
@@ -25,8 +25,23 @@ function instrument(source, { private: names = [], enableWidening = false }) {
         const name = node.name.text;
         if (found.has(name)) throw Error('Ambiguous private helper ' + name);
         found.add(name);
-        return [node, f.createExpressionStatement(f.createAssignment(
+        const visited = ts.visitEachChild(node, visit, context);
+        return [visited, f.createExpressionStatement(f.createAssignment(
           f.createPropertyAccessExpression(f.createIdentifier('helpers'), name), f.createIdentifier(name)))];
+      }
+      if (ts.isVariableStatement(node)) {
+        const visited = ts.visitEachChild(node, visit, context);
+        const exports = [];
+        for (const decl of visited.declarationList.declarations) {
+          if (ts.isIdentifier(decl.name) && names.includes(decl.name.text)) {
+            const name = decl.name.text;
+            if (found.has(name)) throw Error('Ambiguous private helper ' + name);
+            found.add(name);
+            exports.push(f.createExpressionStatement(f.createAssignment(
+              f.createPropertyAccessExpression(f.createIdentifier('helpers'), name), f.createIdentifier(name))));
+          }
+        }
+        return exports.length ? [visited, ...exports] : visited;
       }
       return ts.visitEachChild(node, visit, context);
     }
@@ -34,7 +49,7 @@ function instrument(source, { private: names = [], enableWidening = false }) {
   }]);
   try {
     if (found.size !== names.length + Number(enableWidening)) throw Error('Missing test bindings for ' + names);
-    return 'export const helpers = {};\n' + ts.createPrinter().printFile(result.transformed[0]);
+    return (emitHeader ? 'export const helpers = {};\n' : '') + ts.createPrinter().printFile(result.transformed[0]);
   } finally {
     result.dispose();
   }
@@ -201,7 +216,10 @@ const groups = {
     files: ['core_state', 'store', 'components', 'term_help', 'pcb_canvas_palette', 'pcb_canvas_field',
       'pcb_canvas_render', 'pcb_canvas_engine', 'pcb_viewport', 'gnd_workbench_ports',
       'gnd_workbench_curves', 'gnd_workbench'],
-    exports: ['Bus', 'state', 'GndWorkbench'],
+    exports: ['Bus', 'state', 'EDS', 'GndWorkbench'],
+    privateByFile: {
+      gnd_workbench: ['gndState', 'toggleViaPlacement', 'renderPortList', 'renderCurveCards', 'renderKpis', 'runReturnStudyPreview'],
+    },
   },
   'panel:teardown-silkscreen': {
     files: ['core_state', 'store', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
@@ -212,11 +230,46 @@ const groups = {
   },
   'panel:teardown-filter': {
     files: ['core_state', 'store', 'filter_esd_calc', 'filter_workbench'],
-    exports: ['Bus', 'state', 'FilterWorkbench'],
+    exports: ['Bus', 'state', 'FilterEsdCalc', 'FilterWorkbench'],
+    private: ['buildMergedBoardSummary', 'readEsdInputsToState', 'renderEsdView'],
   },
   'panel:signoff': {
     files: ['core_state', 'store', 'core_theme', 'components', 'menu_button', 'router', 'vcs_client', 'waiver_popover', 'ws_signoff'],
     exports: ['state', 'Router', 'AppStore', 'Bus', 'EDS', 'WaiverPopover', 'WsSignoff'],
+  },
+  'panel:operating-point-signoff': {
+    files: [
+      'core_state', 'store', 'core_theme', 'components', 'menu_button', 'router',
+      'bridge_client', 'vcs_client', 'inspectable_items', 'physics_eda', 'waiver_popover', 'ws_signoff',
+    ],
+    exports: [
+      'state', 'Router', 'AppStore', 'Bus', 'EDS', 'WsSignoff',
+      'buildLoopbackFallbackOrigins', 'normalizeError', 'vcsSanitizeError',
+      'showBanner', 'clearRecoveredBanner', 'captureSignoffBinding',
+      'vcsRunCiPipeline', 'confirmSignoffExport', 'invalidateSignoff', 'selectedCheckStages',
+    ],
+    mocks: [
+      'bridgeRequest', 'showErrorBanner', 'canLocateBoardInEda',
+      'readEdaProjectContext', 'clearEdaHighlights', 'invokeHostLocate',
+    ],
+    privateByFile: { router: ['registry'] },
+  },
+  'panel:operating-point-analysis': {
+    files: ['core_state', 'physics_board', 'physics_intent', 'physics_analysis', 'physics_widen'],
+    exports: [
+      'state', 'syncDeclaredRailTotal', 'handleAnalyze', 'handleScanAllRails',
+      'applyPhysicsOperatingPoint', 'buildIntentPayloadForSave',
+    ],
+    mocks: ['applyAnalysisResult'],
+  },
+  'panel:p2-copy-layout': {
+    files: ['core_state', 'store', 'components', 'router', 'physics_patching', 'ws_versions', 'ws_analytics'],
+    exports: [
+      'state', 'Router', 'EDS', 'checkDisplayText', 'checkTargetLabel',
+      'updateStitchAutoHint', 'stitchPhysicsSummary',
+    ],
+    mocks: ['computeStitchFreqHint'],
+    privateByFile: { router: ['registry'] },
   },
   'panel:canvas-probe': {
     files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine', 'pcb_viewport'],
@@ -270,6 +323,19 @@ const groups = {
     files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine'],
     exports: ['PcbCanvasEngine'],
   },
+  'panel:dc-vectors': {
+    files: [
+      'core_state', 'store', 'components', 'router',
+      'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine',
+      'pcb_viewport', 'physics_heatmap_overlays', 'physics_heatmap', 'physics_standard',
+    ],
+    exports: [
+      'state', 'PcbCanvasEngine', 'PhysicsHeatmapOverlays', 'PhysicsPanel',
+      'samplePcbViewport', 'syncCurrentVectorsToggle', 'drawCurrentVectorsOverlay',
+    ],
+    private: ['populateMenu'],
+    mocks: ['scheduleHeatmapRender'],
+  },
   'panel:readiness': {
     files: [
       'core_state', 'store', 'components', 'menu_button', 'router', 'config_hot_reload',
@@ -300,14 +366,15 @@ const groups = {
       'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
       'vcs_client', 'ws_review',
     ],
-    exports: ['state', 'Router', 'AppStore', 'Bus', 'PcbCanvasRender'],
+    exports: ['state', 'Router', 'AppStore', 'Bus', 'PcbCanvasRender', 'BlinkUtils'],
     mocks: ['vcsCurrentDiff'],
     private: ['findSnapPoint', 'hitTestCanvas'],
   },
   'panel:review-bom-branches': {
     files: ['core_state', 'store', 'core_theme', 'components', 'router', 'table_controller', 'vcs_client', 'ws_versions', 'ws_review'],
-    exports: ['state', 'Router', 'AppStore', 'Bus', 'PhysicsTableController'],
-    mocks: ['vcsCurrentDiff', 'downloadTextBlob'],
+    exports: ['state', 'Router', 'AppStore', 'Bus', 'PhysicsTableController', 'vcsDiffKey'],
+    mocks: ['vcsCurrentDiff', 'downloadTextBlob', 'vcsDiffResultKey'],
+    private: ['bindPair'],
   },
   'panel:onboarding': {
     files: [
@@ -359,7 +426,7 @@ const groups = {
     ],
     host: ['task_module.js'],
     exports: [
-      'LayerUtils', 'UnitUtils', 'EscapeUtils',
+      'LayerUtils', 'UnitUtils', 'EscapeUtils', 'BlinkUtils',
       'MIL_PER_MM', 'escapeHtml', 'formatLayerDisplay',
       'PcbCanvasPalette', 'PhysicsHeatmapOverlays',
       'AboutGeometryUtils', 'AboutPanelDrawingCutouts', 'AboutScalePreviewScene',
@@ -398,6 +465,18 @@ const groups = {
       'PcbCanvasEngine', 'WsReview',
     ],
     mocks: ['vcsCurrentDiff'],
+  },
+  'panel:canvas-search': {
+    files: [
+      'core_utils', 'core_state', 'store', 'components', 'shortcuts', 'canvas_search_popover',
+      'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine',
+      'pcb_viewport', 'canvas_scale_popover', 'physics_heatmap', 'thermal_section', 'thermal_canvas',
+    ],
+    exports: [
+      'state', 'Bus', 'EDS', 'PcbCanvasEngine', 'getPcbCanvasEngine', 'setViewportScene',
+      'getPhysicsSearchController', 'openPhysicsCanvasSearch', 'clearPhysicsSearchHighlight',
+      'focusPcbCanvasAt', 'createThermalCanvas',
+    ],
   },
 };
 
@@ -445,12 +524,24 @@ export default defineConfig({
         .map(line => /^@@include js\/(\w+)\.js$/.exec(line)?.[1])
         .filter(name => wanted.includes(name));
       if (files.length !== wanted.length) throw Error('Missing panel scripts for ' + id);
-      const scripts = [...(group.host || []), ...files.map(name => 'iframe/src/js/' + name + '.js')];
-      const code = scripts.map(source).join('\n');
+      const privateByFile = group.privateByFile || null;
+      const scripts = [
+        ...(group.host || []).map(path => ({ key: path, path })),
+        ...files.map(name => ({ key: name, path: 'iframe/src/js/' + name + '.js' })),
+      ];
+      const code = scripts.map(({ key, path }) => {
+        const raw = source(path);
+        const filePrivate = privateByFile && privateByFile[key];
+        return filePrivate ? instrument(raw, { private: filePrivate, emitHeader: false }) : raw;
+      }).join('\n');
       // Setter hooks replace same-scope dependencies, which vi.stubGlobal cannot reach.
       const setters = (group.mocks || []).map(name =>
         'set ' + name + '(value) { ' + name + ' = value; }, get ' + name + '() { return ' + name + '; }');
-      return (group.private || group.enableWidening ? instrument(code, group) : code) +
+      const hasHelpersHeader = Boolean(group.private || group.enableWidening);
+      const instrumented = hasHelpersHeader
+        ? instrument(code, group)
+        : (privateByFile ? 'export const helpers = {};\n' + code : code);
+      return instrumented +
         '\nexport { ' + group.exports.join(', ') + ' };' +
         (setters.length ? '\nexport const mocks = {' + setters.join(', ') + '};' : '');
     },

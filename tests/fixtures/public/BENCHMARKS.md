@@ -30,6 +30,21 @@ Every public accuracy claim must map to a deterministic test case with an explic
    - Qualitative / banded trend checks on `thermal_25d`: (a) monotonic reduction of `theta_JA` as copper spreading area grows, and (b) diminishing-returns thermal resistance drop as thermal via count under a heat-dissipating pad increases (`0 -> 4 -> 9 -> 16` vias).
 6. **Closed-Form Electro-Thermal Fixed Point & Runaway Boundary**:
    - Verifies coupled `rho(T)` fixed-point convergence against `T = (T_a + R_th * I^2 * R_0 * (1 - 20 * alpha)) / (1 - R_th * I^2 * R_0 * alpha)` and tests the thermal runaway detector on both sides of the stability threshold.
+7. **L-Shaped Busbar 2D FVM vs. `scikit-fem` P1 FEM (`skfem_lshape_busbar_calibration`)**:
+   - Geometry: `20 mm x 20 mm` bounding box with a `10 mm x 10 mm` top-left cutout (`10 mm` arm width), `1 oz` copper at `25 C`, `5 A` injected along `x = 0` (`y in [0, 10] mm`) and extracted along `y = 20 mm` (`x in [10, 20] mm`).
+   - Tolerance & boundary: cross-checks EprjPhys 2.5D FVM (`dx = 0.25 mm`) against open-source `scikit-fem` P1 triangular FEM (`h = 0.25 mm`) on effective resistance (`mOhm`) and IR-drop (`mV`) within `<= 2.0%` relative error. Modeling boundary: 2D uniform-thickness steady-state DC conduction around a re-entrant 90-degree corner (no 3D vertical spreading or thermal coupling); requires optional `scikit-fem` (`eprjphys[fem]`).
+8. **Multi-Layer Foil 2D MQS Eddy-Current FEM vs. Closed-Form Dowell `F_R` (`dowell_multilayer_ac_loss_calibration`)**:
+   - Geometry: stacked `1 oz` (`0.035 mm`) and `2 oz` (`0.070 mm`) copper foil layers (`m = 1, 2, 4` layers, `1.0 mm` width, `t + 0.02 mm` vertical pitch, `1 A` per layer, `dowell_1d` boundary mode) evaluated at `100 kHz`, `1 MHz`, and `10 MHz` at `25 C`.
+   - Tolerance & boundary: verifies 2D MQS P2 FEM `F_R = R_ac / R_dc` against the closed-form Dowell analytical formula within `<= 2.0%` relative error (`ac_loss` tolerance band). Modeling boundary: 1D-equivalent infinite-width MQS eddy-current regime without displacement currents or 3D end-turn effects; requires optional `scikit-fem`.
+9. **2D Side-by-Side Opposite-Current Pair Proximity & Conservation (`proximity_2d_pair_ac_loss_calibration`)**:
+   - Geometry: coplanar opposite-current (`+1 A` / `-1 A`) copper trace pairs for `1 oz` (`W = 0.50 mm`, `gap = 0.15 mm`) and `2 oz` (`W = 1.00 mm`, `gap = 0.10 mm`) at `1 MHz` and `10 MHz` (`25 C`).
+   - Tolerance & boundary: checks `F_R` mesh convergence between `refinement_scale = 1.0` and `1.5` within `<= 2.0%` relative error and Poynting/Joule power conservation residual `<= 1e-10`. Modeling boundary: 2D cross-section MQS skin and proximity effect in linear non-magnetic copper (no 3D return loops or dielectric loss); requires optional `scikit-fem`.
+10. **3D Volumetric FEM Thick-Copper Vertical Spreading (`skfem_3d_thick_copper_calibration`)**:
+    - Geometry: `4.0 mm x 2.0 mm` single-layer copper bar at `25 C` with `0.5 mm` top-surface pads at `x in [0, 0.5] mm` and `x in [3.5, 4.0] mm`, evaluated across `4 oz`, `10 oz`, and `1.0 mm` copper thicknesses (`dx = 0.05 mm`, `dy = 0.2 mm`, `nz_copper = 10`).
+    - Tolerance & boundary: compares 3D Hex1 volumetric FEM effective resistance against converged reference values (`0.1950`, `0.0827`, `0.0364 mOhm`) within `<= 1.0%` relative error. Modeling boundary: steady-state isothermal 3D DC conduction capturing vertical pad-to-bulk current spreading beyond the 2.5D thin-sheet approximation; requires optional `scikit-fem`.
+11. **3D Volumetric FEM Solid Copper-Filled Via Transition (`skfem_3d_filled_via_calibration`)**:
+    - Geometry: 2-layer stack (`Top` and `Bot` `0.6 mm` wide pads separated by `0.8 mm` dielectric) linked by a `0.40 mm` solid copper-filled via (`0.6 mm` pad, `25 um` plating, `5 A`, `25 C`) across `2 oz`, `4 oz`, and `6 oz` copper stacks.
+    - Tolerance & boundary: verifies standard 3D ROI resolution (`dx = dy = 0.04 mm`, `nz_copper = 4`, `nz_via = 6`) against a converged fine 3D Hex1 reference (`dx = dy = 0.025 mm`, `nz_copper = 5`, `nz_via = 8`) within `<= 1.0%` relative error. Modeling boundary: isothermal 3D DC conduction across pad-to-barrel-to-fill transitions without voiding or solder-wicking defects; requires optional `scikit-fem`.
 
 ## 3. Modeling Boundaries (Explicit Non-Claims)
 

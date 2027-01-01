@@ -21,7 +21,7 @@ from eprjphys.adapters.jlc_eprj3 import (
     _validate_zip_member,
     _ZipByteBudget,
 )
-from eprjphys.adapters.jlc_records import parse_record
+from eprjphys.adapters.jlc_records import parse_record, parse_record_checked, record_place
 from eprjphys.adapters.jlc_schematic_geom import (
     _LAYOUT_RECORDS_BY_DOCUMENT,
     _RECORDS_BY_DOCUMENT,
@@ -465,6 +465,15 @@ def _ingest_symbol_record(
                 cur_sym.local_points.extend(sym_pts)
 
 
+def _page_record_key(cur_page: dict[str, Any], prefix: str, rid: str) -> str:
+    """Return `rid` when present, or a unique per-page key for legacy ID-less records."""
+    if rid:
+        return rid
+    seq = cur_page["_anon_seq"]
+    cur_page["_anon_seq"] = seq + 1
+    return f"__anon_{prefix}_{seq}"
+
+
 def _ingest_page_record(
     rtype: str,
     rid: str,
@@ -519,42 +528,77 @@ def _ingest_page_record(
                 comp.attrs[attr_k] = dv.strip()
         cur_page["components"][rid] = comp
     elif rtype == "WIRE":
-        cur_page["wire_ids"].add(rid)
+        wkey = _page_record_key(cur_page, "wire", rid)
+        seen_wire = wkey in cur_page["wire_ids"]
+        cur_page["wire_ids"].add(wkey)
         segs = _extract_wire_polylines(body)
         if segs:
-            cur_page["wire_segments_by_id"].setdefault(rid, []).extend(segs)
+            cur_page["wire_segments_by_id"].setdefault(wkey, {})[f"w:{wkey}"] = segs
+        elif any(k in body for k in ("dots", "line", "points", "path", "lines")):
+            bucket = cur_page["wire_segments_by_id"].get(wkey)
+            if bucket is not None:
+                bucket.pop(f"w:{wkey}", None)
+                if not bucket:
+                    cur_page["wire_segments_by_id"].pop(wkey, None)
         w_net = str(body.get("net") or body.get("netName") or "").strip()
         if w_net:
-            cur_page["wire_nets"][rid] = w_net
+            cur_page["wire_nets"][wkey] = w_net
+        elif "net" in body or "netName" in body or seen_wire:
+            cur_page["wire_nets"].pop(wkey, None)
     elif rtype == "LINE":
-        wg = str(body.get("lineGroup") or rid)
-        if body.get("lineGroup"):
+        lkey = _page_record_key(cur_page, "line", rid)
+        raw_group = str(body.get("lineGroup") or "").strip()
+        wg = raw_group or lkey
+        if raw_group:
             cur_page["line_groups"].add(wg)
-        bucket = cur_page["wire_segments_by_id"].setdefault(wg, [])
+        old_wg = cur_page["line_to_group"].get(lkey)
+        if old_wg and old_wg != wg:
+            old_bucket = cur_page["wire_segments_by_id"].get(old_wg)
+            if old_bucket is not None:
+                old_bucket.pop(f"l:{lkey}", None)
+                if not old_bucket:
+                    cur_page["wire_segments_by_id"].pop(old_wg, None)
+        cur_page["line_to_group"][lkey] = wg
         if "startX" in body or "endX" in body:
-            bucket.append(
+            line_segs = [
                 (
                     _safe_float(body.get("startX")),
                     _safe_float(body.get("startY")),
                     _safe_float(body.get("endX")),
                     _safe_float(body.get("endY")),
                 )
-            )
+            ]
         else:
-            bucket.extend(_extract_wire_polylines(body))
+            line_segs = _extract_wire_polylines(body)
+        if line_segs:
+            cur_page["wire_segments_by_id"].setdefault(wg, {})[f"l:{lkey}"] = line_segs
+        else:
+            bucket = cur_page["wire_segments_by_id"].get(wg)
+            if bucket is not None:
+                bucket.pop(f"l:{lkey}", None)
+                if not bucket:
+                    cur_page["wire_segments_by_id"].pop(wg, None)
         l_net = str(body.get("net") or body.get("netName") or "").strip()
         if l_net:
             cur_page["wire_nets"][wg] = l_net
+        elif not raw_group and ("net" in body or "netName" in body or old_wg == wg):
+            cur_page["wire_nets"].pop(wg, None)
     elif rtype in {"NO_CONNECT", "NC", "NOT_CONNECT"}:
-        cur_page["no_connects"].append((_safe_float(body.get("x")), _safe_float(body.get("y"))))
+        nc_key = _page_record_key(cur_page, "nc", rid)
+        cur_page["no_connects"][nc_key] = (_safe_float(body.get("x")), _safe_float(body.get("y")))
     elif rtype in {"NET_LABEL", "LABEL", "NET_PORT"}:
         ltext = str(
             body.get("net") or body.get("netName") or body.get("text") or body.get("name") or ""
         ).strip()
         if ltext:
-            cur_page["net_labels"].append(
-                (_safe_float(body.get("x")), _safe_float(body.get("y")), ltext)
+            label_key = _page_record_key(cur_page, "label", rid)
+            cur_page["net_labels"][label_key] = (
+                _safe_float(body.get("x")),
+                _safe_float(body.get("y")),
+                ltext,
             )
+        elif rid:
+            cur_page["net_labels"].pop(rid, None)
     elif rtype in {"TEXT", "STRING"}:
         tval = str(body.get("text") or body.get("content") or body.get("value") or "").strip()
         if tval:
@@ -574,7 +618,9 @@ def _ingest_page_record(
             ftitle = str(body.get("title") or body.get("name") or "").strip()
             cur_page["frames"].append((fkind, ftitle, rb))
     elif rtype == "ATTR":
-        cur_page["pending_attrs"].append((rid, body))
+        attr_key = _page_record_key(cur_page, "attr", rid)
+        cur_page["pending_attrs"].pop(attr_key, None)
+        cur_page["pending_attrs"][attr_key] = body
 
 
 def _resolve_comp_symbol(
@@ -647,12 +693,9 @@ def _resolve_comp_symbol(
 
 
 def _apply_page_attrs(page: dict[str, Any]) -> None:
-    deleted_attrs: set[str] = page.pop("deleted_attr_ids", set())
     components: dict[str, _PageComp] = page["components"]
     max_comp_len = max((len(cid) for cid in components), default=0)
-    for attr_rid, body in page.pop("pending_attrs", ()):
-        if attr_rid and attr_rid in deleted_attrs:
-            continue
+    for attr_key, body in page.pop("pending_attrs", {}).items():
         parent_id = str(body.get("parentId") or "")
         key = str(body.get("key") or "")
         val = str(body.get("value") or "")
@@ -662,11 +705,18 @@ def _apply_page_attrs(page: dict[str, Any]) -> None:
         if parent_id in components:
             components[parent_id].attrs[key] = val
         elif key_norm in {"NET", "NETNAME", "NET_NAME"} and parent_id:
-            page["wire_nets"][parent_id] = val.strip()
-            if "x" in body and "y" in body:
-                page["net_labels"].append(
-                    (_safe_float(body.get("x")), _safe_float(body.get("y")), val.strip())
-                )
+            net_val = val.strip()
+            if net_val:
+                page["wire_nets"][parent_id] = net_val
+                if "x" in body and "y" in body:
+                    page["net_labels"][f"attr:{attr_key}"] = (
+                        _safe_float(body.get("x")),
+                        _safe_float(body.get("y")),
+                        net_val,
+                    )
+            else:
+                page["wire_nets"].pop(parent_id, None)
+                page["net_labels"].pop(f"attr:{attr_key}", None)
         elif max_comp_len > 0 and parent_id:
             # Composite parent IDs can use a dot, hyphen, instance-path (`e100-ie12`), or none.
             # The longest component id that starts the parent id owns the pin.
@@ -957,16 +1007,20 @@ def _solve_page_connectivity(
         ):
             node_to_net[root] = clean
 
-    # 1. Wire segments (stored per wire_id for O(1) tombstone removal during ingest)
+    # 1. Wire segments (stored per wire_id / lineGroup for O(1) overwrite & tombstone removal)
     wire_rep: dict[str, int] = {}
-    wire_segments_by_id: dict[str, list[tuple[float, float, float, float]]] = page[
+    wire_segments_by_id: dict[str, dict[str, list[tuple[float, float, float, float]]]] = page[
         "wire_segments_by_id"
     ]
     # In grouped exports a LINE is geometry owned by a WIRE. A stale
     # lineGroup with neither an owner nor a NET attribute can bridge live
     # wires. Preserve standalone LINE exports without any grouped WIREs.
     if page["line_groups"] & page["wire_ids"]:
-        orphaned = page["line_groups"] - page["wire_ids"] - page["wire_nets"].keys()
+        orphaned = (
+            (page["line_groups"] & wire_segments_by_id.keys())
+            - page["wire_ids"]
+            - page["wire_nets"].keys()
+        )
         if orphaned:
             warnings.append(
                 f"{title}: ignored {len(orphaned)} orphan LINE group(s) without WIRE or NET: "
@@ -975,30 +1029,31 @@ def _solve_page_connectivity(
             for wid in orphaned:
                 wire_segments_by_id.pop(wid, None)
     wire_segs: list[tuple[float, float, float, float, int]] = []
-    for wid, segs in wire_segments_by_id.items():
+    for wid, seg_groups in wire_segments_by_id.items():
         prev_w = wire_rep.get(wid)
-        for x1, y1, x2, y2 in segs:
-            n1 = _point_node(x1, y1)
-            n2 = _point_node(x2, y2)
-            uf.union(n1, n2)
-            if prev_w is not None:
-                uf.union(prev_w, n1)
-            else:
-                prev_w = n1
-                wire_rep[wid] = n1
-            if x1 != x2 or y1 != y2:
-                wire_segs.append((x1, y1, x2, y2, n1))
+        for segs in seg_groups.values():
+            for x1, y1, x2, y2 in segs:
+                n1 = _point_node(x1, y1)
+                n2 = _point_node(x2, y2)
+                uf.union(n1, n2)
+                if prev_w is not None:
+                    uf.union(prev_w, n1)
+                else:
+                    prev_w = n1
+                    wire_rep[wid] = n1
+                if x1 != x2 or y1 != y2:
+                    wire_segs.append((x1, y1, x2, y2, n1))
 
     # 2. Wire net labels & floating net labels
     for wid, net_name in page["wire_nets"].items():
         rep = wire_rep.get(wid)
         if rep is not None:
             _attach_net(rep, net_name)
-    for lx, ly, net_name in page["net_labels"]:
+    for lx, ly, net_name in page["net_labels"].values():
         _attach_net(_point_node(lx, ly), net_name)
 
     # 3. No-connect markers
-    nc_nodes: set[int] = {_point_node(nx, ny) for nx, ny in page["no_connects"]}
+    nc_nodes: set[int] = {_point_node(nx, ny) for nx, ny in page["no_connects"].values()}
 
     # 4. Component pins (separate power/net-port flags from real components)
     page_pin_entries: list[tuple[int, float, float, PinRecord]] = []
@@ -1115,6 +1170,7 @@ def _solve_page_connectivity(
                     is_net_port=False,
                     device_title=info.get("title") or symbol_name,
                     value=value,
+                    part_unit=part_id,
                 )
             )
 
@@ -1249,20 +1305,21 @@ def _solve_page_connectivity(
 
     if layout_out is not None:
         layout_out.pages.append(title)
-        for wid, segs in wire_segments_by_id.items():
-            for x1, y1, x2, y2 in segs:
-                w_root = uf.find(_point_node(x1, y1))
-                w_net = final_root_net.get(w_root) or page["wire_nets"].get(wid, "")
-                layout_out.wires.append(
-                    SheetWireSegment(
-                        page_name=title,
-                        start=(x1, y1),
-                        end=(x2, y2),
-                        net=w_net,
-                        wire_id=wid,
+        for wid, seg_groups in wire_segments_by_id.items():
+            for segs in seg_groups.values():
+                for x1, y1, x2, y2 in segs:
+                    w_root = uf.find(_point_node(x1, y1))
+                    w_net = final_root_net.get(w_root) or page["wire_nets"].get(wid, "")
+                    layout_out.wires.append(
+                        SheetWireSegment(
+                            page_name=title,
+                            start=(x1, y1),
+                            end=(x2, y2),
+                            net=w_net,
+                            wire_id=wid,
+                        )
                     )
-                )
-        for lx, ly, net_name in page["net_labels"]:
+        for lx, ly, net_name in page["net_labels"].values():
             layout_out.labels.append(
                 SheetLabelBox(
                     page_name=title,
@@ -1367,7 +1424,28 @@ def _parse_jlc_schematic_documents(
                         if part and part[2]:
                             populated_pcbs.add(doc_uuid)
                 continue
-            record = parse_record(raw_line, wanted)
+            record, parse_err = parse_record_checked(raw_line, wanted)
+            if parse_err is not None:
+                is_dochead = parse_err.rec_type == "DOCHEAD" or (
+                    not parse_err.rec_type and b"DOCHEAD" in raw_line
+                )
+                err_rtype = "DOCHEAD" if is_dochead else parse_err.rec_type
+                if is_dochead:
+                    label = f"DOCHEAD ({parse_err.code})"
+                elif err_rtype:
+                    label = f"{doc_type or 'SCH'} {err_rtype} ({parse_err.code})"
+                else:
+                    label = f"{doc_type or 'SCH'} {parse_err.code}"
+                place = record_place(member_name, line_no, err_rtype, parse_err.rec_id)
+                skipped_first.setdefault(label, f"{place}: {parse_err.reason}")
+                skipped_counts[label] = skipped_counts.get(label, 0) + 1
+                if is_dochead:
+                    doc_type = ""
+                    doc_uuid = ""
+                    cur_sym = None
+                    cur_page = None
+                    wanted = _wanted_records(doc_type, with_layout=with_layout)
+                continue
             if record is None:
                 continue
             rtype, rid, body = record
@@ -1378,13 +1456,25 @@ def _parse_jlc_schematic_documents(
                 if doc_type in {"SCH_PAGE", "SCHEMATIC"} and cur_page is not None and rid:
                     if rtype == "COMPONENT":
                         cur_page["components"].pop(rid, None)
-                    elif rtype in {"WIRE", "LINE"}:
-                        if rtype == "WIRE":
-                            cur_page["wire_ids"].discard(rid)
+                    elif rtype == "WIRE":
+                        cur_page["wire_ids"].discard(rid)
                         cur_page["wire_segments_by_id"].pop(rid, None)
                         cur_page["wire_nets"].pop(rid, None)
+                    elif rtype == "LINE":
+                        wg = cur_page["line_to_group"].pop(rid, rid)
+                        bucket = cur_page["wire_segments_by_id"].get(wg)
+                        if bucket is not None:
+                            bucket.pop(f"l:{rid}", None)
+                            if not bucket:
+                                cur_page["wire_segments_by_id"].pop(wg, None)
+                        if wg == rid:
+                            cur_page["wire_nets"].pop(rid, None)
+                    elif rtype in {"NET_LABEL", "LABEL", "NET_PORT"}:
+                        cur_page["net_labels"].pop(rid, None)
+                    elif rtype in {"NO_CONNECT", "NC", "NOT_CONNECT"}:
+                        cur_page["no_connects"].pop(rid, None)
                     elif rtype == "ATTR":
-                        cur_page["deleted_attr_ids"].add(rid)
+                        cur_page["pending_attrs"].pop(rid, None)
                 elif doc_type == "SYMBOL" and cur_sym is not None and rid and rtype == "PIN":
                     cur_sym.pins.pop(rid, None)
                 continue
@@ -1415,13 +1505,14 @@ def _parse_jlc_schematic_documents(
                             "wire_segments_by_id": {},
                             "wire_ids": set(),
                             "line_groups": set(),
+                            "line_to_group": {},
                             "wire_nets": {},
-                            "net_labels": [],
-                            "no_connects": [],
+                            "net_labels": {},
+                            "no_connects": {},
                             "texts": [],
                             "frames": [],
-                            "pending_attrs": [],
-                            "deleted_attr_ids": set(),
+                            "pending_attrs": {},
+                            "_anon_seq": 0,
                         }
                         pages_data.append(cur_page)
                         if raw_doc_uuid:

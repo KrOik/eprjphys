@@ -25,6 +25,7 @@ from eprjphys.core.intent import DEFAULT_MAX_IR_DROP_MV, PowerIntent, is_ground_
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.payload import (
     PREC_A,
+    PREC_J,
     PREC_MV,
     PREC_PCT,
     PREC_RATIO,
@@ -84,6 +85,7 @@ class RailScanItem:
     overloaded_vias_count: int
     source_refs: list[str]
     sink_refs: list[str]
+    peak_j_a_per_mm2: float | None = None
     loop_drop_mv: float | None = None
     gnd_net: str | None = None
     gnd_bounce_mv: float | None = None
@@ -127,6 +129,8 @@ class RailScanItem:
             "source_refs": list(self.source_refs),
             "sink_refs": list(self.sink_refs),
         }
+        if self.peak_j_a_per_mm2 is not None:
+            out["peak_j_a_per_mm2"] = _q0(self.peak_j_a_per_mm2, PREC_J)
         if self.loop_drop_mv is not None:
             out["loop_drop_mv"] = _q0(self.loop_drop_mv, PREC_MV)
         if self.gnd_net is not None:
@@ -436,6 +440,7 @@ def scan_all_rails(
         )
         via_util = float(bundle.via_report.max_utilization)
         ov_count = int(bundle.via_report.overloaded_count)
+        peak_j = float(bundle.ir_result.peak_current_density_a_per_mm2)
         loop_mv = _extract_loop_drop_mv(bundle.loop_ir_result)
 
         # Severity scoring: IR-drop violation ratio + temp rise + via overload/utilization.
@@ -470,6 +475,7 @@ def scan_all_rails(
                     overloaded_vias_count=ov_count,
                     source_refs=sorted(bundle.source_refs),
                     sink_refs=sorted(bundle.sink_refs),
+                    peak_j_a_per_mm2=peak_j,
                     loop_drop_mv=loop_mv,
                     precheck=bundle.precheck,
                     safe_current_envelope=bundle.safe_current_envelope,
@@ -817,11 +823,11 @@ def _run_multirail_shared_ground_pass(
             )
             item.gnd_via_max_utilization = rail_gnd_via_util
             item.gnd_overloaded_vias_count = rail_gnd_ov_count
-            if coupled and mr_result.peak_temp_c is not None:
-                item.peak_temp_c = float(mr_result.peak_temp_c)
+            if coupled and rloop.peak_temp_c is not None:
+                item.peak_temp_c = float(rloop.peak_temp_c)
                 item.peak_temp_rise_c = (
-                    float(mr_result.peak_temp_rise_c)
-                    if mr_result.peak_temp_rise_c is not None
+                    float(rloop.peak_temp_rise_c)
+                    if rloop.peak_temp_rise_c is not None
                     else item.peak_temp_rise_c
                 )
 

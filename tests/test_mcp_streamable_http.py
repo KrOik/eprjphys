@@ -26,6 +26,7 @@ from mcp_types.version import LATEST_MODERN_VERSION
 from pydantic import Field
 
 from conftest import STANDARD_TOOL_NAMES
+from eprjphys.demo import demo_board_path
 from eprjphys.mcp.asgi_host import McpAsgiHost, is_mcp_origin_allowed
 from eprjphys.mcp.context import (
     PCB_PROBES_PROFILE,
@@ -1176,4 +1177,309 @@ def test_asgi_host_latches_disconnect_when_begin_drain_races_drive_asgi_startup(
         assert host._active_disconnects == {}
     finally:
         host.close()
+
+
+def _modern_rpc_post(
+    url: str,
+    *,
+    rpc_id: int,
+    method: str,
+    params: dict[str, Any],
+    extra_headers: dict[str, str] | None = None,
+) -> tuple[int, dict[str, str], dict[str, Any]]:
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": LATEST_MODERN_VERSION,
+        "Mcp-Method": method,
+    }
+    if method == "tools/call" and isinstance(params.get("name"), str):
+        headers["Mcp-Name"] = params["name"]
+    elif method == "resources/read" and isinstance(params.get("uri"), str):
+        headers["Mcp-Name"] = params["uri"]
+    if extra_headers:
+        headers.update(extra_headers)
+    envelope_params = {
+        **params,
+        "_meta": {
+            PROTOCOL_VERSION_META_KEY: LATEST_MODERN_VERSION,
+            CLIENT_CAPABILITIES_META_KEY: {},
+        },
+    }
+    body = json.dumps(
+        {"jsonrpc": "2.0", "id": rpc_id, "method": method, "params": envelope_params}
+    ).encode("utf-8")
+    code, resp_headers, raw = _no_proxy_open(
+        urllib.request.Request(url, data=body, headers=headers),
+        timeout=30.0,
+    )
+    return code, resp_headers, json.loads(raw.decode("utf-8"))
+
+
+@pytest.mark.integration
+def test_modern_streamable_http_client_binding_continuity_and_isolation(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Modern 2026-07-28 HTTP keeps handles/artifacts for explicit X-EprjPhys-Client-Id and isolates others."""
+    demo_path = str(demo_board_path())
+    with BridgeServer("127.0.0.1", 0, cache_dir=tmp_path / "cache", quiet=True) as bridge:
+        assert bridge.mcp_host is not None
+        assert bridge.mcp_host.static_server is not None
+        bridge.mcp_host.static_server.runtime.max_inline_chars = 1200
+
+        thread = threading.Thread(
+            target=bridge.serve_forever,
+            kwargs={"poll_interval": 0.05},
+            daemon=True,
+        )
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{bridge.port}/mcp/static"
+            client_a_headers = {"X-EprjPhys-Client-Id": "modern-client-alpha"}
+            client_b_headers = {"X-EprjPhys-Client-Id": "modern-client-beta"}
+            origin_headers = {
+                "X-EprjPhys-Client-Id": "modern-client-alpha",
+                "Origin": "http://localhost:3000",
+            }
+
+            # 1. Client A validates demo board -> receives board_ref without Mcp-Session-Id header.
+            code, hdrs, val_msg = _modern_rpc_post(
+                url,
+                rpc_id=1,
+                method="tools/call",
+                params={
+                    "name": "eprjphys_board_validate",
+                    "arguments": {"board_path": demo_path, "include_image": False},
+                },
+                extra_headers=client_a_headers,
+            )
+            assert code == 200 and "mcp-session-id" not in hdrs
+            val_res = val_msg["result"]
+            assert not val_res.get("isError")
+            board_ref = str(val_res["structuredContent"]["board_ref"])
+            assert board_ref.startswith("c_")
+
+            # 2. Client A immediately calls eprjphys_board_pinout with board_ref -> succeeds.
+            code, hdrs, pin_msg = _modern_rpc_post(
+                url,
+                rpc_id=2,
+                method="tools/call",
+                params={
+                    "name": "eprjphys_board_pinout",
+                    "arguments": {"board_ref": board_ref},
+                },
+                extra_headers=client_a_headers,
+            )
+            assert code == 200 and "mcp-session-id" not in hdrs
+            pin_res = pin_msg["result"]
+            assert not pin_res.get("isError")
+            assert pin_res["structuredContent"]["ok"] is True
+
+            # 3. Client A triggers a spilled artifact and reads both board summary and artifact resources.
+            code, _, dfm_msg = _modern_rpc_post(
+                url,
+                rpc_id=3,
+                method="tools/call",
+                params={
+                    "name": "eprjphys_ci_dfm",
+                    "arguments": {"board_ref": board_ref, "response_detail": "full"},
+                },
+                extra_headers=client_a_headers,
+            )
+            assert code == 200
+            dfm_sc = dfm_msg["result"]["structuredContent"]
+            assert dfm_sc.get("truncated") is True
+            artifact_id = str(dfm_sc["artifact_id"])
+            assert artifact_id.startswith("a_")
+
+            code, _, board_res = _modern_rpc_post(
+                url,
+                rpc_id=4,
+                method="resources/read",
+                params={"uri": f"eprjphys://boards/{board_ref}/summary"},
+                extra_headers=client_a_headers,
+            )
+            assert code == 200 and "result" in board_res
+            assert json.loads(board_res["result"]["contents"][0]["text"])["board_ref"] == board_ref
+
+            code, _, art_res = _modern_rpc_post(
+                url,
+                rpc_id=5,
+                method="resources/read",
+                params={"uri": f"eprjphys://artifacts/{artifact_id}"},
+                extra_headers=client_a_headers,
+            )
+            assert code == 200 and "result" in art_res
+            assert len(art_res["result"]["contents"][0]["text"]) > 0
+
+            # 4. Client B (different client ID) and Client C (different Origin) get HANDLE_NOT_FOUND.
+            for idx, other_headers in enumerate((client_b_headers, origin_headers), start=10):
+                code, _, probe_msg = _modern_rpc_post(
+                    url,
+                    rpc_id=idx,
+                    method="tools/call",
+                    params={
+                        "name": "eprjphys_board_pinout",
+                        "arguments": {"board_ref": board_ref},
+                    },
+                    extra_headers=other_headers,
+                )
+                assert code == 200
+                probe_res = probe_msg["result"]
+                assert probe_res.get("isError") is True
+                assert probe_res["structuredContent"]["error_code"] == "HANDLE_NOT_FOUND"
+
+            # Client B also cannot read Client A's artifact or board snapshot.
+            code, _, art_b = _modern_rpc_post(
+                url,
+                rpc_id=12,
+                method="resources/read",
+                params={"uri": f"eprjphys://artifacts/{artifact_id}"},
+                extra_headers=client_b_headers,
+            )
+            assert code == 200 and art_b["error"]["data"]["error_code"] == "ARTIFACT_NOT_FOUND"
+
+            # 5. Anonymous callers without X-EprjPhys-Client-Id fail closed per request.
+            code, _, anon_val = _modern_rpc_post(
+                url,
+                rpc_id=20,
+                method="tools/call",
+                params={
+                    "name": "eprjphys_board_validate",
+                    "arguments": {"board_path": demo_path, "include_image": False},
+                },
+            )
+            assert code == 200 and not anon_val["result"].get("isError")
+            anon_ref = str(anon_val["result"]["structuredContent"]["board_ref"])
+
+            code, _, anon_pin = _modern_rpc_post(
+                url,
+                rpc_id=21,
+                method="tools/call",
+                params={
+                    "name": "eprjphys_board_pinout",
+                    "arguments": {"board_ref": anon_ref},
+                },
+            )
+            assert code == 200
+            assert anon_pin["result"].get("isError") is True
+            assert anon_pin["result"]["structuredContent"]["error_code"] == "HANDLE_NOT_FOUND"
+        finally:
+            bridge.shutdown()
+            thread.join(timeout=5.0)
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_modern_stdio_tunnel_preserves_board_ref_and_isolates_concurrent_tunnels(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Modern 2026-07-28 stdio tunnels preserve board_ref across calls and stay isolated from each other."""
+    demo_path = str(demo_board_path())
+
+    @contextmanager
+    def _running_real_bridge() -> Iterator[BridgeServer]:
+        with BridgeServer("127.0.0.1", 0, cache_dir=tmp_path / "cache", quiet=True) as bridge:
+            thread = threading.Thread(
+                target=bridge.serve_forever,
+                kwargs={"poll_interval": 0.05},
+                daemon=True,
+            )
+            thread.start()
+            try:
+                yield bridge
+            finally:
+                bridge.shutdown()
+                thread.join(timeout=5.0)
+
+    async def _run_tunnel_client(
+        tg: anyio.abc.TaskGroup,
+        bridge: BridgeServer,
+    ) -> tuple[
+        anyio.streams.memory.MemoryObjectReceiveStream[SessionMessage | Exception],
+        anyio.streams.memory.MemoryObjectSendStream[SessionMessage],
+    ]:
+        cfg = DaemonConfig(host="127.0.0.1", port=bridge.port)
+        c2t_pipe = _AsyncLinePipe()
+        t2c_pipe = _AsyncLinePipe()
+        client_in_send, client_in_recv = anyio.create_memory_object_stream[
+            SessionMessage | Exception
+        ](16)
+        client_out_send, client_out_recv = anyio.create_memory_object_stream[SessionMessage](16)
+
+        async def _pump_to_tunnel() -> None:
+            async with client_out_recv:
+                async for msg in client_out_recv:
+                    line = msg.message.model_dump_json(by_alias=True, exclude_unset=True)
+                    await c2t_pipe.write(line + "\n")
+                    await c2t_pipe.flush()
+            await c2t_pipe.aclose()
+
+        async def _pump_from_tunnel() -> None:
+            async with client_in_send:
+                async for line in t2c_pipe:
+                    if not line.strip():
+                        continue
+                    parsed = types.jsonrpc_message_adapter.validate_json(line, by_name=False)
+                    await client_in_send.send(SessionMessage(parsed))
+
+        async def _drive_tunnel() -> None:
+            try:
+                await run_stdio_tunnel_async(
+                    daemon_config=cfg,
+                    expected_abi=bridge.abi_fingerprint,
+                    heartbeat_interval_s=0.1,
+                    stdin=c2t_pipe,  # type: ignore[arg-type]
+                    stdout=t2c_pipe,  # type: ignore[arg-type]
+                )
+            finally:
+                await t2c_pipe.aclose()
+
+        tg.start_soon(_drive_tunnel)
+        tg.start_soon(_pump_to_tunnel)
+        tg.start_soon(_pump_from_tunnel)
+        return client_in_recv, client_out_send
+
+    with _running_real_bridge() as bridge:
+        async with anyio.create_task_group() as tg:
+            a_recv, a_send = await _run_tunnel_client(tg, bridge)
+            b_recv, b_send = await _run_tunnel_client(tg, bridge)
+            try:
+                async with (
+                    ClientSession(a_recv, a_send, validate_tool_results=True) as session_a,
+                    ClientSession(b_recv, b_send, validate_tool_results=True) as session_b,
+                ):
+                    await session_a.discover()
+                    await session_b.discover()
+
+                    val_a = await session_a.call_tool(
+                        "eprjphys_board_validate",
+                        {"board_path": demo_path, "include_image": False},
+                    )
+                    assert not val_a.is_error and val_a.structured_content
+                    board_ref = str(val_a.structured_content["board_ref"])
+                    assert board_ref.startswith("c_")
+
+                    pin_a = await session_a.call_tool(
+                        "eprjphys_kit_write",
+                        {"name": "eprjphys_board_pinout", "arguments": {"board_ref": board_ref}},
+                    )
+                    assert not pin_a.is_error and pin_a.structured_content
+                    assert pin_a.structured_content["ok"] is True
+
+                    summary_a = await session_a.read_resource(
+                        f"eprjphys://boards/{board_ref}/summary"
+                    )
+                    assert json.loads(summary_a.contents[0].text)["board_ref"] == board_ref  # type: ignore[union-attr]
+
+                    pin_b = await session_b.call_tool(
+                        "eprjphys_kit_write",
+                        {"name": "eprjphys_board_pinout", "arguments": {"board_ref": board_ref}},
+                    )
+                    assert pin_b.is_error is True and pin_b.structured_content
+                    assert pin_b.structured_content["error_code"] == "HANDLE_NOT_FOUND"
+            finally:
+                await a_send.aclose()
+                await b_send.aclose()
+
 
