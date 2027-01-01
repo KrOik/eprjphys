@@ -79,6 +79,117 @@
     ]);
   }
 
+  const _HEX_PREFIX_RE = /^[0-9a-f]{6,64}$/i;
+  const _RAW_COMMIT_ID_RE = /^[0-9a-f]{12,64}$/i;
+
+  /**
+   * Strip a leading `refs/heads/` prefix from a branch ref.
+   * @param {unknown} ref
+   * @returns {string}
+   */
+  function normalizeBranchRef(ref) {
+    if (ref == null) return '';
+    const raw = String(ref).trim();
+    if (!raw) return '';
+    return raw.startsWith('refs/heads/') ? raw.slice('refs/heads/'.length) : raw;
+  }
+
+  /**
+   * Resolve a VCS ref (`HEAD`, `refs/heads/*`, `refs/tags/*`, bare branch, bare tag,
+   * or commit ID, with optional `~N` ancestry) to its target commit ID, matching
+   * backend resolution in `src/eprjphys/vcs/store.py`.
+   * @param {unknown} ref
+   * @param {Record<string, any> | null | undefined} vcsState
+   * @returns {string | null}
+   */
+  function resolveRefToCommit(ref, vcsState) {
+    if (ref == null) return null;
+    const raw = String(ref).trim();
+    if (!raw || raw === '__WORKDIR__' || raw.includes('\0') || raw.includes('\\')) return null;
+    const v = vcsState && typeof vcsState === 'object' ? vcsState : {};
+
+    let baseRef = raw;
+    let stepsBack = 0;
+    const tildeIdx = raw.lastIndexOf('~');
+    if (tildeIdx >= 0) {
+      const suffix = raw.slice(tildeIdx + 1);
+      if (!/^\d+$/.test(suffix)) return null;
+      baseRef = raw.slice(0, tildeIdx);
+      stepsBack = Number(suffix);
+    }
+
+    const branches = Array.isArray(v.branches) ? v.branches : [];
+    const tags = Array.isArray(v.tags) ? v.tags : [];
+    const commits = Array.isArray(v.commits) ? v.commits : [];
+    const knownCommits = new Map();
+    for (let i = 0; i < commits.length; i += 1) {
+      const c = commits[i];
+      if (c && c.commit_id) knownCommits.set(String(c.commit_id), c);
+    }
+    if (v.headCommit && v.headCommit.commit_id) {
+      const hid = String(v.headCommit.commit_id);
+      knownCommits.set(hid, Object.assign({}, knownCommits.get(hid), v.headCommit));
+    }
+
+    let commitId = null;
+    if (baseRef === 'HEAD') {
+      commitId = v.headCommit?.commit_id ? String(v.headCommit.commit_id) : null;
+    } else if (baseRef.startsWith('refs/heads/')) {
+      const branchName = normalizeBranchRef(baseRef);
+      const br = branches.find(b => b && b.name === branchName);
+      commitId = br?.commit_id ? String(br.commit_id) : null;
+    } else if (baseRef.startsWith('refs/tags/')) {
+      const tagName = baseRef.slice('refs/tags/'.length);
+      const tag = tags.find(t => t && t.name === tagName);
+      commitId = tag?.commit_id ? String(tag.commit_id) : null;
+    } else {
+      const br = branches.find(b => b && b.name === baseRef && b.commit_id);
+      const tag = tags.find(t => t && t.name === baseRef && t.commit_id);
+      if (br) {
+        commitId = String(br.commit_id);
+      } else if (tag) {
+        commitId = String(tag.commit_id);
+      } else if (!baseRef.includes('/') && knownCommits.has(baseRef)) {
+        commitId = baseRef;
+      } else if (_HEX_PREFIX_RE.test(baseRef)) {
+        const lower = baseRef.toLowerCase();
+        const matches = [];
+        for (const cid of knownCommits.keys()) {
+          if (cid.toLowerCase().startsWith(lower)) matches.push(cid);
+        }
+        if (matches.length === 1) {
+          commitId = matches[0];
+        } else if (matches.length === 0 && _RAW_COMMIT_ID_RE.test(baseRef)) {
+          commitId = baseRef;
+        }
+      }
+    }
+
+    if (!commitId) return null;
+    for (let step = 0; step < stepsBack; step += 1) {
+      const cur = knownCommits.get(commitId);
+      const parentId = cur && Array.isArray(cur.parent_ids) && cur.parent_ids[0];
+      if (!parentId) return null;
+      commitId = String(parentId);
+    }
+    return commitId;
+  }
+
+  /**
+   * Strip `refs/heads/` and `refs/tags/` prefixes and sanitize a ref for safe filenames.
+   * @param {unknown} ref
+   * @param {number} [maxLen=24]
+   * @returns {string}
+   */
+  function formatRefFilenameSegment(ref, maxLen = 24) {
+    const limit = Number.isFinite(Number(maxLen)) && Number(maxLen) > 0 ? Math.floor(Number(maxLen)) : 24;
+    return String(ref || '')
+      .trim()
+      .replace(/^refs\/(heads|tags)\//, '')
+      .slice(0, limit)
+      .replace(/[^a-zA-Z0-9._-]/g, '_');
+  }
+
   function vcsDiffKey(baseRef, headRef) {
     const st = resolveDeps().state;
     const v = st.vcs;
@@ -89,9 +200,10 @@
         return [v.workspaceManaged ? v.syncedSource : v.boardStatus?.source_sha256,
           st.boardToken, Boolean(st.boardDirty), st.workspaceError];
       }
-      if (/^HEAD(?:$|[~^])/.test(ref)) return [v.branch, v.headCommit?.commit_id];
-      return v.branches?.find(b => b.name === ref)?.commit_id ??
-        v.tags?.find(t => t.name === ref)?.commit_id;
+      if (typeof ref === 'string' && /^HEAD(?:$|[~^])/.test(ref)) {
+        return [v.branch, resolveRefToCommit(ref, v) ?? v.headCommit?.commit_id ?? null];
+      }
+      return resolveRefToCommit(ref, v);
     };
     return JSON.stringify([vcsDiffScopeKey(), bRef, hRef, revision(bRef), revision(hRef),
       Number(v.moveToleranceMm) || 0]);
@@ -2335,6 +2447,9 @@
     resolveDeps,
     resetDeps,
     vcsDiffScopeKey,
+    normalizeBranchRef,
+    resolveRefToCommit,
+    formatRefFilenameSegment,
     vcsDiffKey,
     vcsCurrentDiff: vcsCurrentDiffImpl,
     vcsCurrentDiffError,
@@ -2389,6 +2504,9 @@
 
   var {
     vcsDiffScopeKey,
+    normalizeBranchRef,
+    resolveRefToCommit,
+    formatRefFilenameSegment,
     vcsDiffKey,
     vcsCurrentDiff,
     vcsCurrentDiffError,

@@ -22,6 +22,11 @@ from pydantic import BaseModel, ConfigDict, StrictBool
 from eprjphys.core.envelope import canonical_json
 from eprjphys.core.vault_crypto import seal_bytes
 from eprjphys.core.zip_guard import (
+    ZipBombError,
+    ZipByteBudget,
+    read_guarded_zip_member,
+)
+from eprjphys.core.zip_guard import (
     check_zip_archive_metadata as _check_zip_archive_metadata,
 )
 from eprjphys.core.zip_guard import (
@@ -797,6 +802,7 @@ def extract_pcb_document_source(
                 infos = zf.infolist()
                 for info in infos:
                     _validate_zip_member(info.filename)
+                budget = ZipByteBudget()
                 epcb_members = [
                     i
                     for i in infos
@@ -808,15 +814,15 @@ def extract_pcb_document_source(
                     if target_uid:
                         for info in epcb_members:
                             if Path(info.filename).stem.lower() == target_uid:
-                                text = zf.read(info).decode("utf-8")
+                                text = read_guarded_zip_member(zf, info, budget).decode("utf-8")
                                 return text if text.strip() else None
                         for info in epcb_members:
-                            text = zf.read(info).decode("utf-8")
+                            text = read_guarded_zip_member(zf, info, budget).decode("utf-8")
                             is_pcb, uid = _dochead_pcb_uuid(text)
                             if is_pcb and uid and uid.lower() == target_uid:
                                 return text if text.strip() else None
                     if len(epcb_members) == 1:
-                        text = zf.read(epcb_members[0]).decode("utf-8")
+                        text = read_guarded_zip_member(zf, epcb_members[0], budget).decode("utf-8")
                         return text if text.strip() else None
                     return None
                 epru_members = [
@@ -827,9 +833,11 @@ def extract_pcb_document_source(
                 if epru_members:
                     primary = max(epru_members, key=lambda i: i.file_size)
                     _check_zip_archive_metadata([primary])
-                    text = zf.read(primary).decode("utf-8")
+                    text = read_guarded_zip_member(zf, primary, budget).decode("utf-8")
                     extracted = _extract_pcb_section_from_epru(text, document_uuid=document_uuid)
                     return extracted if extracted and extracted.strip() else None
+        except ZipBombError:
+            raise
         except (zipfile.BadZipFile, UnicodeDecodeError, OSError, ValueError, KeyError):
             return None
         return None

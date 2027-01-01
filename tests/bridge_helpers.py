@@ -32,6 +32,8 @@ def running_bridge_server(
         else (cache_root / "_bridge_cache" if cache_root is not None else None)
     )
     quiet = server_kwargs.pop("quiet", True)
+    if "allowed_repo_roots" not in server_kwargs and cache_root is not None:
+        server_kwargs["allowed_repo_roots"] = (cache_root,)
     server = create_bridge_server(
         host="127.0.0.1",
         port=0,

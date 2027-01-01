@@ -12,15 +12,20 @@ import pytest
 from mcp import ClientSession
 from mcp.shared.exceptions import MCPError
 from mcp.shared.memory import create_client_server_memory_streams
+from mcp_types.version import LATEST_MODERN_VERSION
+from starlette.requests import Request
 
 from eprjphys.core.intent import PowerIntent
 from eprjphys.core.ir import BoardGeometry, Pad, StackupLayer
 from eprjphys.core.vault_crypto import vault_key_scope
 from eprjphys.demo import demo_board_path
 from eprjphys.mcp.artifacts import ArtifactNotFoundError, ArtifactResourceStore
+from eprjphys.mcp.asgi_host import LoopbackOriginGuardMiddleware
+from eprjphys.mcp.constants import CLIENT_BINDING_EXPLICIT_ID_CLAIM
 from eprjphys.mcp.context import (
     DEFAULT_SESSION_ID,
     McpRuntimeContext,
+    McpSessionState,
     current_session_id,
     session_scope,
 )
@@ -482,3 +487,102 @@ async def test_dynamic_schema_spill_is_session_scoped() -> None:
         assert chunk_b.is_error is True
         assert chunk_b.structured_content is not None
         assert chunk_b.structured_content["error_code"] == "ARTIFACT_NOT_FOUND"
+
+
+@pytest.mark.integration
+def test_modern_http_session_binding_resolution_and_fail_closed_isolation() -> None:
+    """Modern HTTP requests resolve cached session state only with a verified explicit client ID."""
+    rt = McpRuntimeContext()
+
+    async def _guard_request(
+        *,
+        path: str = "/mcp",
+        client_id: str | None = None,
+        origin: str | None = None,
+        peer: tuple[str, int] = ("127.0.0.1", 50000),
+    ) -> Request:
+        captured: list[dict] = []
+
+        async def _inner(scope, _receive, _send) -> None:
+            captured.append(scope)
+
+        headers: list[tuple[bytes, bytes]] = []
+        if client_id is not None:
+            headers.append((b"x-eprjphys-client-id", client_id.encode("latin-1")))
+        if origin is not None:
+            headers.append((b"origin", origin.encode("latin-1")))
+        scope = {"type": "http", "path": path, "client": peer, "headers": headers}
+        await LoopbackOriginGuardMiddleware(_inner)(scope, None, None)
+        assert len(captured) == 1
+        return Request(captured[0])
+
+    def _modern_ctx(req: Request, *, lifespan_context: object = None) -> SimpleNamespace:
+        conn = SimpleNamespace(state={}, session_id=None)
+        return SimpleNamespace(
+            protocol_version=LATEST_MODERN_VERSION,
+            lifespan_context=lifespan_context,
+            request=req,
+            session=SimpleNamespace(_connection=conn),
+        )
+
+    vault_a = b"a" * 32
+    vault_b = b"b" * 32
+
+    with vault_key_scope(vault_a):
+        req_a1 = anyio.run(lambda: _guard_request(client_id="client-alpha"))
+        req_a2 = anyio.run(lambda: _guard_request(client_id="client-alpha"))
+        req_other_id = anyio.run(lambda: _guard_request(client_id="client-beta"))
+        req_other_path = anyio.run(lambda: _guard_request(path="/mcp/static", client_id="client-alpha"))
+        req_other_origin = anyio.run(
+            lambda: _guard_request(client_id="client-alpha", origin="http://localhost:3000")
+        )
+        req_anon_1 = anyio.run(lambda: _guard_request())
+        req_anon_2 = anyio.run(lambda: _guard_request())
+
+    with vault_key_scope(vault_b):
+        req_other_vault = anyio.run(lambda: _guard_request(client_id="client-alpha"))
+
+    assert req_a1.scope["user"].access_token.claims[CLIENT_BINDING_EXPLICIT_ID_CLAIM] is True
+    assert req_anon_1.scope["user"].access_token.claims[CLIENT_BINDING_EXPLICIT_ID_CLAIM] is False
+
+    # Same explicit client binding resolves the exact same cached McpSessionState.
+    state_a1 = rt.get_session_state(_modern_ctx(req_a1))
+    state_a2 = rt.get_session_state(_modern_ctx(req_a2))
+    assert state_a1 is state_a2
+    assert state_a1.session_id == req_a1.scope["user"].access_token.client_id
+
+    # Changing client ID, route path, origin, or vault key produces distinct isolated sessions.
+    for other_req in (req_other_id, req_other_path, req_other_origin, req_other_vault):
+        other_state = rt.get_session_state(_modern_ctx(other_req))
+        assert other_state is not state_a1
+        assert other_state.session_id != state_a1.session_id
+
+    # Anonymous modern HTTP requests (no X-EprjPhys-Client-Id) fail closed to distinct conn_<hex> IDs.
+    anon_1 = rt.get_session_state(_modern_ctx(req_anon_1))
+    anon_2 = rt.get_session_state(_modern_ctx(req_anon_2))
+    assert anon_1.session_id.startswith("conn_")
+    assert anon_2.session_id.startswith("conn_")
+    assert anon_1.session_id != anon_2.session_id
+    assert anon_1.session_id != state_a1.session_id
+
+    # A Starlette Request without scope["user"] also fails closed without raising AssertionError.
+    raw_req = Request({"type": "http", "path": "/mcp", "headers": []})
+    raw_state = rt.get_session_state(_modern_ctx(raw_req))
+    assert raw_state.session_id.startswith("conn_")
+
+    # Standalone stdio lifespan_context keeps precedence over HTTP request bindings.
+    stdio_state = McpSessionState("stdio_stream_1")
+    assert rt.get_session_state(_modern_ctx(req_a1, lifespan_context=stdio_state)) is stdio_state
+
+    # Legacy 2025-* stateful HTTP sessions keep connection.session_id precedence.
+    legacy_conn = SimpleNamespace(state={}, session_id="legacy-http-session")
+    legacy_ctx = SimpleNamespace(
+        protocol_version="2025-11-25",
+        lifespan_context=None,
+        request=req_a1,
+        session=SimpleNamespace(_connection=legacy_conn),
+    )
+    legacy_state = rt.get_session_state(legacy_ctx)
+    assert legacy_state.session_id == "legacy-http-session"
+    assert legacy_state is not state_a1
+

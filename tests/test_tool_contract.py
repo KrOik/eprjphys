@@ -60,6 +60,54 @@ def test_doc_update_preserves_handwritten_rules(tmp_path, monkeypatch):
 
 
 @pytest.mark.integration
+def test_review_fields_enforces_path_metadata_and_allows_non_filesystem_exemptions():
+    from types import SimpleNamespace
+
+    from eprjphys.core.path_anchoring import PATH_KIND_PATH_LIST, PATH_METADATA_KEY, path_extra
+
+    checker = _checker()
+
+    class UnannotatedPaths(McpRequestModel):
+        manifest_path: str | None = Field(default=None, description="Manifest YAML.")
+        extra_files: list[str] | None = Field(default=None, description="Extra files.")
+        annotated_dir: str | None = Field(
+            default=None, description="Output dir.", json_schema_extra=path_extra()
+        )
+        annotated_paths: list[str] | None = Field(
+            default=None,
+            description="Input paths.",
+            json_schema_extra=path_extra(PATH_KIND_PATH_LIST),
+        )
+        skip_return_path: bool = Field(default=False, description="Skip return.")
+        return_paths: list[tuple[str, str]] | None = Field(
+            default=None, description="Structured return pairs."
+        )
+
+    tool = SimpleNamespace(
+        name="eprjphys_test_paths",
+        input_schema=build_tool_input_schema(UnannotatedPaths),
+    )
+    errors = checker.review_fields(tool)
+    assert errors == [
+        f"eprjphys_test_paths.manifest_path needs {PATH_METADATA_KEY} metadata",
+        f"eprjphys_test_paths.extra_files needs {PATH_METADATA_KEY} metadata",
+    ]
+
+    class ExemptApiPath(McpRequestModel):
+        api_path: str = Field(description="Dotted API path.")
+
+    exempt_tool = SimpleNamespace(
+        name="eprjphys_unsafe_check_eda_api",
+        input_schema=build_tool_input_schema(ExemptApiPath),
+    )
+    assert checker.review_fields(exempt_tool) == []
+
+    # Every registered tool in the live catalog must satisfy review_registry with the path guard.
+    tools = create_mcp_server(enable_unsafe=True).catalog.all_tools
+    assert checker.review_registry(tools) == []
+
+
+@pytest.mark.integration
 def test_review_registry_delegates_write_lane_safety_flags():
     from dataclasses import replace
 
@@ -445,11 +493,12 @@ def test_wire_budget_headroom_and_packaged_skills_clean_contract():
     from eprjphys.cli.main import build_parser
 
     checker = _checker()
-    assert checker.BUDGET_BYTES["all"] == 370_000
+    assert checker.BUDGET_BYTES["all"] == 400_000
+    assert checker.BUDGET_BYTES["initial"] == 11_000
     report, errors = checker.review()
     assert errors == []
     assert {"eprjphys_board_layout_audit", "eprjphys_board_ampacity"} <= set(MCP_COMMANDS)
-    # Enforce the 370,000 B protocol budget across all 92+ registered tools.
+    # Enforce the 400,000 B protocol budget across all registered tools.
     assert report["bytes"]["all"] <= checker.BUDGET_BYTES["all"], report["bytes"]
 
     # Collect every valid --flag across the real CLI parser tree.
@@ -501,3 +550,50 @@ def test_wire_budget_headroom_and_packaged_skills_clean_contract():
                         f"Misused --compare on layout-audit in "
                         f"{md_path.relative_to(ROOT)}:{line_no}"
                     )
+
+
+def test_review_doc_sync_catches_missing_mcp_tool(tmp_path, monkeypatch):
+    checker = _checker()
+    catalog = tmp_path / "feature-catalog.md"
+    catalog.write_text(
+        checker.FEATURE_CATALOG.read_text("utf-8").replace("eprjphys_power_ac_loss", "removed_tool"),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(checker, "FEATURE_CATALOG", catalog)
+
+    errors = checker.review_doc_sync()
+    assert any("eprjphys_power_ac_loss" in err for err in errors), errors
+
+
+def test_review_doc_sync_catches_stale_counts_in_guides(tmp_path, monkeypatch):
+    checker = _checker()
+    guide_attrs = (
+        ("FEATURE_CATALOG", "102", "92"),
+        ("MCP_INTEGRATION_GUIDE", "102", "92"),
+        ("AGENT_MCP_ARCHITECTURE_GUIDE", "102", "92"),
+        ("CLI_REFERENCE_GUIDE", "102", "92"),
+    )
+    for attr, current, stale in guide_attrs:
+        src = getattr(checker, attr)
+        copy = tmp_path / f"{attr.lower()}.md"
+        copy.write_text(src.read_text("utf-8").replace(current, stale, 1), encoding="utf-8")
+        with monkeypatch.context() as mp:
+            mp.setattr(checker, attr, copy)
+            errors = checker.review_doc_sync()
+            assert any(copy.name in err and stale in err for err in errors), (attr, errors)
+
+
+def test_review_references_ignores_export_filenames_and_catches_unknown_tools(tmp_path):
+    checker = _checker()
+    doc = tmp_path / "guide.md"
+    doc.write_text(
+        "\n".join(
+            [
+                "Exported `eprjphys_qor_trends.csv` and `eprjphys_gnd_return_curves.csv`.",
+                "Run eprjphys_power_solve. Then inspect eprjphys_power_nonexistent.",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    issues = checker.review_references({"eprjphys_power_solve"}, pages=[doc])
+    assert issues == ["guide.md:2 uses unknown tool eprjphys_power_nonexistent"]

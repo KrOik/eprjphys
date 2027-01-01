@@ -373,7 +373,7 @@ def _restore(repo, board, args, owner, lease, head, target, policy, txid):
                 except Exception:
                     actual = None
                 if actual in (current["source_sha256"], previous["source_sha256"]):
-                    repo.checkout(head, board)
+                    repo.checkout(head, board, force=True)
                     if desired_yaml != original_yaml:
                         apply_yaml(repo, original_yaml)
             if managed:

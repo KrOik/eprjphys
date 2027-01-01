@@ -769,7 +769,7 @@ def test_vcs_diff_and_ci_run_auto_discover_manifest_and_intent(
         encoding="utf-8",
     )
 
-    override_manifest = tmp_path / "override_manifest.yaml"
+    override_manifest = repo_root / "override_manifest.yaml"
     override_manifest.write_text(
         "\n".join(
             [
@@ -1788,7 +1788,630 @@ def test_vcs_visual_diff_raw_html_transport_modes(
     assert bad_err["ok"] is False
 
 
+def test_vcs_revision_checkout_dirty_guard_and_auto_savepoint(
+    seeded_kicad_repo: tuple[Path, Path, str, str],
+    shared_bridge_url: str,
+    tmp_path: Path,
+) -> None:
+    repo_root, board_file, c1_id, c2_id = seeded_kicad_repo
+    repo = HardwareRepo(repo_root)
+    base_url = shared_bridge_url
+    v1_bytes = repo.get_blob(repo.get_commit(c1_id)["raw_blob"])
+    v2_bytes = repo.get_blob(repo.get_commit(c2_id)["raw_blob"])
+    assert board_file.read_bytes() == v2_bytes
+
+    # 1. Clean working tree checkout (same branch) works without overwrite_confirmed.
+    st_clean, _, res_clean = _post_json(
+        base_url,
+        "/api/v1/vcs/revision",
+        {
+            "repo_root": str(repo_root),
+            "action": "checkout",
+            "ref": c1_id,
+            "branch": "main",
+            "board_path": "board.kicad_pcb",
+            "expected_head": c2_id,
+            "confirmed": True,
+        },
+    )
+    assert st_clean == 200
+    assert res_clean["ok"] is True
+    assert board_file.read_bytes() == v1_bytes
+
+    # Restore disk back to HEAD (c2) cleanly so working tree is clean at HEAD.
+    repo.checkout(c2_id, board_file, force=True)
+    assert repo.status(board_file)["state"] == "clean"
+
+    # 2. Same-branch dirty checkout without overwrite_confirmed is blocked and preserves disk.
+    dirty_text = KICAD_HEAD_BOARD.replace("(width 0.25)", "(width 0.65)")
+    board_file.write_text(dirty_text, encoding="utf-8")
+    dirty_bytes = board_file.read_bytes()
+    dirty_sha = repo.status(board_file)["source_sha256"]
+
+    st_block, _, err_block = _post_json(
+        base_url,
+        "/api/v1/vcs/revision",
+        {
+            "repo_root": str(repo_root),
+            "action": "checkout",
+            "ref": c1_id,
+            "branch": "main",
+            "board_path": "board.kicad_pcb",
+            "expected_head": c2_id,
+            "confirmed": True,
+        },
+    )
+    assert st_block == 400
+    assert err_block["ok"] is False
+    assert err_block["error"]["code"] == "vcs_dirty_working_tree"
+    assert board_file.read_bytes() == dirty_bytes
+
+    # 3. Cross-branch dirty checkout without overwrite_confirmed is also blocked.
+    st_br, _, _ = _post_json(
+        base_url,
+        "/api/v1/vcs/branches",
+        {"repo_root": str(repo_root), "action": "create", "name": "feat/base", "start_ref": c1_id},
+    )
+    assert st_br == 200
+    st_sw, _, _ = _post_json(
+        base_url,
+        "/api/v1/vcs/branches",
+        {"repo_root": str(repo_root), "action": "switch", "name": "feat/base"},
+    )
+    assert st_sw == 200
+    st_cross_block, _, err_cross = _post_json(
+        base_url,
+        "/api/v1/vcs/revision",
+        {
+            "repo_root": str(repo_root),
+            "action": "checkout",
+            "ref": c1_id,
+            "branch": "feat/base",
+            "board_path": "board.kicad_pcb",
+            "expected_head": c1_id,
+            "confirmed": True,
+        },
+    )
+    assert st_cross_block == 400
+    assert err_cross["ok"] is False
+    assert err_cross["error"]["code"] == "vcs_dirty_working_tree"
+    assert board_file.read_bytes() == dirty_bytes
+
+    # Switch back to main for expected_source mismatch & confirmed overwrite tests.
+    st_sw_main, _, _ = _post_json(
+        base_url,
+        "/api/v1/vcs/branches",
+        {"repo_root": str(repo_root), "action": "switch", "name": "main"},
+    )
+    assert st_sw_main == 200
+
+    # 4. overwrite_confirmed=True with mismatched expected_source is rejected.
+    st_stale, _, err_stale = _post_json(
+        base_url,
+        "/api/v1/vcs/revision",
+        {
+            "repo_root": str(repo_root),
+            "action": "checkout",
+            "ref": c1_id,
+            "branch": "main",
+            "board_path": "board.kicad_pcb",
+            "expected_head": c2_id,
+            "expected_source": "0" * 64,
+            "confirmed": True,
+            "overwrite_confirmed": True,
+        },
+    )
+    assert st_stale == 400
+    assert err_stale["ok"] is False
+    assert board_file.read_bytes() == dirty_bytes
+
+    # 5. overwrite_confirmed=True with matching expected_source creates auto-savepoint backup.
+    st_ok, _, res_ok = _post_json(
+        base_url,
+        "/api/v1/vcs/revision",
+        {
+            "repo_root": str(repo_root),
+            "action": "checkout",
+            "ref": c1_id,
+            "branch": "main",
+            "board_path": "board.kicad_pcb",
+            "expected_head": c2_id,
+            "expected_source": dirty_sha,
+            "confirmed": True,
+            "overwrite_confirmed": True,
+        },
+    )
+    assert st_ok == 200
+    assert res_ok["ok"] is True
+    backup_id = res_ok.get("backup_id")
+    assert isinstance(backup_id, str) and len(backup_id) >= 8
+    assert board_file.read_bytes() == v1_bytes
+
+    # Recovering from backup_id restores the exact overwritten uncommitted bytes.
+    recovered_path = tmp_path / "recovered_dirty.kicad_pcb"
+    rec = repo.checkout(backup_id, recovered_path)
+    assert rec["verified"] is True
+    assert recovered_path.read_bytes() == dirty_bytes
 
 
+def test_vcs_resolve_path_containment_across_gate_and_vcs_endpoints(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    shared_bridge_url: str,
+) -> None:
+    """Security regression: _vcs_resolve_path enforces repo_root containment across gate & VCS endpoints."""
+    workspace_dir = tmp_path / "workspace"
+    workspace_dir.mkdir()
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+
+    # Seed valid workspace files
+    board_inside = workspace_dir / "board.kicad_pcb"
+    board_inside.write_text(KICAD_BASE_BOARD, encoding="utf-8")
+    design_inside = workspace_dir / "design.json"
+    design_inside.write_text(json.dumps({"board_name": "inside", "rails": []}), encoding="utf-8")
+    obj_inside = workspace_dir / "board.obj"
+    obj_inside.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
+
+    # Seed canary files outside workspace_dir
+    canary_json = outside_dir / "canary.json"
+    canary_json.write_text(json.dumps({"secret": "outside-canary", "rails": []}), encoding="utf-8")
+    canary_board = outside_dir / "canary.kicad_pcb"
+    canary_board.write_text(KICAD_BASE_BOARD, encoding="utf-8")
+    canary_obj = outside_dir / "canary.obj"
+    canary_obj.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
+
+    # Seed symlinks inside workspace_dir pointing outside workspace_dir
+    sym_design = workspace_dir / "sym_design.json"
+    sym_board = workspace_dir / "sym_board.kicad_pcb"
+    sym_obj = workspace_dir / "sym_obj.obj"
+    can_symlink = True
+    try:
+        sym_design.symlink_to(canary_json)
+        sym_board.symlink_to(canary_board)
+        sym_obj.symlink_to(canary_obj)
+    except OSError:
+        can_symlink = False
+
+    # Seed protected metadata file inside workspace_dir
+    git_dir = workspace_dir / ".git"
+    git_dir.mkdir()
+    git_canary = git_dir / "config.json"
+    git_canary.write_text(json.dumps({"secret": "git-meta"}), encoding="utf-8")
+
+    # Run with CWD inside workspace_dir so unanchored `../outside/canary.*` would hit canary if unguarded.
+    monkeypatch.chdir(workspace_dir)
+    base_url = shared_bridge_url
+
+    # 1. /api/v1/gate/assertions
+    assert_cases = [
+        {"repo_root": str(workspace_dir), "design_path": str(canary_json)},
+        {"design_path": "../outside/canary.json"},
+        {"design_path": "design.json"},
+        {"design_path": str(canary_json)},
+        {"repo_root": str(workspace_dir), "design_path": ".git/config.json"},
+        {"repo_root": str(workspace_dir), "design_path": "design.json\x00.txt"},
+    ]
+    if can_symlink:
+        assert_cases.extend(
+            [
+                {"repo_root": str(workspace_dir), "design_path": "sym_design.json"},
+                {"repo_root": str(workspace_dir), "design_path": str(sym_design)},
+            ]
+        )
+    for payload in assert_cases:
+        st, _, err = _post_json(base_url, "/api/v1/gate/assertions", payload)
+        assert st == 400, (payload, st, err)
+        err_text = json.dumps(err)
+        assert str(outside_dir) not in err_text
+        assert str(workspace_dir) not in err_text
+
+    # Missing design_path inside repo_root maps cleanly to HTTP 400 without leaking host paths
+    st_missing, _, err_missing = _post_json(
+        base_url,
+        "/api/v1/gate/assertions",
+        {"repo_root": str(workspace_dir), "design_path": "does_not_exist.json"},
+    )
+    assert st_missing == 400, err_missing
+    assert str(workspace_dir) not in json.dumps(err_missing)
+
+    # Valid relative & absolute design_path inside repo_root still succeed
+    for valid_design in ("design.json", str(design_inside)):
+        st_ok, _, ok_res = _post_json(
+            base_url,
+            "/api/v1/gate/assertions",
+            {"repo_root": str(workspace_dir), "design_path": valid_design},
+        )
+        assert st_ok == 200, (valid_design, ok_res)
+        assert "findings" in ok_res
+
+    # 2. /api/v1/gate/electrical
+    elec_cases = [
+        {"repo_root": str(workspace_dir), "schematic_path": str(canary_board)},
+        {"schematic_path": "../outside/canary.kicad_pcb"},
+        {"repo_root": str(workspace_dir), "design_path": str(canary_json)},
+    ]
+    if can_symlink:
+        elec_cases.append({"repo_root": str(workspace_dir), "schematic_path": "sym_board.kicad_pcb"})
+    for payload in elec_cases:
+        st, _, err = _post_json(base_url, "/api/v1/gate/electrical", payload)
+        assert st == 400, (payload, st, err)
+        assert str(outside_dir) not in json.dumps(err)
+
+    # 3. /api/v1/gate/collision
+    col_cases = [
+        {"repo_root": str(workspace_dir), "obj_path": str(canary_obj)},
+        {"obj_path": "../outside/canary.obj"},
+        {"obj_path": str(canary_obj)},
+    ]
+    if can_symlink:
+        col_cases.extend(
+            [
+                {"repo_root": str(workspace_dir), "obj_path": "sym_obj.obj"},
+                {"repo_root": str(workspace_dir), "obj_path": str(sym_obj)},
+            ]
+        )
+    for payload in col_cases:
+        st, _, err = _post_json(base_url, "/api/v1/gate/collision", payload)
+        assert st == 400, (payload, st, err)
+        assert str(outside_dir) not in json.dumps(err)
+
+    # Valid obj_path inside repo_root still succeeds
+    st_col, _, res_col = _post_json(
+        base_url,
+        "/api/v1/gate/collision",
+        {"repo_root": str(workspace_dir), "obj_path": str(obj_inside)},
+    )
+    assert st_col == 200, res_col
+
+    # 4. /api/v1/gate/dfm
+    dfm_cases = [
+        {"repo_root": str(workspace_dir), "board_path": str(canary_board)},
+        {"board_path": "../outside/canary.kicad_pcb"},
+        {
+            "repo_root": str(workspace_dir),
+            "board_path": "board.kicad_pcb",
+            "design_path": str(canary_json),
+        },
+    ]
+    if can_symlink:
+        dfm_cases.extend(
+            [
+                {"repo_root": str(workspace_dir), "board_path": "sym_board.kicad_pcb"},
+                {
+                    "repo_root": str(workspace_dir),
+                    "board_path": "board.kicad_pcb",
+                    "design_path": "sym_design.json",
+                },
+            ]
+        )
+    for payload in dfm_cases:
+        st, _, err = _post_json(base_url, "/api/v1/gate/dfm", payload)
+        assert st == 400, (payload, st, err)
+        assert str(outside_dir) not in json.dumps(err)
+
+    # Valid DFM with board_path and design_path inside repo_root succeeds
+    st_dfm, _, res_dfm = _post_json(
+        base_url,
+        "/api/v1/gate/dfm",
+        {
+            "repo_root": str(workspace_dir),
+            "board_path": str(board_inside),
+            "design_path": "design.json",
+        },
+    )
+    assert st_dfm == 200, res_dfm
+
+    # 5. /api/v1/vcs/status (both before and after repo init)
+    for initialized in (False, True):
+        if initialized:
+            st_init, _, _ = _post_json(
+                base_url, "/api/v1/vcs/init", {"repo_root": str(workspace_dir)}
+            )
+            assert st_init == 200
+        status_cases = [
+            {"repo_root": str(workspace_dir), "board_path": str(canary_board)},
+            {"repo_root": str(workspace_dir), "board_path": "../outside/canary.kicad_pcb"},
+            {"repo_root": str(workspace_dir), "board_path": ".git/config.json"},
+            {"repo_root": str(workspace_dir), "board_path": "board.kicad_pcb\x00.txt"},
+        ]
+        if can_symlink:
+            status_cases.extend(
+                [
+                    {"repo_root": str(workspace_dir), "board_path": "sym_board.kicad_pcb"},
+                    {"repo_root": str(workspace_dir), "board_path": str(sym_board)},
+                ]
+            )
+        for payload in status_cases:
+            st, _, err = _post_json(base_url, "/api/v1/vcs/status", payload)
+            assert st == 400, (initialized, payload, st, err)
+            assert err["error"]["code"] == "bad_request"
+            assert str(outside_dir) not in err["error"]["message"]
+            assert str(workspace_dir) not in err["error"]["message"]
 
 
+def test_vcs_and_ci_anchor_repo_root_to_allowed_roots(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """HTTP bridge VCS and CI endpoints must anchor repo_root to configured allowed roots."""
+    from bridge_helpers import _serve
+    from eprjphys.server.http_bridge import BridgeServer
+
+    managed_root = tmp_path / "managed_workspaces"
+    managed_root.mkdir()
+    outside_target = tmp_path / "outside_workspace_target"
+    extra_allowed_root = tmp_path / "extra_allowed_root"
+    extra_allowed_root.mkdir()
+    cache_dir = tmp_path / "_bridge_cache"
+
+    sample_board = tmp_path / "sample.kicad_pcb"
+    sample_board.write_text(KICAD_BASE_BOARD, encoding="utf-8")
+
+    monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(managed_root))
+    monkeypatch.delenv("EPRJPHYS_ALLOWED_REPO_ROOTS", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    easyeda_headers = {"Origin": "https://pro.easyeda.com"}
+
+    server = BridgeServer(host="127.0.0.1", port=0, quiet=True, cache_dir=cache_dir)
+    with _serve(server) as (_srv, base_url):
+        # 1. Exact live-bridge verification check: outside repo_root is rejected with 400
+        #    and creates neither .eprjphys/config.json nor diff-canary.html.
+        st_init, _, err_init = _post_json(
+            base_url,
+            "/api/v1/vcs/init",
+            {"repo_root": str(outside_target)},
+            headers=easyeda_headers,
+        )
+        assert st_init == 400, err_init
+        assert err_init["error"]["code"] == "bad_request"
+        assert str(outside_target) not in err_init["error"]["message"]
+        assert str(tmp_path) not in err_init["error"]["message"]
+        assert not (outside_target / ".eprjphys" / "config.json").exists()
+        assert not outside_target.exists()
+
+        st_vdiff, _, err_vdiff = _post_json(
+            base_url,
+            "/api/v1/vcs/visual-diff",
+            {
+                "repo_root": str(outside_target),
+                "base_path": str(sample_board),
+                "head_path": str(sample_board),
+                "out_path": "diff-canary.html",
+                "return_html": False,
+            },
+            headers=easyeda_headers,
+        )
+        assert st_vdiff == 400, err_vdiff
+        assert err_vdiff["error"]["code"] == "bad_request"
+        assert str(outside_target) not in err_vdiff["error"]["message"]
+        assert not (outside_target / "diff-canary.html").exists()
+        assert not outside_target.exists()
+
+        # 2. All other /api/v1/vcs/* and /api/v1/ci/* endpoints reject outside repo_root.
+        outside_requests: list[tuple[str, dict[str, Any]]] = [
+            ("/api/v1/vcs/status", {"repo_root": str(outside_target)}),
+            ("/api/v1/vcs/log", {"repo_root": str(outside_target)}),
+            (
+                "/api/v1/vcs/commit",
+                {
+                    "repo_root": str(outside_target),
+                    "board_path": str(sample_board),
+                    "message": "should fail",
+                },
+            ),
+            ("/api/v1/vcs/branches", {"repo_root": str(outside_target), "action": "list"}),
+            ("/api/v1/vcs/tags", {"repo_root": str(outside_target), "action": "list"}),
+            (
+                "/api/v1/vcs/revision",
+                {"repo_root": str(outside_target), "action": "copy", "ref": "HEAD"},
+            ),
+            (
+                "/api/v1/vcs/checkout",
+                {
+                    "repo_root": str(outside_target),
+                    "ref": "HEAD",
+                    "output_path": "out.kicad_pcb",
+                },
+            ),
+            ("/api/v1/vcs/locks", {"repo_root": str(outside_target), "action": "list"}),
+            (
+                "/api/v1/vcs/diff",
+                {
+                    "repo_root": str(outside_target),
+                    "base_path": str(sample_board),
+                    "head_path": str(sample_board),
+                },
+            ),
+            ("/api/v1/vcs/ledger", {"repo_root": str(outside_target), "action": "ledger"}),
+            (
+                "/api/v1/vcs/reviews",
+                {
+                    "repo_root": str(outside_target),
+                    "action": "get",
+                    "base_canonical_sha256": "a" * 64,
+                    "head_canonical_sha256": "b" * 64,
+                },
+            ),
+            (
+                "/api/v1/ci/run",
+                {
+                    "repo_root": str(outside_target),
+                    "board_path": str(sample_board),
+                    "target": "pr-fast",
+                    "out_dir": "ci_out",
+                },
+            ),
+            ("/api/v1/ci/manifest/read", {"repo_root": str(outside_target)}),
+            (
+                "/api/v1/ci/manifest/save",
+                {
+                    "repo_root": str(outside_target),
+                    "mode": "yaml",
+                    "yaml_text": "project:\n  name: bad\n",
+                },
+            ),
+        ]
+        for endpoint, payload in outside_requests:
+            st, _, err = _post_json(base_url, endpoint, payload, headers=easyeda_headers)
+            assert st == 400, (endpoint, st, err)
+            assert str(outside_target) not in err["error"]["message"]
+            assert str(tmp_path) not in err["error"]["message"]
+        assert not outside_target.exists()
+
+        # 3. Symlink inside allowed root pointing outside allowed root is rejected before any write.
+        symlink_escape = managed_root / "escape_link"
+        try:
+            symlink_escape.symlink_to(outside_target)
+        except OSError:
+            symlink_supported = False
+        else:
+            symlink_supported = True
+        if symlink_supported:
+            st_sym_init, _, err_sym_init = _post_json(
+                base_url,
+                "/api/v1/vcs/init",
+                {"repo_root": str(symlink_escape)},
+                headers=easyeda_headers,
+            )
+            assert st_sym_init == 400, err_sym_init
+            assert err_sym_init["error"]["code"] == "bad_request"
+            assert not outside_target.exists()
+
+            st_sym_vdiff, _, err_sym_vdiff = _post_json(
+                base_url,
+                "/api/v1/vcs/visual-diff",
+                {
+                    "repo_root": str(symlink_escape),
+                    "base_path": str(sample_board),
+                    "head_path": str(sample_board),
+                    "out_path": "diff-canary.html",
+                    "return_html": False,
+                },
+                headers=easyeda_headers,
+            )
+            assert st_sym_vdiff == 400, err_sym_vdiff
+            assert err_sym_vdiff["error"]["code"] == "bad_request"
+            assert not outside_target.exists()
+
+        # 4. Empty string, null bytes, traversal, and protected metadata dirs are rejected.
+        for bad_root in (
+            "",
+            "   ",
+            f"{managed_root}\x00bad",
+            str(managed_root / ".." / "outside_workspace_target"),
+            str(managed_root / ".git"),
+            str(managed_root / ".eprjphys"),
+            str(managed_root / "proj" / ".git" / "sub"),
+            str(managed_root / "proj" / ".eprjphys" / "sub"),
+        ):
+            st_bad, _, err_bad = _post_json(
+                base_url,
+                "/api/v1/vcs/init",
+                {"repo_root": bad_root},
+                headers=easyeda_headers,
+            )
+            assert st_bad == 400, (bad_root, st_bad, err_bad)
+            assert err_bad["error"]["code"] == "bad_request"
+            assert str(tmp_path) not in err_bad["error"]["message"]
+
+        # 5. Valid managed-workspace repo_root works normally across VCS and CI endpoints.
+        valid_repo = managed_root / "valid_project"
+        valid_repo.mkdir()
+        valid_board = valid_repo / "board.kicad_pcb"
+        valid_board.write_text(KICAD_BASE_BOARD, encoding="utf-8")
+
+        st_ok, _, init_res = _post_json(
+            base_url,
+            "/api/v1/vcs/init",
+            {"repo_root": str(valid_repo)},
+            headers=easyeda_headers,
+        )
+        assert st_ok == 200, init_res
+        assert (valid_repo / ".eprjphys" / "config.json").is_file()
+
+        st_commit, _, commit_res = _post_json(
+            base_url,
+            "/api/v1/vcs/commit",
+            {"repo_root": str(valid_repo), "board_path": "board.kicad_pcb", "message": "v1"},
+            headers=easyeda_headers,
+        )
+        assert st_commit == 200, commit_res
+        cid = commit_res["commit"]["commit_id"]
+
+        st_ok_vdiff, _, vdiff_res = _post_json(
+            base_url,
+            "/api/v1/vcs/visual-diff",
+            {
+                "repo_root": str(valid_repo),
+                "base_ref": cid,
+                "head_ref": cid,
+                "out_path": "diff.html",
+                "return_html": False,
+            },
+            headers=easyeda_headers,
+        )
+        assert st_ok_vdiff == 200, vdiff_res
+        assert (valid_repo / "diff.html").is_file()
+
+        st_ok_co, _, co_res = _post_json(
+            base_url,
+            "/api/v1/vcs/checkout",
+            {"repo_root": str(valid_repo), "ref": cid, "output_path": "copy.kicad_pcb"},
+            headers=easyeda_headers,
+        )
+        assert st_ok_co == 200, co_res
+        assert (valid_repo / "copy.kicad_pcb").is_file()
+
+        # 6. Explicit EPRJPHYS_ALLOWED_REPO_ROOTS allows configured roots while still rejecting others.
+        env_repo = extra_allowed_root / "env_repo"
+        monkeypatch.setenv("EPRJPHYS_ALLOWED_REPO_ROOTS", str(extra_allowed_root))
+        st_env_ok, _, env_res = _post_json(
+            base_url,
+            "/api/v1/vcs/init",
+            {"repo_root": str(env_repo)},
+            headers=easyeda_headers,
+        )
+        assert st_env_ok == 200, env_res
+        assert (env_repo / ".eprjphys" / "config.json").is_file()
+
+        st_still_bad, _, _ = _post_json(
+            base_url,
+            "/api/v1/vcs/init",
+            {"repo_root": str(outside_target)},
+            headers=easyeda_headers,
+        )
+        assert st_still_bad == 400
+        assert not outside_target.exists()
+
+    # 7. Explicit BridgeServer(allowed_repo_roots=...) allows configured roots without env var.
+    monkeypatch.delenv("EPRJPHYS_ALLOWED_REPO_ROOTS", raising=False)
+    opt_allowed = tmp_path / "server_opt_allowed"
+    opt_allowed.mkdir()
+    opt_repo = opt_allowed / "opt_repo"
+    server_with_roots = BridgeServer(
+        host="127.0.0.1",
+        port=0,
+        quiet=True,
+        cache_dir=cache_dir,
+        allowed_repo_roots=(opt_allowed,),
+    )
+    with _serve(server_with_roots) as (_srv2, base_url2):
+        st_opt_ok, _, opt_res = _post_json(
+            base_url2,
+            "/api/v1/vcs/init",
+            {"repo_root": str(opt_repo)},
+            headers=easyeda_headers,
+        )
+        assert st_opt_ok == 200, opt_res
+        assert (opt_repo / ".eprjphys" / "config.json").is_file()
+
+        st_opt_bad, _, _ = _post_json(
+            base_url2,
+            "/api/v1/vcs/init",
+            {"repo_root": str(outside_target)},
+            headers=easyeda_headers,
+        )
+        assert st_opt_bad == 400
+        assert not outside_target.exists()
