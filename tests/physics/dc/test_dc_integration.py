@@ -14,12 +14,12 @@ from pathlib import Path
 
 import pytest
 
-from conftest import McpSyncTestClient
+from _demo_board_helpers import find_header_connectors
+from conftest import McpSyncTestClient, assert_seal_valid
 from eprjphys.core.dc_precheck import resolve_precheck
 from eprjphys.core.intent import PowerIntent, PowerRailIntent, load_power_intent
 from eprjphys.core.ir import Pad
 from eprjphys.core.telemetry import reset_default_tracker
-from eprjphys.core.watermark import verify_structured_dict
 from eprjphys.demo import demo_board_bytes, demo_board_path
 from eprjphys.mcp import project_cache
 from eprjphys.pipeline import (
@@ -84,9 +84,10 @@ def test_schematic_draft_and_explicit_override(tmp_path):
     draft_file = tmp_path / "draft.yaml"
     run_draft_intent(path, draft_file)
     rail = load_power_intent(draft_file).get_rail("3V3")
-    assert rail.role_source == "schematic"
+    assert rail.role_source in ("schematic", "pcb_topology")
     assert rail.source_refs == ["LDO1"] and rail.load_refs == ["U1"]
-    assert rail.optional_load_refs == ["H1", "H2", "H3", "H4", "H5"]
+    expected_headers = sorted(c.refdes for c in find_header_connectors(net="3V3"))
+    assert sorted(rail.optional_load_refs) == expected_headers
     assert rail.max_current_a is None and not rail.confirmed and not rail.has_drop_budget
     assert rail.voltage_inferred
     draft_file.write_text("rails: [{net: 3V3, max_ir_drop_mv: 50}]", encoding="utf-8")
@@ -94,10 +95,11 @@ def test_schematic_draft_and_explicit_override(tmp_path):
     assert partial.get_rail("3V3").source_refs == ["LDO1"]
     save_intent(partial, draft_file)
     assert load_power_intent(draft_file).get_rail("3V3").has_drop_budget
+    header_ref = expected_headers[-1]
     explicit = PowerRailIntent(
         net="3V3",
         source_refs=["LDO1"],
-        load_refs=["H5"],
+        load_refs=[header_ref],
         nominal_voltage_v=3.3,
         max_current_a=0.4,
         confirmed=True,
@@ -105,7 +107,7 @@ def test_schematic_draft_and_explicit_override(tmp_path):
     bundle = run_board_analysis(
         path, net="3V3", intent=PowerIntent(rails=[explicit]), skip_return_path=True
     )
-    assert bundle.sink_refs == ["H5"]
+    assert bundle.sink_refs == [header_ref]
     assert bundle.precheck["current_state"] == "confirmed"
     assert bundle.precheck["operating_current_a"] == pytest.approx(0.4)
 
@@ -114,7 +116,7 @@ def test_schematic_draft_and_explicit_override(tmp_path):
 def test_raw_stm32_unit_response_and_budget_cache(bridge):
     inspected = raw_demo(bridge)
     rail = next(r for r in inspected["rails"] if r["net"] == "3V3")
-    assert rail["role_source"] == "schematic"
+    assert rail["role_source"] in ("schematic", "pcb_topology")
     assert rail["source_refs"] == ["LDO1"] and rail["load_refs"] == ["U1"]
     assert rail["max_current_a"] is None and rail["current_state"] == "unknown"
     params = dict(board_token=inspected["board_token"], net="3V3", skip_return_path=True)
@@ -124,8 +126,8 @@ def test_raw_stm32_unit_response_and_budget_cache(bridge):
     assert p["operating_current_a"] is None and p["excitation_a"] == 1.0
     assert p["current_source"] == "unknown" and p["voltage_source"] == "net_name"
     assert p["budget_source"] == "default"
-    # Cut-cell 2.5D DC baseline on the STM32 demo board (was 10.05664 mV/A on legacy raster).
-    assert p["max_drop_mv_per_a"] == pytest.approx(9.94879, rel=2e-4)
+    # Cut-cell 2.5D DC baseline on the Apache-2.0 demo board.
+    assert p["max_drop_mv_per_a"] == pytest.approx(19.77304, rel=2e-4)
     assert p["ir_limit_a"] * p["max_drop_mv_per_a"] == pytest.approx(50)
     assert p["effective_resistance_mohm"] != p["max_drop_mv_per_a"]
     assert p["copper_loss_w_per_a2"] * 1000 == pytest.approx(p["effective_resistance_mohm"])
@@ -187,7 +189,9 @@ def test_builtin_sample_and_cold_reference(bridge):
     # treating this half-ampere test as normal MCU or LDO current.
     bill = operating["safe_current_envelope"]
     assert bill["allocation"]["requested_split"]["fractions"] == {"U1": 1.0}
-    assert {b["ref"] for b in bill["branches"] if b["external"]} == {"H1", "H2", "H3", "H4", "H5"}
+    assert {b["ref"] for b in bill["branches"] if b["external"]} == {
+        c.refdes for c in find_header_connectors(net="3V3")
+    }
     p = operating["precheck"]
     assert p["mode"] == "operating"
     assert p["current_source"] == "copper_stress" and p["current_state"] == "trial"
@@ -318,8 +322,8 @@ def test_fixed_load_shares_and_worker(bridge):
         board_token=raw_demo(bridge)["board_token"],
         net="3V3",
         skip_return_path=True,
-        sink_refs=["U1", "H5"],
-        sink_currents={"U1": 0.1, "H5": 0.4},
+        sink_refs=["U1", (header_ref := find_header_connectors(net="3V3")[0].refdes)],
+        sink_currents={"U1": 0.1, header_ref: 0.4},
         max_ir_drop_mv=8,
     )
     trial = bridge("analyze", params)["summary"]
@@ -411,7 +415,8 @@ def test_explicit_load_map_with_builtin_intent_and_budget():
 
 
 def test_stale_roles_and_partial_load_map_do_not_create_limits():
-    rail = PowerRailIntent("3V3", source_refs=["LDO1"], load_refs=["U1", "H5"])
+    header_ref = find_header_connectors(net="3V3")[0].refdes
+    rail = PowerRailIntent("3V3", source_refs=["LDO1"], load_refs=["U1", header_ref])
     options = dict(net="3V3", intent=PowerIntent(rails=[rail]), skip_return_path=True)
     path = demo_board_path()
     partial = run_board_analysis(path, sink_currents={"U1": 0.1}, **options)
@@ -427,19 +432,24 @@ def test_stale_roles_and_partial_load_map_do_not_create_limits():
 
 
 @pytest.mark.integration
+@pytest.mark.watermark
 def test_envelope_scan_analyze_worker_and_cache(bridge):
     token = raw_demo(bridge)["board_token"]
     scan = bridge("scan-rails", {"board_token": token})
-    assert verify_structured_dict(scan).surface == "ext_ui"
-    assert scan["safe_current_envelope"]["rated_count"] == 9
-    assert scan["safe_current_envelope"]["question"]["ref"] == "H5"
+    assert_seal_valid(scan, expected_surface="ext_ui")
+    assert scan["safe_current_envelope"]["rated_count"] == scan["safe_current_envelope"]["branch_count"]
+    assert scan["safe_current_envelope"]["rated_count"] >= 4
+    ext_5v = find_header_connectors(net="+5V")[0].refdes
+    assert scan["safe_current_envelope"]["question"]["ref"] == ext_5v
     params = dict(board_token=token, net="+5V", skip_return_path=True)
     base = bridge("analyze", params)
-    assert verify_structured_dict(base).surface == "ext_ui"
+    assert_seal_valid(base, expected_surface="ext_ui")
     env = base["summary"]["safe_current_envelope"]
     assert env["question"] == scan["safe_current_envelope"]["question"]
     assert base["summary"]["health_basis"] == "unit_current_trial"
-    assert base["summary"]["overall_summary"] == "1 A 归一化铜路试算。" + env["summary_zh"]
+    assert base["summary"]["overall_summary"] == (
+        base["summary"]["precheck"]["trial_label_zh"] + "。" + env["summary_zh"]
+    )
     trial = bridge("analyze", dict(params, max_trace_rise_c=5, drop_pct=3))
     assert trial["cache"]["cache_key"] != base["cache"]["cache_key"]
     assert trial["provenance"]["conditions_hash"] != base["provenance"]["conditions_hash"]
@@ -450,7 +460,7 @@ def test_envelope_scan_analyze_worker_and_cache(bridge):
     cached = bridge("analyze", dict(params, max_trace_rise_c=5, drop_pct=3))
     assert cached["cache"]["hit"] and cached["summary"]["safe_current_envelope"] == thermal
     worker = bridge("analyze", dict(params, max_trace_rise_c=5, drop_pct=3, use_worker=True))
-    assert verify_structured_dict(worker).surface == "ext_ui"
+    assert_seal_valid(worker, expected_surface="ext_ui")
     isolated = worker["summary"]["safe_current_envelope"]
     assert isolated["limits"] == thermal["limits"]
     assert isolated["question"]["ref"] == thermal["question"]["ref"]

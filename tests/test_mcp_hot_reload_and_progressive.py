@@ -106,12 +106,17 @@ def test_initialize_declares_fixed_catalog_and_updated_instructions() -> None:
                         assert init.capabilities.tools.list_changed is False
                         assert init.capabilities.resources is not None
                         assert init.capabilities.resources.list_changed is True
+                        from eprjphys.report.provenance_copy import NON_CERTIFICATION_DISCLAIMER_EN
+
                         instr = init.instructions or ""
                         assert "eprjphys://artifacts/" in instr
                         assert "read-only" in instr and "authorized writer" in instr
                         assert "BEFORE DC" not in instr
                         assert "eprjphys_workbench_peers" not in instr
-                        assert len(instr) < 500
+                        assert NON_CERTIFICATION_DISCLAIMER_EN in instr
+                        core_instr = instr.replace(NON_CERTIFICATION_DISCLAIMER_EN, "").strip()
+                        assert len(core_instr) < 500
+                        assert len(instr) < 620
                 finally:
                     await c_write.aclose()
                     await s_write.aclose()

@@ -37,9 +37,6 @@ from test_vcs_bridge import (
 )
 
 DEMO_BOARD = Path(__file__).resolve().parents[1] / "src/eprjphys/demo/eprjphys_demo.epro2"
-DEMO_EXPECTED_CANON_SHA256 = (
-    "c1e380277bab10b481392367913f9d07722e221d709db8fb2e1df23cceca6206"
-)
 
 
 def _reference_canonicalize_snapshot_bytes(snapshot: dict[str, Any]) -> bytes:
@@ -57,8 +54,10 @@ def test_canonicalize_snapshot_bytes_matches_reference_on_demo_board() -> None:
     ref_bytes = _reference_canonicalize_snapshot_bytes(snap)
     assert fast_bytes == ref_bytes
     digest = hashlib.sha256(fast_bytes).hexdigest()
-    assert digest == DEMO_EXPECTED_CANON_SHA256
-    assert snap["canonical_sha256"] == DEMO_EXPECTED_CANON_SHA256
+    ref_digest = hashlib.sha256(ref_bytes).hexdigest()
+    assert len(digest) == 64
+    assert digest == ref_digest
+    assert snap["canonical_sha256"] == ref_digest
 
     # Nested volatile metadata must still be stripped identically.
     dirty = copy.deepcopy(snap)

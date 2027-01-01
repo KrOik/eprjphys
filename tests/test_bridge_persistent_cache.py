@@ -19,7 +19,6 @@ from eprjphys.core.vault_crypto import (
     process_vault_key,
     vault_key_scope,
 )
-from eprjphys.core.watermark import verify_structured_dict
 from eprjphys.demo import demo_board_bytes
 from eprjphys.server import board_studies
 from eprjphys.server import http_bridge as bridge
@@ -88,7 +87,9 @@ def _audits(server):
 
 
 @pytest.mark.integration
+@pytest.mark.watermark
 def test_reopen_both_phases_and_reuse_board_audits_for_other_rail(tmp_path, monkeypatch):
+    from conftest import assert_seal_valid
     root = tmp_path / "disk"
     with _bridge(root) as (server, request):
         inspected = _inspect(request)
@@ -130,7 +131,7 @@ def test_reopen_both_phases_and_reuse_board_audits_for_other_rail(tmp_path, monk
         for deferred, old in ((True, p1), (False, p2)):
             fresh = request("analyze", dict(common, skip_board_audits=deferred))
             assert fresh["cache"]["source"] == "disk" and fresh["cache"]["hit"]
-            assert verify_structured_dict(fresh).surface == "ext_ui"
+            assert_seal_valid(fresh, expected_surface="ext_ui")
             for name in ("heatmaps", "impedance", "layout_audit", "return_path_violations"):
                 assert fresh[name] == old[name]
             assert fresh["summary"].get("board_audits_deferred", False) is deferred

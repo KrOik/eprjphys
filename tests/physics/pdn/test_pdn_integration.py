@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
+from conftest import assert_seal_valid
 from eprjphys.adapters import load_board
 from eprjphys.adapters.topology import draft_project_intent
 from eprjphys.core.intent import draft_power_intent_from_board, load_power_intent
@@ -129,9 +128,9 @@ def coupon(tmp_path):
     return path
 
 
+@pytest.mark.watermark
 def test_multirail_draft_and_full_pipeline(tmp_path):
     from eprjphys.core.readiness import evaluate_board_readiness
-    from eprjphys.core.watermark import verify_structured_dict
     from eprjphys.pipeline import run_draft_intent
 
     path = coupon(tmp_path)
@@ -191,7 +190,7 @@ def test_multirail_draft_and_full_pipeline(tmp_path):
     cfg = {"harmonics": 16, "points_per_decade": 10, "anchors_per_decade": 1}
     for action in ("zprofile", "margins", "crosstalk"):
         result = run_integrity(path, action, config=cfg)
-        assert verify_structured_dict(result)
+        assert_seal_valid(result)
         assert result["status"] == "INCOMPLETE" and not result["metrics"]
         if action != "crosstalk":
             assert not result["dc"]["ideal_return"]
@@ -216,17 +215,22 @@ def test_multirail_draft_and_full_pipeline(tmp_path):
 
 
 def test_demo_unconfigured_estimates_and_no_fictitious_switcher():
-    demo = Path(__file__).parents[3] / "src/eprjphys/demo/eprjphys_demo.epro2"
+    from _demo_board_helpers import demo_board_path
+
+    demo = demo_board_path()
     board = load_board(demo)
     intent = draft_project_intent(board, demo)
-    assert intent.analysis["inference"]["coverage"]["capacitors_modeled"] == 14
-    assert len(intent.models["capacitors"]) == 14
+    total_caps = sum(1 for c in board.components if c.refdes.upper().startswith("C"))
+    assert intent.analysis["inference"]["coverage"]["capacitors_modeled"] == total_caps
+    assert len(intent.models["capacitors"]) == total_caps
     assert {x["dielectric"] for x in intent.models["capacitors"].values()} == {"X5R", "X7R", "C0G"}
     assert any(
         x.input_net == "+5V" and x.output_net == "3V3" and x.kind == "ldo"
         for x in intent.regulators
     )
     assert intent.analysis["inference"]["primary_probe"] == ["3V3", "U1"]
+    initial_load_count = len(intent.loads)
+    assert initial_load_count >= 1
     no_switch = run_integrity(board, "crosstalk")
     assert no_switch["status"] == "INCOMPLETE"
     assert no_switch["noise"] == {"preview": True, "sources": []}
@@ -240,8 +244,8 @@ def test_demo_unconfigured_estimates_and_no_fictitious_switcher():
     upstream = run_integrity(board, "zprofile", config=dict(config, net="+5V"), intent=intent)
     assert upstream["profiles"][0]["refdes"] == "LDO1"
     assert [x["pin"] for x in upstream["dc"]["loads"]] == ["LDO1.1"]  # not CE, tied to VIN
-    assert sum(x["current_a"] for x in upstream["dc"]["loads"]) == pytest.approx(0.03504)
-    assert len(intent.loads) == 2  # Preview never edits the published draft.
+    assert sum(x["current_a"] for x in upstream["dc"]["loads"]) == pytest.approx(0.085, rel=1e-3)
+    assert len(intent.loads) == initial_load_count  # Preview never edits the published draft.
 
 
 def test_return_gap_or_stale_geometry_is_not_a_shortcut(tmp_path):

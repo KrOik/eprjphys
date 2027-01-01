@@ -180,7 +180,10 @@ def test_bridge_decoupling_radius_scopes_cached_graph_queries_and_exports(tmp_pa
         assert post()[1]["decap_proximity_mm"] == 10
 
 
+@pytest.mark.watermark
 def test_bridge_sources_queries_cache_and_privacy(tmp_path):
+    from conftest import assert_seal_valid
+
     board = PUBLIC / "mini_2layer.epro2"
     raw = board.read_bytes()
     with running_bridge(tmp_path) as base:
@@ -203,7 +206,7 @@ def test_bridge_sources_queries_cache_and_privacy(tmp_path):
         assert post(board_token="unknown")[0] == 404
         status, offline = post(filename=board.name, content_base64=base64.b64encode(raw).decode())
         assert status == 200 and offline["summary"] == topo["summary"]
-        assert post(board_token=token, export_format="json")[1]["report"]["integrity_seal"]
+        assert_seal_valid(post(board_token=token, export_format="json")[1]["report"])
     events = get_telemetry_tracker().spool.read_recent_events()
     calls = [e for e in events if ROUTE in str(e)]
     assert calls and "nodes_bucket" in json.dumps(calls)
