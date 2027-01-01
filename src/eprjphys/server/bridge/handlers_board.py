@@ -1403,6 +1403,10 @@ class BoardController(DomainController):
                 ) from exc
             except (ValueError, TypeError, KeyError) as exc:
                 raise BridgeValidationError(str(exc)) from exc
+            scenario_key = result.get("scenario_key")
+            if isinstance(scenario_key, str) and scenario_key:
+                entry.last_thermal_scenario_key = scenario_key
+                entry.last_thermal_geometry_hash = geom_hash
             return dict(ok=True, board_token=entry.board_token, **result)
 
     def _require_thermal_volume(self, data):
@@ -1414,7 +1418,12 @@ class BoardController(DomainController):
         geom_hash = entry.geometry_hash if board is entry.board else ""
         if not geom_hash:
             geom_hash = compute_geometry_hash(board)
-        vol = resolve_cached_thermal_volume(geom_hash)
+        active_scenario_key = (
+            entry.last_thermal_scenario_key
+            if entry.last_thermal_scenario_key and entry.last_thermal_geometry_hash == geom_hash
+            else None
+        )
+        vol = resolve_cached_thermal_volume(geom_hash, scenario_key=active_scenario_key)
         if vol is None:
             raise BridgeValidationError(
                 "当前板卡尚无缓存的多层热分析结果，请先运行热检求解。",
