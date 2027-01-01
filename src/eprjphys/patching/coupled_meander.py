@@ -16,26 +16,37 @@ from shapely.geometry.base import BaseGeometry
 
 from eprjphys.core.ir import BoardGeometry, Point2D, TraceSegment, Via
 from eprjphys.patching import meander_common as mp
-from eprjphys.patching.corridor import Scene, _on_layer
+from eprjphys.patching.corridor import Scene, on_layer
+from eprjphys.patching.gnd_via_relocation import (
+    build_gnd_via_relocation_patch,
+    find_gnd_via_relocation_or_delete,
+    gnd_pour_union_by_layer,
+    is_standalone_gnd_via,
+)
 from eprjphys.patching.line_edits import line_values, same_line
 from eprjphys.patching.meander_common import (
-    _EPS,
-    _MIN_LEAD_MM,
-    _RETURN_GND_PAD_MIN_MM,
-    _RETURN_GND_PAD_RATIO,
+    EPS,
+    MIN_LEAD_MM,
+    RETURN_GND_PAD_MIN_MM,
+    RETURN_GND_PAD_RATIO,
+    BuiltMeander,
+    KeepoutZone,
     MeanderConfig,
     MeanderEditSummary,
     MeanderStyle,
-    _BuiltMeander,
-    _KeepoutZone,
 )
 from eprjphys.patching.models import AdditivePatch, PatchKind
 from eprjphys.patching.virtual_apply import apply_patches_to_geometry
 from eprjphys.solvers.stitch_coverage import pad_shape
 
+__all__ = [
+    "CoupledPairCandidate",
+    "plan_coupled_concentric_meander",
+]
+
 
 @dataclass(frozen=True, slots=True)
-class _CoupledPairCandidate:
+class CoupledPairCandidate:
     idx_p: int
     seg_p: TraceSegment
     idx_n: int
@@ -65,11 +76,11 @@ def _find_coupled_segment_pairs(
     pos_net: str,
     neg_net: str,
     config: MeanderConfig,
-) -> list[_CoupledPairCandidate]:
+) -> list[CoupledPairCandidate]:
     """Discover parallel coupled uniform-width trunk segment pairs on `(pos_net, neg_net)`."""
     copper_names = {ly.name for ly in board.copper_layers()} or {t.layer for t in board.traces}
-    p_restr, p_bboxes = mp._allowed_bboxes_for_net(config, pos_net)
-    n_restr, n_bboxes = mp._allowed_bboxes_for_net(config, neg_net)
+    p_restr, p_bboxes = mp.allowed_bboxes_for_net(config, pos_net)
+    n_restr, n_bboxes = mp.allowed_bboxes_for_net(config, neg_net)
     if (p_restr and not p_bboxes) or (n_restr and not n_bboxes):
         return []
 
@@ -83,8 +94,8 @@ def _find_coupled_segment_pairs(
             and tr.editable
             and not tr.is_arc
             and tr.layer in copper_names
-            and mp._chord_length(tr) > 0.4
-            and (not restricted or any(mp._segment_in_bbox(tr, bb) for bb in bboxes))
+            and mp.chord_length(tr) > 0.4
+            and (not restricted or any(mp.segment_in_bbox(tr, bb) for bb in bboxes))
         ]
         if not raw and restricted:
             raw = [
@@ -93,13 +104,13 @@ def _find_coupled_segment_pairs(
                 if tr.net == net
                 and not tr.is_arc
                 and tr.layer in copper_names
-                and mp._chord_length(tr) > 0.4
-                and any(mp._segment_in_bbox(tr, bb) for bb in bboxes)
+                and mp.chord_length(tr) > 0.4
+                and any(mp.segment_in_bbox(tr, bb) for bb in bboxes)
             ]
         nom_by_ly: dict[str, float] = {}
         for _, tr in raw:
             if tr.layer not in nom_by_ly:
-                nw = mp._trunk_nominal_width_mm(board, net, tr.layer)
+                nw = mp.trunk_nominal_width_mm(board, net, tr.layer)
                 if nw is not None:
                     nom_by_ly[tr.layer] = nw
         out: list[tuple[int, TraceSegment, float]] = []
@@ -114,9 +125,9 @@ def _find_coupled_segment_pairs(
     if not p_segs or not n_segs:
         return []
 
-    pairs: list[_CoupledPairCandidate] = []
+    pairs: list[CoupledPairCandidate] = []
     for idx_p, seg_p, nw_p in p_segs:
-        lp = mp._chord_length(seg_p)
+        lp = mp.chord_length(seg_p)
         if lp <= 0.4:
             continue
         ux = (seg_p.end_mm[0] - seg_p.start_mm[0]) / lp
@@ -130,7 +141,7 @@ def _find_coupled_segment_pairs(
             w_tol = max(0.015, 0.05 * max(nw_p, nw_n))
             if abs(nw_p - nw_n) > w_tol or abs(seg_p.width_mm - seg_n.width_mm) > w_tol:
                 continue
-            ln = mp._chord_length(seg_n)
+            ln = mp.chord_length(seg_n)
             if ln <= 0.4:
                 continue
             vnx = (seg_n.end_mm[0] - seg_n.start_mm[0]) / ln
@@ -157,12 +168,12 @@ def _find_coupled_segment_pairs(
             n_t1 = max(nt_s, nt_e)
             ov_t0 = max(0.0, n_t0)
             ov_t1 = min(lp, n_t1)
-            if ov_t1 - ov_t0 <= 2.0 * _MIN_LEAD_MM + 0.4:
+            if ov_t1 - ov_t0 <= 2.0 * MIN_LEAD_MM + 0.4:
                 continue
 
             origin_c = (p0x + 0.5 * dn * nx, p0y + 0.5 * dn * ny)
             pairs.append(
-                _CoupledPairCandidate(
+                CoupledPairCandidate(
                     idx_p=idx_p,
                     seg_p=seg_p,
                     idx_n=idx_n,
@@ -189,13 +200,13 @@ def _find_coupled_segment_pairs(
             )
 
     def _pair_sort_key(
-        c: _CoupledPairCandidate,
+        c: CoupledPairCandidate,
     ) -> tuple[int, int, float, str, float, float, int, int]:
         in_pref = (
             0
             if (
-                mp._segment_in_region(c.seg_p, config.preferred_region_mm)
-                or mp._segment_in_region(c.seg_n, config.preferred_region_mm)
+                mp.segment_in_region(c.seg_p, config.preferred_region_mm)
+                or mp.segment_in_region(c.seg_n, config.preferred_region_mm)
             )
             else 1
         )
@@ -205,9 +216,9 @@ def _find_coupled_segment_pairs(
         p_hi = (c.origin_c[0] + c.ov_t1 * c.ux, c.origin_c[1] + c.ov_t1 * c.uy)
         best_avoid = (
             max(
-                mp._avoid_node_min_margin(p_lo, config.avoid_nodes_mm),
-                mp._avoid_node_min_margin(mid_pt, config.avoid_nodes_mm),
-                mp._avoid_node_min_margin(p_hi, config.avoid_nodes_mm),
+                mp.avoid_node_min_margin(p_lo, config.avoid_nodes_mm),
+                mp.avoid_node_min_margin(mid_pt, config.avoid_nodes_mm),
+                mp.avoid_node_min_margin(p_hi, config.avoid_nodes_mm),
             )
             if config.avoid_nodes_mm
             else math.inf
@@ -393,7 +404,7 @@ def _coupled_miter45_wave_metrics(
     """Return `(chamfer, riser_h, flat_top, wave_span, delta_per_wave)` for 45-deg coupled wave."""
     c_max = 0.35 * pitch_eff_mm
     min_trapezoid_c = half_p * (math.sqrt(2.0) - 1.0) + 0.08
-    if amplitude_mm <= 2.0 * c_max + _EPS:
+    if amplitude_mm <= 2.0 * c_max + EPS:
         # 4-turn 45-deg trapezoid (H = 0): rise (A, A) -> flat_top -> fall (A, -A)
         c = max(amplitude_mm, min_trapezoid_c)
         h_s = 0.0
@@ -415,7 +426,7 @@ def _coupled_miter45_amp_for_delta(
 ) -> float:
     c_max = 0.35 * pitch_eff_mm
     delta_trap_knee = 4.0 * c_max * (math.sqrt(2.0) - 1.0)
-    if delta_per_wave <= delta_trap_knee + _EPS:
+    if delta_per_wave <= delta_trap_knee + EPS:
         return delta_per_wave / (2.0 * (math.sqrt(2.0) - 1.0))
     return 2.0 * c_max + 0.5 * (delta_per_wave - delta_trap_knee)
 
@@ -432,7 +443,7 @@ def _build_coupled_45deg_offset_vertices(
 ) -> tuple[list[Point2D] | None, float]:
     """Build exact parallel-offset 45-deg mitered polyline vertices `(t, y)` for offset `sigma`."""
     c_max = 0.35 * pitch_eff_mm
-    is_trapezoid = amplitude_mm <= 2.0 * c_max + _EPS
+    is_trapezoid = amplitude_mm <= 2.0 * c_max + EPS
     c, h_s, flat_top, wave_span, _ = _coupled_miter45_wave_metrics(
         amplitude_mm, pitch_eff_mm, half_p
     )
@@ -493,7 +504,7 @@ def _build_coupled_45deg_offset_vertices(
 
 
 def _append_local_single_trace_bump(
-    pair_cand: _CoupledPairCandidate,
+    pair_cand: CoupledPairCandidate,
     sigma_base: float,
     s_bump: int,
     t_b0: float,
@@ -515,7 +526,7 @@ def _append_local_single_trace_bump(
             pair_cand.origin_c[1] + t_val * pair_cand.uy + y_val * pair_cand.ny,
         )
 
-    t_end, _ = mp._emit_single_trace_bumps(
+    t_end, _ = mp.emit_single_trace_bumps(
         _pt,
         emit_line,
         emit_arc,
@@ -532,7 +543,7 @@ def _append_local_single_trace_bump(
 
 
 def _build_inline_bump_only_meander(
-    pair_cand: _CoupledPairCandidate,
+    pair_cand: CoupledPairCandidate,
     *,
     is_pos: bool,
     style: MeanderStyle,
@@ -543,7 +554,7 @@ def _build_inline_bump_only_meander(
     s_bump: int,
     arm_gap_mm: float,
     arc_angle_deg: float,
-) -> _BuiltMeander | None:
+) -> BuiltMeander | None:
     """Build standalone inline skew-bump meander on one leg for fast clearance pre-filtering."""
     seg = pair_cand.seg_p if is_pos else pair_cand.seg_n
     sigma = pair_cand.sigma_p if is_pos else pair_cand.sigma_n
@@ -551,8 +562,8 @@ def _build_inline_bump_only_meander(
     t_hi = pair_cand.p_t1 if is_pos else pair_cand.n_t1
     need_reverse = (not is_pos) and pair_cand.n_reversed
     nominal_w = pair_cand.nominal_w
-    min_lead = max(_MIN_LEAD_MM, 0.5 * nominal_w)
-    if tb0 < t_lo + min_lead - _EPS or tb0 + b_span > t_hi - min_lead + _EPS:
+    min_lead = max(MIN_LEAD_MM, 0.5 * nominal_w)
+    if tb0 < t_lo + min_lead - EPS or tb0 + b_span > t_hi - min_lead + EPS:
         return None
 
     def to_world_ty(t_val: float, y_val: float) -> Point2D:
@@ -604,8 +615,8 @@ def _build_inline_bump_only_meander(
         else:
             arcs_mm.append([pa[0], pa[1], pb[0], pb[1], sweep, nominal_w])
 
-    seg_len = mp._chord_length(seg)
-    return _BuiltMeander(
+    seg_len = mp.chord_length(seg)
+    return BuiltMeander(
         lines_mm=lines_mm,
         arcs_mm=arcs_mm,
         delta_length_mm=0.0,
@@ -620,7 +631,7 @@ def _build_inline_bump_only_meander(
 
 
 def _build_coupled_leg_meander(
-    pair_cand: _CoupledPairCandidate,
+    pair_cand: CoupledPairCandidate,
     *,
     is_pos: bool,
     style: MeanderStyle,
@@ -638,7 +649,7 @@ def _build_coupled_leg_meander(
     crest_extension: float = 0.0,
     inline_skew_bump: tuple[float, float, float, int, int] | None = None,
     inter_flat: float = 0.0,
-) -> _BuiltMeander | None:
+) -> BuiltMeander | None:
     """Build exact `_BuiltMeander` for one leg (`pos_net` or `neg_net`) of a coupled pair."""
     seg = pair_cand.seg_p if is_pos else pair_cand.seg_n
     sigma = pair_cand.sigma_p if is_pos else pair_cand.sigma_n
@@ -647,7 +658,7 @@ def _build_coupled_leg_meander(
     need_reverse = (not is_pos) and pair_cand.n_reversed
     nominal_w = pair_cand.nominal_w
     half_p = 0.5 * pair_cand.pitch_mm
-    min_lead = max(_MIN_LEAD_MM, 0.5 * nominal_w)
+    min_lead = max(MIN_LEAD_MM, 0.5 * nominal_w)
 
     def to_world_ty(t_val: float, y_val: float) -> Point2D:
         return (
@@ -713,7 +724,7 @@ def _build_coupled_leg_meander(
             if math.hypot(wb[0] - wa[0], wb[1] - wa[1]) > 1.0e-7:
                 coupled_prims.append(("line", wa, wb, 0.0))
 
-    if tc_start_leg < t_lo + min_lead - _EPS or tc_end_leg > t_hi - min_lead + _EPS:
+    if tc_start_leg < t_lo + min_lead - EPS or tc_end_leg > t_hi - min_lead + EPS:
         return None
 
     # Assemble active intervals in ascending t: [("coupled", tc_start_leg, tc_end_leg)]
@@ -721,11 +732,11 @@ def _build_coupled_leg_meander(
     intervals: list[tuple[str, float, float]] = [("coupled", tc_start_leg, tc_end_leg)]
     if inline_skew_bump is not None:
         tb_start, tb_end, _, _, _ = inline_skew_bump
-        if tb_start < t_lo + min_lead - _EPS or tb_end > t_hi - min_lead + _EPS:
+        if tb_start < t_lo + min_lead - EPS or tb_end > t_hi - min_lead + EPS:
             return None
         intervals.append(("bump", tb_start, tb_end))
         intervals.sort(key=lambda item: item[1])
-        if intervals[0][2] > intervals[1][1] - min_lead + _EPS:
+        if intervals[0][2] > intervals[1][1] - min_lead + EPS:
             return None
 
     asc_start_pt = seg.end_mm if need_reverse else seg.start_mm
@@ -780,9 +791,9 @@ def _build_coupled_leg_meander(
         else:
             arcs_mm.append([pa[0], pa[1], pb[0], pb[1], sweep, nominal_w])
 
-    seg_len = mp._chord_length(seg)
+    seg_len = mp.chord_length(seg)
     new_len = sum(math.hypot(ln[2] - ln[0], ln[3] - ln[1]) for ln in lines_mm) + sum(
-        mp._exact_arc_length(a[0], a[1], a[2], a[3], a[4]) for a in arcs_mm
+        mp.exact_arc_length(a[0], a[1], a[2], a[3], a[4]) for a in arcs_mm
     )
     mid_y = (0.5 * float(s0) * amp_c) if topology == "single_sided" else 0.0
     center_pt = to_world_ty(t_c0 + 0.5 * c_span, mid_y)
@@ -791,7 +802,7 @@ def _build_coupled_leg_meander(
         if style == "45deg"
         else (180.0 if alpha_rad >= 0.5 * math.pi - 1.0e-7 else round(math.degrees(alpha_rad), 4))
     )
-    return _BuiltMeander(
+    return BuiltMeander(
         lines_mm=lines_mm,
         arcs_mm=arcs_mm,
         delta_length_mm=new_len - seg_len,
@@ -825,12 +836,12 @@ def _make_partner_filtered_board(
         vias=[v for v in board.vias if v.net != partner_net],
         pads=[p for p in board.pads if p.net != partner_net],
     )
-    return filtered, mp._meander_corridor_scene(filtered), mapped_idx
+    return filtered, mp.meander_corridor_scene(filtered), mapped_idx
 
 
 def _check_partner_copper_clear_for_excursion(
     board: BoardGeometry,
-    pair_cand: _CoupledPairCandidate,
+    pair_cand: CoupledPairCandidate,
     *,
     is_pos: bool,
     bump_geom: BaseGeometry,
@@ -845,7 +856,7 @@ def _check_partner_copper_clear_for_excursion(
     orig_own_line = LineString((own_seg.start_mm, own_seg.end_mm))
 
     min_cross_gap = min(pair_cand.gap_mm, scene_limits.copper) - 1.0e-3
-    min_pad_return_gap = max(_RETURN_GND_PAD_RATIO * pair_cand.nominal_w, _RETURN_GND_PAD_MIN_MM)
+    min_pad_return_gap = max(RETURN_GND_PAD_RATIO * pair_cand.nominal_w, RETURN_GND_PAD_MIN_MM)
     half_w = 0.5 * pair_cand.nominal_w
 
     for idx_tr, tr in enumerate(board.traces):
@@ -864,7 +875,7 @@ def _check_partner_copper_clear_for_excursion(
             return False, "partner_net_clearance"
 
     for v in board.vias:
-        if v.net != partner_net or not mp._via_spans_layer(board, v, pair_cand.layer):
+        if v.net != partner_net or not mp.via_spans_layer(board, v, pair_cand.layer):
             continue
         vpt = Point(v.x_mm, v.y_mm)
         vrad = 0.5 * v.pad_mm
@@ -879,8 +890,8 @@ def _check_partner_copper_clear_for_excursion(
             or pad.height_mm <= 0.0
         ):
             continue
-        on_layer = (pad.plated and pad.drill_mm > 0.0) or _on_layer(pair_cand.layer, pad.layer)
-        if not on_layer:
+        pad_on_layer = (pad.plated and pad.drill_mm > 0.0) or on_layer(pair_cand.layer, pad.layer)
+        if not pad_on_layer:
             continue
         pad_pt = Point(pad.x_mm, pad.y_mm)
         pad_rad = 0.5 * math.hypot(pad.width_mm, pad.height_mm)
@@ -917,9 +928,9 @@ def _check_partner_copper_clear_for_excursion(
 
 def _check_coupled_pair_clear(
     board: BoardGeometry,
-    pair_cand: _CoupledPairCandidate,
-    built_p: _BuiltMeander,
-    built_n: _BuiltMeander,
+    pair_cand: CoupledPairCandidate,
+    built_p: BuiltMeander,
+    built_n: BuiltMeander,
     board_for_p: BoardGeometry,
     scene_for_p: Scene,
     mapped_idx_p: int,
@@ -927,19 +938,19 @@ def _check_coupled_pair_clear(
     scene_for_n: Scene,
     mapped_idx_n: int,
     config: MeanderConfig,
-    si_keepouts: Sequence[_KeepoutZone],
+    si_keepouts: Sequence[KeepoutZone],
     *,
     enforce_avoid_nodes: bool = True,
 ) -> tuple[bool, str]:
     """Verify full corridor clearance, keepouts, return-ground pad buffer, and constant P/N gap."""
-    eff_segs = mp._effective_patch_arc_segments(config, (*built_p.arcs_mm, *built_n.arcs_mm))
+    eff_segs = mp.effective_patch_arc_segments(config, (*built_p.arcs_mm, *built_n.arcs_mm))
     cfg_check = (
         replace(config, arc_segments=eff_segs) if eff_segs != config.arc_segments else config
     )
 
     # Discretize each leg ONCE (1 polyline per arc) and reuse across all checks.
-    geom_p, bump_p = mp._meander_geometries_pair(pair_cand.seg_p, built_p, eff_segs)
-    ok_p, why_p = mp._check_meander_clear(
+    geom_p, bump_p = mp.meander_geometries_pair(pair_cand.seg_p, built_p, eff_segs)
+    ok_p, why_p = mp.check_meander_clear(
         scene_for_p,
         board_for_p,
         mapped_idx_p,
@@ -955,8 +966,8 @@ def _check_coupled_pair_clear(
     if not ok_p:
         return False, why_p
 
-    geom_n, bump_n = mp._meander_geometries_pair(pair_cand.seg_n, built_n, eff_segs)
-    ok_n, why_n = mp._check_meander_clear(
+    geom_n, bump_n = mp.meander_geometries_pair(pair_cand.seg_n, built_n, eff_segs)
+    ok_n, why_n = mp.check_meander_clear(
         scene_for_n,
         board_for_n,
         mapped_idx_n,
@@ -1007,9 +1018,9 @@ def _check_coupled_pair_clear(
 
 def _corridor_side_clearance_order(
     scene_for_p: Scene,
-    pair_cand: _CoupledPairCandidate,
+    pair_cand: CoupledPairCandidate,
     config: MeanderConfig,
-    si_keepouts: Sequence[_KeepoutZone],
+    si_keepouts: Sequence[KeepoutZone],
     *,
     board: BoardGeometry | None = None,
 ) -> tuple[int, int]:
@@ -1061,7 +1072,7 @@ def _corridor_side_clearance_order(
                     or pad.height_mm <= 0.0
                 ):
                     continue
-                on_ly = (pad.plated and pad.drill_mm > 0.0) or _on_layer(pair_cand.layer, pad.layer)
+                on_ly = (pad.plated and pad.drill_mm > 0.0) or on_layer(pair_cand.layer, pad.layer)
                 if not on_ly:
                     continue
                 pad_rad = 0.5 * math.hypot(pad.width_mm, pad.height_mm)
@@ -1100,7 +1111,7 @@ def _coupled_wave_candidates_with_reason(
     n_min = 2 if topology == "bidirectional" else 1
 
     if style == "arc":
-        corner_deg, _ = mp._effective_arc_corner_deg(config.arc_angle_deg)
+        corner_deg, _ = mp.effective_arc_corner_deg(config.arc_angle_deg)
         alpha_max = math.radians(corner_deg)
         sin_max = math.sin(alpha_max)
         cos_max = math.cos(alpha_max)
@@ -1146,13 +1157,13 @@ def _coupled_wave_candidates_with_reason(
                 if n_w >= 2 and h_val > 1e-7 and sin_max > 1e-6:
                     inter_flat = max(0.0, 2 * r_c / sin_max - w_span)
                 span_n = n_w * w_span + (n_w - 1) * inter_flat
-            if span_n > usable_span_mm + _EPS:
+            if span_n > usable_span_mm + EPS:
                 saw_span_too_long = True
                 continue
-            if amp_c < config.min_amplitude_mm - _EPS:
+            if amp_c < config.min_amplitude_mm - EPS:
                 saw_below_min_amp = True
                 continue
-            if config.max_amplitude_mm is not None and amp_c > config.max_amplitude_mm + _EPS:
+            if config.max_amplitude_mm is not None and amp_c > config.max_amplitude_mm + EPS:
                 saw_above_max_amp = True
                 continue
             full_cands.append((n_w, h_val, alpha_max, amp_c, span_n, inter_flat))
@@ -1189,10 +1200,10 @@ def _coupled_wave_candidates_with_reason(
                         + (n_w - 1) * math.tan(alpha / 2) * math.cos(alpha)
                     )
                 )
-            if span_n > usable_span_mm + _EPS:
+            if span_n > usable_span_mm + EPS:
                 saw_span_too_long = True
                 break
-            if amp_c < config.min_amplitude_mm - _EPS:
+            if amp_c < config.min_amplitude_mm - EPS:
                 saw_below_min_amp = True
                 # Only relax `min_amplitude_mm` on `n_w == 1` when `target_delta` itself requires it
                 # (never relax on `n_w >= 2` or in `bidirectional` mode).
@@ -1200,11 +1211,11 @@ def _coupled_wave_candidates_with_reason(
                     n_w == 1
                     and not full_cands
                     and amp_c >= 0.015
-                    and (config.max_amplitude_mm is None or amp_c <= config.max_amplitude_mm + _EPS)
+                    and (config.max_amplitude_mm is None or amp_c <= config.max_amplitude_mm + EPS)
                 ):
                     raw_reduced.append((1, 0.0, alpha, amp_c, span_n, 0.0))
                 break
-            if config.max_amplitude_mm is not None and amp_c > config.max_amplitude_mm + _EPS:
+            if config.max_amplitude_mm is not None and amp_c > config.max_amplitude_mm + EPS:
                 saw_above_max_amp = True
                 continue
             raw_reduced.append((n_w, 0.0, alpha, amp_c, span_n, 0.0))
@@ -1256,20 +1267,20 @@ def _coupled_wave_candidates_with_reason(
     for n_w in range(n_min, max_n45 + 1):
         delta_per = target_delta_mm / n_w
         amp45 = _coupled_miter45_amp_for_delta(delta_per, pitch_eff_45)
-        if amp45 < min_amp_45 - _EPS:
+        if amp45 < min_amp_45 - EPS:
             saw_below_min_45 = True
             break
-        if config.max_amplitude_mm is not None and amp45 > config.max_amplitude_mm + _EPS:
+        if config.max_amplitude_mm is not None and amp45 > config.max_amplitude_mm + EPS:
             saw_above_max_45 = True
             continue
         c_v, _, _, w_span, _ = _coupled_miter45_wave_metrics(amp45, pitch_eff_45, half_p)
-        is_trap = amp45 <= 0.70 * pitch_eff_45 + _EPS
+        is_trap = amp45 <= 0.70 * pitch_eff_45 + EPS
         inter_f = max(
             pitch_eff_45 - (0.0 if is_trap else 2.0 * c_v),
             2.0 * half_p * (math.sqrt(2.0) - 1.0) + 0.18,
         )
         total_sp = n_w * w_span + (n_w - 1) * inter_f + 2.0 * half_p * math.tan(math.pi / 8.0)
-        if total_sp > usable_span_mm + _EPS:
+        if total_sp > usable_span_mm + EPS:
             saw_span_45 = True
             continue
         out_45.append((n_w, 0.0, 0.0, amp45, total_sp, 0.0))
@@ -1328,25 +1339,25 @@ def _inline_skew_bump_specs(
     if skew_delta_mm <= config.length_tolerance_mm:
         return []
     pitch_arm = arm_gap_mm + nominal_w
-    corner_deg, _ = mp._effective_arc_corner_deg(config.arc_angle_deg)
+    corner_deg, _ = mp.effective_arc_corner_deg(config.arc_angle_deg)
     specs: list[tuple[float, float, int, int]] = []
     for n_b in range(1, 17):
         d_per = skew_delta_mm / n_b
         if config.style == "arc":
-            amp = mp._arc_amplitude_for_delta(d_per, pitch_arm, corner_deg)
+            amp = mp.arc_amplitude_for_delta(d_per, pitch_arm, corner_deg)
             if amp < 0.015:
                 break
-            _, _, _, b_span, _ = mp._arc_bump_metrics(amp, pitch_arm, corner_deg)
-            i_gap = mp._bump_gap_between("arc", amp, pitch_arm, corner_deg)
+            _, _, _, b_span, _ = mp.arc_bump_metrics(amp, pitch_arm, corner_deg)
+            i_gap = mp.bump_gap_between("arc", amp, pitch_arm, corner_deg)
         else:
-            amp = mp._miter45_amplitude_for_delta(d_per, pitch_arm)
+            amp = mp.miter45_amplitude_for_delta(d_per, pitch_arm)
             if amp < 0.015:
                 break
-            _, _, _, b_span, _ = mp._miter45_bump_metrics(amp, pitch_arm)
-            i_gap = mp._bump_gap_between("45deg", amp, pitch_arm, corner_deg)
-        if n_b > 1 and amp < config.min_amplitude_mm - _EPS:
+            _, _, _, b_span, _ = mp.miter45_bump_metrics(amp, pitch_arm)
+            i_gap = mp.bump_gap_between("45deg", amp, pitch_arm, corner_deg)
+        if n_b > 1 and amp < config.min_amplitude_mm - EPS:
             break
-        if config.max_amplitude_mm is not None and amp > config.max_amplitude_mm + _EPS:
+        if config.max_amplitude_mm is not None and amp > config.max_amplitude_mm + EPS:
             continue
         tot_sp = n_b * b_span + (n_b - 1) * i_gap
         specs.append((tot_sp, amp, n_b, s_bump))
@@ -1374,16 +1385,16 @@ def _inline_skew_bump_specs(
 
 def _search_coupled_on_pair(
     board: BoardGeometry,
-    pair_cand: _CoupledPairCandidate,
+    pair_cand: CoupledPairCandidate,
     base_delta_mm: float,
     inline_skew_delta_mm: float,
     shorter_is_p: bool,
     arm_gap_mm: float,
     config: MeanderConfig,
-    si_keepouts: Sequence[_KeepoutZone],
+    si_keepouts: Sequence[KeepoutZone],
     *,
     enforce_avoid_nodes: bool = True,
-) -> tuple[tuple[_BuiltMeander, _BuiltMeander] | None, str]:
+) -> tuple[tuple[BuiltMeander, BuiltMeander] | None, str]:
     """Search concentric coupled serpentine (plus optional inline skew bump) on `pair_cand`."""
     board_for_p, scene_for_p, mapped_idx_p = _make_partner_filtered_board(
         board, pair_cand.idx_p, pair_cand.seg_n.net
@@ -1396,7 +1407,7 @@ def _search_coupled_on_pair(
 
     nominal_w = pair_cand.nominal_w
     half_p = 0.5 * pair_cand.pitch_mm
-    min_lead = max(_MIN_LEAD_MM, 0.5 * nominal_w)
+    min_lead = max(MIN_LEAD_MM, 0.5 * nominal_w)
     ov_len = pair_cand.ov_t1 - pair_cand.ov_t0
     usable_ov = ov_len - 2.0 * min_lead
     if usable_ov <= 0.2:
@@ -1466,7 +1477,7 @@ def _search_coupled_on_pair(
         ),
         nominal_w,
     )
-    centers = mp._ordered_center_fractions(ov_seg_proxy, config.avoid_nodes_mm)
+    centers = mp.ordered_center_fractions(ov_seg_proxy, config.avoid_nodes_mm)
     last_reason = "no_feasible_coupled_corridor"
 
     # Pre-compute pure-float circular keepouts for exact analytical apex fast-reject.
@@ -1480,7 +1491,7 @@ def _search_coupled_on_pair(
     polygons = [
         shp.Polygon(k.exterior_mm)
         for k in board.keepouts
-        if k.blocks_tracks and len(k.exterior_mm) >= 3 and _on_layer(pair_cand.layer, k.layer)
+        if k.blocks_tracks and len(k.exterior_mm) >= 3 and on_layer(pair_cand.layer, k.layer)
     ]
     for polygon in polygons:
         shp.prepare(polygon)
@@ -1569,9 +1580,9 @@ def _search_coupled_on_pair(
             res = (False, "skew_bump_out_of_bounds")
             bump_cache[key] = res
             return res
-        eff_b_segs = mp._effective_patch_arc_segments(config, bump_built.arcs_mm)
-        geom_b, ex_b = mp._meander_geometries_pair(seg_short, bump_built, eff_b_segs)
-        ok_b, why_b = mp._check_meander_clear(
+        eff_b_segs = mp.effective_patch_arc_segments(config, bump_built.arcs_mm)
+        geom_b, ex_b = mp.meander_geometries_pair(seg_short, bump_built, eff_b_segs)
+        ok_b, why_b = mp.check_meander_clear(
             scene_short,
             board_short,
             mapped_short,
@@ -1679,7 +1690,7 @@ def _search_coupled_on_pair(
 
     def try_wave(
         topology: Literal["single_sided", "bidirectional"], s0: int, fuse: bool
-    ) -> tuple[_BuiltMeander, _BuiltMeander] | None:
+    ) -> tuple[BuiltMeander, BuiltMeander] | None:
         nonlocal last_reason
         wave_cands, cand_reason = _coupled_wave_candidates_with_reason(
             config.style,
@@ -1696,7 +1707,7 @@ def _search_coupled_on_pair(
             return None
         for n_w, h_val, alpha_rad, amp_c, c_span, inter_flat in wave_cands:
             free_span = usable_ov - c_span
-            if free_span < -_EPS:
+            if free_span < -EPS:
                 continue
             free_span = max(0.0, free_span)
             extension = rise = 0.0
@@ -1718,7 +1729,7 @@ def _search_coupled_on_pair(
                     continue
                 if (
                     config.max_amplitude_mm is not None
-                    and amp_c + rise > config.max_amplitude_mm + _EPS
+                    and amp_c + rise > config.max_amplitude_mm + EPS
                 ):
                     continue
             for cf in centers:
@@ -1814,7 +1825,7 @@ def _search_coupled_on_pair(
         filtered_bumps: list[tuple[float, float, int, int]] = []
         for b_span, b_amp, b_count, s_bump in feasible_bump_specs:
             b_free = usable_ov - b_span
-            if b_free < -_EPS:
+            if b_free < -EPS:
                 last_reason = "segment_too_short_for_combined_coupled_wave"
                 continue
             b_free = max(0.0, b_free)
@@ -1873,14 +1884,14 @@ def _search_coupled_on_pair(
             # Room on left (bump_first=True)
             lo_r = t_base_lo + min_b_span + min_bridge + miter_pad
             hi_r = t_base_hi - c_span + miter_pad
-            if hi_r >= lo_r - _EPS:
+            if hi_r >= lo_r - EPS:
                 span_r = max(0.0, hi_r - lo_r)
                 raw_tc0s.extend(lo_r + cf * span_r for cf in centers[:5])
 
             # Room on right (bump_first=False)
             lo_l = t_base_lo + miter_pad
             hi_l = t_base_hi - min_b_span - min_bridge - c_span + miter_pad
-            if hi_l >= lo_l - _EPS:
+            if hi_l >= lo_l - EPS:
                 span_l = max(0.0, hi_l - lo_l)
                 raw_tc0s.extend(lo_l + cf * span_l for cf in centers[:5])
 
@@ -1914,14 +1925,14 @@ def _search_coupled_on_pair(
                     for bridge_gap in (pref_bridge, min_bridge):
                         tb_cands: list[float] = []
                         left_hi = tc_raw_lo - bridge_gap - b_span
-                        if left_hi >= t_base_lo - _EPS:
+                        if left_hi >= t_base_lo - EPS:
                             tb_cands.append(left_hi)
                             if left_hi - t_base_lo > 0.25:
                                 tb_cands.append(0.5 * (t_base_lo + left_hi))
                                 tb_cands.append(t_base_lo)
                         right_lo = tc_raw_hi + bridge_gap
                         right_hi = t_base_hi - b_span
-                        if right_hi >= right_lo - _EPS:
+                        if right_hi >= right_lo - EPS:
                             tb_cands.append(right_lo)
                             if right_hi - right_lo > 0.25:
                                 tb_cands.append(0.5 * (right_lo + right_hi))
@@ -1996,9 +2007,9 @@ def _search_coupled_on_pair(
 
 def _emit_coupled_pair_patches(
     board: BoardGeometry,
-    pair_cand: _CoupledPairCandidate,
-    built_p: _BuiltMeander,
-    built_n: _BuiltMeander,
+    pair_cand: CoupledPairCandidate,
+    built_p: BuiltMeander,
+    built_n: BuiltMeander,
     config: MeanderConfig,
     *,
     patch_prefix: str | None = None,
@@ -2011,7 +2022,7 @@ def _emit_coupled_pair_patches(
         (pair_cand.idx_p, pair_cand.seg_p, built_p),
         (pair_cand.idx_n, pair_cand.seg_n, built_n),
     ):
-        arc_3pt_mm, kicad_primitives = mp._build_arc_3pt_and_kicad_primitives(
+        arc_3pt_mm, kicad_primitives = mp.build_arc_3pt_and_kicad_primitives(
             board, seg, pair_cand.nominal_w, built
         )
         edit_payload: dict[str, Any] = {
@@ -2024,7 +2035,7 @@ def _emit_coupled_pair_patches(
         }
         if kicad_primitives is not None:
             edit_payload["kicad_primitives"] = kicad_primitives
-        eff_arc_segs = mp._effective_patch_arc_segments(config, built.arcs_mm)
+        eff_arc_segs = mp.effective_patch_arc_segments(config, built.arcs_mm)
         patch_id = f"{patch_prefix}-{seg.net}-1" if patch_prefix else f"meander-{seg.net}-1"
         params: dict[str, Any] = {
             "meander_edits": [edit_payload],
@@ -2066,7 +2077,7 @@ def _emit_coupled_pair_patches(
                 layer=seg.layer,
                 style=config.style,
                 nominal_width_mm=pair_cand.nominal_w,
-                original_length_mm=mp._chord_length(seg),
+                original_length_mm=mp.chord_length(seg),
                 new_length_mm=built.new_length_mm,
                 delta_length_mm=built.delta_length_mm,
                 amplitude_mm=built.amplitude_mm,
@@ -2085,18 +2096,18 @@ def _emit_coupled_pair_patches(
 
 def _try_coupled_with_gnd_via_relocation(
     board: BoardGeometry,
-    pair_cand: _CoupledPairCandidate,
+    pair_cand: CoupledPairCandidate,
     base_delta_mm: float,
     inline_skew_delta_mm: float,
     shorter_is_p: bool,
     arm_gap_mm: float,
     config: MeanderConfig,
-    si_keepouts: Sequence[_KeepoutZone],
+    si_keepouts: Sequence[KeepoutZone],
     standalone_via_indices: Sequence[int],
     via_patch_prefix: str,
     *,
     enforce_avoid_nodes: bool = True,
-) -> tuple[list[AdditivePatch], tuple[_BuiltMeander, _BuiltMeander] | None, str]:
+) -> tuple[list[AdditivePatch], tuple[BuiltMeander, BuiltMeander] | None, str]:
     """Relocate/delete 1..3 blocking standalone GND vias to unlock a coupled concentric corridor."""
     if not standalone_via_indices:
         return [], None, "no_standalone_gnd_vias"
@@ -2125,7 +2136,7 @@ def _try_coupled_with_gnd_via_relocation(
     nearby: list[tuple[float, int, Via]] = []
     for vi in standalone_via_indices:
         v = board.vias[vi]
-        if mp._via_spans_layer(board, v, pair_cand.layer):
+        if mp.via_spans_layer(board, v, pair_cand.layer):
             d = center_line.distance(Point(v.x_mm, v.y_mm))
             if d <= max_reach:
                 nearby.append((d, vi, v))
@@ -2156,16 +2167,16 @@ def _try_coupled_with_gnd_via_relocation(
         if free_res is None:
             continue
         built_p_free, built_n_free = free_res
-        eff_segs = mp._effective_patch_arc_segments(
+        eff_segs = mp.effective_patch_arc_segments(
             config, (*built_p_free.arcs_mm, *built_n_free.arcs_mm)
         )
         union_geom = shp.union_all(
             [
-                mp._meander_geometry(built_p_free, eff_segs),
-                mp._meander_geometry(built_n_free, eff_segs),
+                mp.meander_geometry(built_p_free, eff_segs),
+                mp.meander_geometry(built_n_free, eff_segs),
             ]
         )
-        scene_free = mp._meander_corridor_scene(board_free)
+        scene_free = mp.meander_corridor_scene(board_free)
         min_drc = max(scene_free.limits.copper, scene_free.limits.hole) + config.clearance_margin_mm
 
         colliding: list[tuple[int, Via]] = []
@@ -2184,7 +2195,7 @@ def _try_coupled_with_gnd_via_relocation(
         board_col_free = replace(
             board, vias=[v for idx_v, v in enumerate(board.vias) if idx_v not in col_ids]
         )
-        scene_col_free = mp._meander_corridor_scene(board_col_free)
+        scene_col_free = mp.meander_corridor_scene(board_col_free)
         gnd_pours_cache: dict[str, dict[str, BaseGeometry]] = {}
         placed_spots: list[Point2D] = []
         via_patches: list[AdditivePatch] = []
@@ -2192,8 +2203,8 @@ def _try_coupled_with_gnd_via_relocation(
 
         for k_idx, (_, v) in enumerate(colliding, start=1):
             if v.net not in gnd_pours_cache:
-                gnd_pours_cache[v.net] = mp._gnd_pour_union_by_layer(board_col_free, v.net)
-            decision = mp._find_gnd_via_relocation_or_delete(
+                gnd_pours_cache[v.net] = gnd_pour_union_by_layer(board_col_free, v.net)
+            decision = find_gnd_via_relocation_or_delete(
                 board_col_free,
                 scene_col_free,
                 v,
@@ -2213,11 +2224,6 @@ def _try_coupled_with_gnd_via_relocation(
             action, to_pt = decision
             if to_pt is not None:
                 placed_spots.append(to_pt)
-            via_layer = (
-                f"{v.start_layer}->{v.end_layer}"
-                if v.start_layer and v.end_layer and v.start_layer != v.end_layer
-                else (v.start_layer or pair_cand.layer)
-            )
             rationale = (
                 f"Relocate standalone {v.net} stitching via from "
                 f"({v.x_mm:.3f}, {v.y_mm:.3f}) mm to ({to_pt[0]:.3f}, {to_pt[1]:.3f}) mm "
@@ -2228,19 +2234,13 @@ def _try_coupled_with_gnd_via_relocation(
                 "to clear coupled differential meander corridor."
             )
             via_patches.append(
-                AdditivePatch(
+                build_gnd_via_relocation_patch(
                     patch_id=f"{via_patch_prefix}-via-{k_idx}",
-                    kind=PatchKind.MOVE_STITCHING_VIA,
-                    net=v.net,
-                    layer=via_layer,
-                    params={
-                        "from_mm": [v.x_mm, v.y_mm],
-                        "to_mm": [to_pt[0], to_pt[1]] if to_pt is not None else None,
-                        "action": action,
-                        "drill_mm": v.drill_mm,
-                        "pad_mm": v.pad_mm,
-                    },
+                    via=v,
+                    action=action,
+                    to_pt=to_pt,
                     rationale=rationale,
+                    fallback_layer=pair_cand.layer,
                 )
             )
 
@@ -2313,7 +2313,7 @@ def _merge_meander_patches_by_net_layer(
                     params={
                         **cp.params,
                         "meander_edits": comb_edits,
-                        "arc_segments": mp._effective_patch_arc_segments(config, comb_arcs),
+                        "arc_segments": mp.effective_patch_arc_segments(config, comb_arcs),
                         "delta_length_mm": round(comb_delta, 6),
                     },
                 )
@@ -2325,7 +2325,7 @@ def _merge_meander_patches_by_net_layer(
     return merged_list
 
 
-def _plan_coupled_concentric_meander(
+def plan_coupled_concentric_meander(
     board: BoardGeometry,
     pos_net: str,
     neg_net: str,
@@ -2334,7 +2334,7 @@ def _plan_coupled_concentric_meander(
     base_delta_mm: float,
     before_delta_mm: float,
     config: MeanderConfig,
-    si_keepouts: Sequence[_KeepoutZone],
+    si_keepouts: Sequence[KeepoutZone],
     *,
     patch_prefix: str | None = None,
     span_meta: dict[str, Any] | None = None,
@@ -2369,11 +2369,11 @@ def _plan_coupled_concentric_meander(
             "to prevent self-pinching."
         )
 
-    scene_base = mp._meander_corridor_scene(board)
+    scene_base = mp.meander_corridor_scene(board)
     min_clear_base = scene_base.limits.copper + config.clearance_margin_mm
 
     def _arm_gap_for(layer: str, nominal_w: float) -> float:
-        _, h_diel = mp._layer_delay_ps_per_mm(board, layer, nominal_w)
+        _, h_diel = mp.layer_delay_ps_per_mm(board, layer, nominal_w)
         if config.spacing_mm is not None:
             return max(float(config.spacing_mm), min_clear_base)
         return max(
@@ -2383,7 +2383,7 @@ def _plan_coupled_concentric_meander(
         )
 
     standalone_via_indices = (
-        [vi for vi, v in enumerate(board.vias) if mp._is_standalone_gnd_via(board, v)]
+        [vi for vi, v in enumerate(board.vias) if is_standalone_gnd_via(board, v)]
         if config.relocate_gnd_vias
         else []
     )
@@ -2397,7 +2397,7 @@ def _plan_coupled_concentric_meander(
         enforce_avoid: bool,
     ) -> tuple[
         list[AdditivePatch],
-        tuple[_CoupledPairCandidate, _BuiltMeander, _BuiltMeander] | None,
+        tuple[CoupledPairCandidate, BuiltMeander, BuiltMeander] | None,
         str,
     ]:
         last_why = "no_feasible_coupled_corridor"
@@ -2480,7 +2480,7 @@ def _plan_coupled_concentric_meander(
     shorter_straight_indices = {
         idx
         for idx, tr in enumerate(board.traces)
-        if tr.net == shorter_net and not tr.is_arc and mp._chord_length(tr) > 0.2
+        if tr.net == shorter_net and not tr.is_arc and mp.chord_length(tr) > 0.2
     }
     can_split_skew_to_other_seg = before_delta_mm <= config.acceptable_tolerance_mm + 1.0e-6 or any(
         len(shorter_straight_indices - ({cp.idx_p} if shorter_is_p else {cp.idx_n})) > 0
@@ -2503,7 +2503,7 @@ def _plan_coupled_concentric_meander(
             )
             board_after_coupled, _ = apply_patches_to_geometry(board, [*via_p2, *c_patches])
             bump_cfg = replace(config, mode="intra_pair_bump")
-            p_bump, e_bump, a_bump, _, _, w_bump, blk_bump = mp._plan_net_delta(
+            p_bump, e_bump, a_bump, _, _, w_bump, blk_bump = mp.plan_net_delta(
                 board_after_coupled,
                 shorter_net,
                 before_delta_mm,
@@ -2560,7 +2560,7 @@ def _plan_coupled_concentric_meander(
     # Pass 3: Multi-segment coupled split when `max_edits_per_net > 1` and >= 2 disjoint
     # coupled trunk segment pairs exist (e.g. tight `max_amplitude_mm` with large delta).
     if config.max_edits_per_net > 1 and len(coupled_pairs) >= 2:
-        disjoint_pairs: list[_CoupledPairCandidate] = []
+        disjoint_pairs: list[CoupledPairCandidate] = []
         used_seg_indices: set[int] = set()
         for cp in coupled_pairs:
             if cp.idx_p not in used_seg_indices and cp.idx_n not in used_seg_indices:
@@ -2631,7 +2631,7 @@ def _plan_coupled_concentric_meander(
                 if hit_m is None:
                     # Binary search largest feasible coupled delta on this segment pair.
                     lo_d, hi_d = max(0.25, config.length_tolerance_mm * 2.0), share
-                    best_m: tuple[_BuiltMeander, _BuiltMeander] | None = None
+                    best_m: tuple[BuiltMeander, BuiltMeander] | None = None
                     for _ in range(8):
                         mid_d = 0.5 * (lo_d + hi_d)
                         cand_m, _ = _search_coupled_on_pair(

@@ -215,9 +215,15 @@ def test_multirail_draft_and_full_pipeline(tmp_path):
             assert source["victims"][0]["low"]["full"]["peak_mv"] > 0
 
 
-def test_demo_unconfigured_estimates_and_no_fictitious_switcher():
+@pytest.fixture(scope="module")
+def demo_board():
     demo = Path(__file__).parents[3] / "src/eprjphys/demo/eprjphys_demo.epro2"
-    board = load_board(demo)
+    return load_board(demo)
+
+
+def test_demo_unconfigured_estimates_and_no_fictitious_switcher(demo_board):
+    demo = Path(__file__).parents[3] / "src/eprjphys/demo/eprjphys_demo.epro2"
+    board = demo_board
     intent = draft_project_intent(board, demo)
     assert intent.analysis["inference"]["coverage"]["capacitors_modeled"] == 14
     assert len(intent.models["capacitors"]) == 14

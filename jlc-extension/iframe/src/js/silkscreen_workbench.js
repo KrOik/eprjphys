@@ -14,6 +14,8 @@
     };
     const MIN_HEIGHT_MM = 1;
     const MAX_HEIGHT_MM = 200;
+    const MIN_PADDING_MM = 0;
+    const MAX_PADDING_MM = 20;
 
     const ALLOWED_COMPLIANCE_HOSTS = new Set([
       'commons.wikimedia.org',
@@ -66,6 +68,7 @@
       maskTheme: 'green',
       showGrid: true,
       selectedMarkId: 'ce',
+      activePresetId: '',
       paramsByMarkId: {},
       stripItems: [], // [{ uid, markId, params }]
       activeStripUid: null,
@@ -124,7 +127,8 @@
     const UNDO_MAX = 50;
     const undoStack = [];
     const redoStack = [];
-    let lastCommittedSnap = null;
+    let pendingEditSnap = null;
+    let pendingEditKey = null;
 
     function clonePlain(obj) {
       try {
@@ -138,10 +142,12 @@
       const data = {
         mode: sState.mode,
         selectedMarkId: sState.selectedMarkId,
+        activePresetId: sState.activePresetId || '',
         paramsByMarkId: clonePlain(sState.paramsByMarkId),
         stripItems: clonePlain(sState.stripItems),
         activeStripUid: sState.activeStripUid,
         stripOpts: Object.assign({}, sState.stripOpts),
+        dfmOpts: Object.assign({}, sState.dfmOpts),
         layerId: sState.layerId,
         autoMirrored: sState.autoMirrored,
         heightMm: sState.heightMm,
@@ -156,6 +162,11 @@
       return { data, sig: JSON.stringify(data) };
     }
 
+    function clearPendingEdit() {
+      pendingEditSnap = null;
+      pendingEditKey = null;
+    }
+
     function pushUndoSnapshot(snap) {
       const s = snap || captureSnapshot();
       if (undoStack.length && undoStack[undoStack.length - 1].sig === s.sig) return;
@@ -165,10 +176,34 @@
     }
 
     function commitUndoIfChanged(beforeSnap) {
+      clearPendingEdit();
       const after = captureSnapshot();
       if (!beforeSnap || beforeSnap.sig === after.sig) return;
       pushUndoSnapshot(beforeSnap);
-      lastCommittedSnap = after;
+    }
+
+    function beginPendingEdit(key) {
+      if (pendingEditSnap && pendingEditKey !== key) {
+        commitUndoIfChanged(pendingEditSnap);
+      }
+      if (!pendingEditSnap) {
+        pendingEditSnap = captureSnapshot();
+        pendingEditKey = key;
+      }
+      return pendingEditSnap;
+    }
+
+    function setPaddingMm(valMm) {
+      const num = Number(valMm);
+      const clamped = Math.max(MIN_PADDING_MM, Math.min(MAX_PADDING_MM, Number.isFinite(num) ? num : 0));
+      sState.stripOpts.paddingMm = clamped;
+      sState.dfmOpts.framePaddingMm = clamped;
+      const str = String(clamped);
+      const stripEl = /** @type {HTMLInputElement|null} */ ($('silkStripPadding'));
+      if (stripEl && stripEl.value !== str) stripEl.value = str;
+      const dfmEl = /** @type {HTMLInputElement|null} */ ($('silkDfmFramePaddingMm'));
+      if (dfmEl && dfmEl.value !== str) dfmEl.value = str;
+      return clamped;
     }
 
     function syncControlsFromState() {
@@ -180,10 +215,31 @@
       if ($('silkAnchorSelect')) $('silkAnchorSelect').value = sState.anchor;
       if ($('silkPosX')) $('silkPosX').value = String(sState.xMm);
       if ($('silkPosY')) $('silkPosY').value = String(sState.yMm);
+      if ($('silkPresetSelect')) {
+        $('silkPresetSelect').value = sState.mode === 'strip' ? (sState.activePresetId || '') : '';
+      }
       if ($('silkStripOrient')) $('silkStripOrient').value = sState.stripOpts.orientation;
       if ($('silkStripGap')) $('silkStripGap').value = String(sState.stripOpts.gapMm);
       if ($('silkStripPadding')) $('silkStripPadding').value = String(sState.stripOpts.paddingMm);
       if ($('chkSilkStripBorder')) $('chkSilkStripBorder').checked = Boolean(sState.stripOpts.border);
+      if ($('silkDfmMinStrokeMm')) {
+        /** @type {HTMLInputElement} */ ($('silkDfmMinStrokeMm')).value = String(sState.dfmOpts.minStrokeMm);
+      }
+      if ($('chkSilkDfmStatutory')) {
+        /** @type {HTMLInputElement} */ ($('chkSilkDfmStatutory')).checked = Boolean(sState.dfmOpts.checkStatutoryMinHeight);
+      }
+      if ($('silkDfmMinHeightMm')) {
+        /** @type {HTMLInputElement} */ ($('silkDfmMinHeightMm')).value = String(sState.dfmOpts.statutoryMinHeightOverrideMm ?? '');
+      }
+      if ($('silkDfmFramePaddingMm')) {
+        /** @type {HTMLInputElement} */ ($('silkDfmFramePaddingMm')).value = String(sState.dfmOpts.framePaddingMm);
+      }
+      if ($('silkDfmRasterDpi')) {
+        /** @type {HTMLInputElement} */ ($('silkDfmRasterDpi')).value = String(sState.dfmOpts.rasterDpi);
+      }
+      if ($('silkDfmRasterMaxPx')) {
+        /** @type {HTMLInputElement} */ ($('silkDfmRasterMaxPx')).value = String(sState.dfmOpts.rasterMaxPixels);
+      }
       if ($('chkSilkVecInversion')) $('chkSilkVecInversion').checked = Boolean(sState.vecParams.inversion);
       if ($('chkSilkVecWhiteBg')) $('chkSilkVecWhiteBg').checked = Boolean(sState.vecParams.whiteAsBackground);
       if ($('silkVecTolerance')) {
@@ -206,13 +262,16 @@
 
     function applySnapshot(snap) {
       if (!snap || !snap.data) return;
+      clearPendingEdit();
       const d = snap.data;
       sState.mode = d.mode;
       sState.selectedMarkId = d.selectedMarkId;
+      sState.activePresetId = d.activePresetId || '';
       sState.paramsByMarkId = clonePlain(d.paramsByMarkId || {});
       sState.stripItems = clonePlain(d.stripItems || []);
       sState.activeStripUid = d.activeStripUid;
       sState.stripOpts = Object.assign({}, sState.stripOpts, d.stripOpts || {});
+      sState.dfmOpts = Object.assign({}, sState.dfmOpts, d.dfmOpts || {});
       sState.layerId = d.layerId;
       sState.autoMirrored = Boolean(d.autoMirrored);
       sState.heightMm = d.heightMm;
@@ -227,7 +286,6 @@
       renderMarkGrid();
       renderParamEditor(true);
       renderPreview();
-      lastCommittedSnap = captureSnapshot();
     }
 
     function undo() {
@@ -588,6 +646,7 @@
       const presets = SilkscreenCatalog.PRESETS || [];
       $('silkPresetSelect').innerHTML = '<option value="">选择常用标识组合…</option>' +
         presets.map((p) => '<option value="' + esc(p.id) + '">' + esc(p.name) + ' (' + (p.markIds ? p.markIds.length : 0) + ' 标)</option>').join('');
+      $('silkPresetSelect').value = sState.mode === 'strip' ? (sState.activePresetId || '') : '';
 
       $('silkPresetPills').innerHTML = presets.map((p) =>
         '<button type="button" class="silk-preset-btn" data-preset="' + esc(p.id) +
@@ -1748,12 +1807,16 @@
     }
 
     function exitCustomMode() {
+      const before = captureSnapshot();
       sState.mode = 'single';
+      sState.activePresetId = '';
+      if ($('silkPresetSelect')) $('silkPresetSelect').value = '';
       if (sState.category === 'custom') sState.category = 'all';
       sState.compareMode = false;
       renderCategoriesAndPresets();
       renderMarkGrid();
       renderPreview();
+      commitUndoIfChanged(before);
     }
 
     let renderedMode;
@@ -1893,6 +1956,8 @@
       sState.selectedMarkId = m.id;
       if (sState.mode === 'custom') {
         sState.mode = 'single';
+        sState.activePresetId = '';
+        if ($('silkPresetSelect')) $('silkPresetSelect').value = '';
         sState.compareMode = false;
         if (sState.category === 'custom') {
           sState.category = 'all';
@@ -1916,6 +1981,8 @@
       sState.stripItems.push({ uid, markId: m.id, params: defaultParamsForMark(m) });
       sState.activeStripUid = uid;
       sState.mode = 'strip';
+      sState.activePresetId = '';
+      if ($('silkPresetSelect')) $('silkPresetSelect').value = '';
       renderMarkGrid();
       renderPreview();
       commitUndoIfChanged(before);
@@ -1935,6 +2002,7 @@
         setHeightMm(Number(preset.defaultHeightMm));
       }
       sState.mode = 'strip';
+      sState.activePresetId = preset.id;
       if ($('silkPresetSelect')) $('silkPresetSelect').value = preset.id;
       setStatus('已载入标识组合「' + preset.name + '」（共 ' + sState.stripItems.length + ' 项）', 'ok');
       renderMarkGrid();
@@ -2005,6 +2073,7 @@
       }
       const cleanModel = String(model).replace(/\.[^.]+$/, '').slice(0, 28);
       const cleanRev = String(rev).slice(0, 16);
+      const before = captureSnapshot();
       if (target.mark.id === 'qr_code') {
         target.params.assetName = cleanModel;
         target.params.assetModel = cleanModel;
@@ -2014,6 +2083,7 @@
         target.params.qrText = cleanModel + ' ' + cleanRev + '\n' + rating + ' · ' + dateStr;
         renderParamEditor(true);
         renderPreview();
+        commitUndoIfChanged(before);
         setStatus('已从当前工程读取板卡信息填入二维码。', 'ok');
         return;
       }
@@ -2024,6 +2094,7 @@
       target.params.flammability = target.params.flammability || 'UL 94V-0';
       renderParamEditor(true);
       renderPreview();
+      commitUndoIfChanged(before);
       setStatus('已从当前工程读取板卡铭牌信息。', 'ok');
     }
 
@@ -2434,22 +2505,29 @@
           '<label class="field-group"><span>最大像素</span><input id="silkDfmRasterMaxPx" class="num-input" type="number" step="128" min="64" max="4096" style="width:66px;" value="' + esc(sState.dfmOpts.rasterMaxPixels) + '" /></label>' +
         '</div>';
       listEl.parentElement.insertBefore(drawer, listEl);
-      const syncDfmQc = () => {
+      const syncDfmQc = (ev) => {
+        const target = ev && ev.target instanceof HTMLElement ? ev.target : null;
+        const editKey = 'dfm:' + (target && target.id ? target.id : 'drawer');
+        const before = beginPendingEdit(editKey);
         const ms = Number(/** @type {HTMLInputElement} */ ($('silkDfmMinStrokeMm')).value);
         if (Number.isFinite(ms) && ms >= 0.05) sState.dfmOpts.minStrokeMm = ms;
         sState.dfmOpts.checkStatutoryMinHeight = Boolean(/** @type {HTMLInputElement} */ ($('chkSilkDfmStatutory')).checked);
         sState.dfmOpts.statutoryMinHeightOverrideMm = /** @type {HTMLInputElement} */ ($('silkDfmMinHeightMm')).value.trim();
-        const fp = Number(/** @type {HTMLInputElement} */ ($('silkDfmFramePaddingMm')).value);
-        if (Number.isFinite(fp) && fp >= 0) {
-          sState.dfmOpts.framePaddingMm = fp;
-          sState.stripOpts.paddingMm = fp;
-          if ($('silkStripPadding')) $('silkStripPadding').value = String(fp);
+        if (target && target.id === 'silkDfmFramePaddingMm') {
+          const fpRaw = /** @type {HTMLInputElement} */ ($('silkDfmFramePaddingMm')).value;
+          const fp = Number(fpRaw);
+          if (fpRaw !== '' && Number.isFinite(fp)) {
+            setPaddingMm(fp);
+          } else if (ev && ev.type === 'change') {
+            setPaddingMm(0);
+          }
         }
         const dpi = Number(/** @type {HTMLInputElement} */ ($('silkDfmRasterDpi')).value);
         if (Number.isFinite(dpi) && dpi >= 72) sState.dfmOpts.rasterDpi = Math.min(2400, Math.round(dpi));
         const mx = Number(/** @type {HTMLInputElement} */ ($('silkDfmRasterMaxPx')).value);
         if (Number.isFinite(mx) && mx >= 64) sState.dfmOpts.rasterMaxPixels = Math.min(4096, Math.round(mx));
         renderPreview();
+        if (ev && ev.type === 'change') commitUndoIfChanged(before);
       };
       drawer.addEventListener('input', syncDfmQc);
       drawer.addEventListener('change', syncDfmQc);
@@ -2480,8 +2558,13 @@
       $('silkModes').addEventListener('click', (ev) => {
         const btn = closestControl(ev, '[data-mode]');
         if (!btn) return;
+        const before = captureSnapshot();
         if (sState.mode === 'custom' && btn.dataset.mode !== 'custom') sState.compareMode = false;
         sState.mode = btn.dataset.mode;
+        if (sState.mode !== 'strip') {
+          sState.activePresetId = '';
+          if ($('silkPresetSelect')) $('silkPresetSelect').value = '';
+        }
         if (sState.mode === 'custom') {
           sState.compareMode = true;
         }
@@ -2491,10 +2574,13 @@
             const uid = sState.uidSeq++;
             sState.stripItems.push({ uid, markId: cur.id, params: defaultParamsForMark(cur) });
             sState.activeStripUid = uid;
+            sState.activePresetId = '';
+            if ($('silkPresetSelect')) $('silkPresetSelect').value = '';
           }
         }
         renderMarkGrid();
         renderPreview();
+        commitUndoIfChanged(before);
       });
 
       $('silkPresetSelect').addEventListener('change', (ev) => {
@@ -2516,14 +2602,18 @@
         if (!btn) return;
         const catTabsEl = $('silkCatTabs');
         const hadFocus = Boolean(document.activeElement && catTabsEl && catTabsEl.contains(document.activeElement));
+        const before = sState.mode === 'custom' ? captureSnapshot() : null;
         sState.category = btn.dataset.cat;
         if (sState.mode === 'custom') {
           sState.mode = 'single';
+          sState.activePresetId = '';
+          if ($('silkPresetSelect')) $('silkPresetSelect').value = '';
           sState.compareMode = false;
         }
         renderCategoriesAndPresets();
         renderMarkGrid();
         renderPreview();
+        if (before) commitUndoIfChanged(before);
         if (hadFocus && catTabsEl) {
           /** @type {HTMLElement|null} */ (catTabsEl.querySelector('[data-cat="' + sState.category + '"]'))?.focus();
         }
@@ -2614,33 +2704,69 @@
       }
 
       if ($('silkVecTolerance')) {
-        $('silkVecTolerance').addEventListener('input', (ev) => {
+        const applyVecTolerance = (ev) => {
           const v = Math.max(0, Math.min(1, Number(/** @type {HTMLInputElement} */ (ev.target).value) || 0));
           sState.vecParams.tolerance = v;
           if ($('silkVecToleranceVal')) $('silkVecToleranceVal').textContent = v.toFixed(2);
           renderComparePreview();
           renderBoardPreview();
+        };
+        $('silkVecTolerance').addEventListener('input', (ev) => {
+          beginPendingEdit('silkVecTolerance');
+          applyVecTolerance(ev);
+        });
+        $('silkVecTolerance').addEventListener('change', (ev) => {
+          const before = beginPendingEdit('silkVecTolerance');
+          applyVecTolerance(ev);
+          commitUndoIfChanged(before);
         });
       }
       if ($('silkVecSimplification')) {
-        $('silkVecSimplification').addEventListener('input', (ev) => {
+        const applyVecSimplification = (ev) => {
           const v = Math.max(0, Math.min(1, Number(/** @type {HTMLInputElement} */ (ev.target).value) || 0));
           sState.vecParams.simplification = v;
           if ($('silkVecSimplificationVal')) $('silkVecSimplificationVal').textContent = v.toFixed(2);
+        };
+        $('silkVecSimplification').addEventListener('input', (ev) => {
+          beginPendingEdit('silkVecSimplification');
+          applyVecSimplification(ev);
+        });
+        $('silkVecSimplification').addEventListener('change', (ev) => {
+          const before = beginPendingEdit('silkVecSimplification');
+          applyVecSimplification(ev);
+          commitUndoIfChanged(before);
         });
       }
       if ($('silkVecSmoothing')) {
-        $('silkVecSmoothing').addEventListener('input', (ev) => {
+        const applyVecSmoothing = (ev) => {
           const v = Math.max(0, Math.min(1.33, Number(/** @type {HTMLInputElement} */ (ev.target).value) || 0));
           sState.vecParams.smoothing = v;
           if ($('silkVecSmoothingVal')) $('silkVecSmoothingVal').textContent = v.toFixed(2);
+        };
+        $('silkVecSmoothing').addEventListener('input', (ev) => {
+          beginPendingEdit('silkVecSmoothing');
+          applyVecSmoothing(ev);
+        });
+        $('silkVecSmoothing').addEventListener('change', (ev) => {
+          const before = beginPendingEdit('silkVecSmoothing');
+          applyVecSmoothing(ev);
+          commitUndoIfChanged(before);
         });
       }
       if ($('silkVecDespeckling')) {
-        $('silkVecDespeckling').addEventListener('input', (ev) => {
+        const applyVecDespeckling = (ev) => {
           const v = Math.max(0, Math.min(5, Number(/** @type {HTMLInputElement} */ (ev.target).value) || 0));
           sState.vecParams.despeckling = v;
           if ($('silkVecDespecklingVal')) $('silkVecDespecklingVal').textContent = v.toFixed(1);
+        };
+        $('silkVecDespeckling').addEventListener('input', (ev) => {
+          beginPendingEdit('silkVecDespeckling');
+          applyVecDespeckling(ev);
+        });
+        $('silkVecDespeckling').addEventListener('change', (ev) => {
+          const before = beginPendingEdit('silkVecDespeckling');
+          applyVecDespeckling(ev);
+          commitUndoIfChanged(before);
         });
       }
       if ($('chkSilkVecWhiteBg')) {
@@ -2673,6 +2799,8 @@
         const before = captureSnapshot();
         sState.stripItems = [];
         sState.activeStripUid = null;
+        sState.activePresetId = '';
+        if ($('silkPresetSelect')) $('silkPresetSelect').value = '';
         renderPreview();
         commitUndoIfChanged(before);
       });
@@ -2686,6 +2814,8 @@
           if (sState.activeStripUid === uid) {
             sState.activeStripUid = sState.stripItems.length ? sState.stripItems[0].uid : null;
           }
+          sState.activePresetId = '';
+          if ($('silkPresetSelect')) $('silkPresetSelect').value = '';
           renderPreview();
           commitUndoIfChanged(before);
           return;
@@ -2701,6 +2831,8 @@
             const tmp = sState.stripItems[idx];
             sState.stripItems[idx] = sState.stripItems[next];
             sState.stripItems[next] = tmp;
+            sState.activePresetId = '';
+            if ($('silkPresetSelect')) $('silkPresetSelect').value = '';
             renderPreview();
             commitUndoIfChanged(before);
           }
@@ -2722,23 +2854,28 @@
         commitUndoIfChanged(before);
       });
       $('silkStripGap').addEventListener('change', (ev) => {
-        const before = lastCommittedSnap || captureSnapshot();
+        const before = beginPendingEdit('silkStripGap');
         sState.stripOpts.gapMm = Math.max(0, Number(/** @type {HTMLInputElement} */ (ev.target).value) || 0);
         renderPreview();
         commitUndoIfChanged(before);
       });
       $('silkStripGap').addEventListener('input', (ev) => {
+        beginPendingEdit('silkStripGap');
         sState.stripOpts.gapMm = Math.max(0, Number(/** @type {HTMLInputElement} */ (ev.target).value) || 0);
         renderPreview();
       });
       $('silkStripPadding').addEventListener('change', (ev) => {
-        const before = lastCommittedSnap || captureSnapshot();
-        sState.stripOpts.paddingMm = Math.max(0, Number(/** @type {HTMLInputElement} */ (ev.target).value) || 0);
+        const before = beginPendingEdit('silkStripPadding');
+        setPaddingMm(/** @type {HTMLInputElement} */ (ev.target).value);
         renderPreview();
         commitUndoIfChanged(before);
       });
       $('silkStripPadding').addEventListener('input', (ev) => {
-        sState.stripOpts.paddingMm = Math.max(0, Number(/** @type {HTMLInputElement} */ (ev.target).value) || 0);
+        const raw = /** @type {HTMLInputElement} */ (ev.target).value;
+        const v = Number(raw);
+        if (raw === '' || !Number.isFinite(v)) return;
+        beginPendingEdit('silkStripPadding');
+        setPaddingMm(v);
         renderPreview();
       });
       $('chkSilkStripBorder').addEventListener('change', (ev) => {
@@ -2753,6 +2890,7 @@
         const key = ev.target.dataset && ev.target.dataset.paramKey;
         const target = getEditableTarget();
         if (!key || !target) return;
+        beginPendingEdit('param:' + key);
         target.params[key] = ev.target.value;
         renderPreview();
       });
@@ -2761,8 +2899,10 @@
         const key = ev.target.dataset && ev.target.dataset.paramKey;
         const target = getEditableTarget();
         if (!key || !target) return;
+        const before = beginPendingEdit('param:' + key);
         target.params[key] = ev.target.value;
         renderPreview();
+        commitUndoIfChanged(before);
       });
 
       $('btnSilkReadProject').addEventListener('click', readProjectIntoBoardInfoPlate);
@@ -2874,11 +3014,18 @@
       });
 
       $('silkHeightInput').addEventListener('change', () => {
-        const before = lastCommittedSnap || captureSnapshot();
+        if (!hasValidSilkHeight()) {
+          updateSilkHeightFromInput();
+          return;
+        }
+        const before = beginPendingEdit('silkHeightInput');
         updateSilkHeightFromInput();
-        if (hasValidSilkHeight()) commitUndoIfChanged(before);
+        commitUndoIfChanged(before);
       });
-      $('silkHeightInput').addEventListener('input', updateSilkHeightFromInput);
+      $('silkHeightInput').addEventListener('input', () => {
+        if (hasValidSilkHeight()) beginPendingEdit('silkHeightInput');
+        updateSilkHeightFromInput();
+      });
 
       $('silkUnitSelect').addEventListener('change', (ev) => {
         sState.unit = /** @type {HTMLSelectElement} */ (ev.target).value === 'mil' ? 'mil' : 'mm';
@@ -2914,9 +3061,10 @@
         commitUndoIfChanged(before);
       });
       $('silkPosX').addEventListener('change', (ev) => {
-        const before = lastCommittedSnap || captureSnapshot();
-        const v = Number(/** @type {HTMLInputElement} */ (ev.target).value);
-        if (Number.isFinite(v)) {
+        const raw = /** @type {HTMLInputElement} */ (ev.target).value;
+        const v = Number(raw);
+        if (raw !== '' && Number.isFinite(v)) {
+          const before = beginPendingEdit('silkPosX');
           sState.xMm = v;
           sState.anchor = 'manual';
           $('silkAnchorSelect').value = 'manual';
@@ -2925,8 +3073,10 @@
         }
       });
       $('silkPosX').addEventListener('input', (ev) => {
-        const v = Number(/** @type {HTMLInputElement} */ (ev.target).value);
-        if (Number.isFinite(v)) {
+        const raw = /** @type {HTMLInputElement} */ (ev.target).value;
+        const v = Number(raw);
+        if (raw !== '' && Number.isFinite(v)) {
+          beginPendingEdit('silkPosX');
           sState.xMm = v;
           sState.anchor = 'manual';
           $('silkAnchorSelect').value = 'manual';
@@ -2934,9 +3084,10 @@
         }
       });
       $('silkPosY').addEventListener('change', (ev) => {
-        const before = lastCommittedSnap || captureSnapshot();
-        const v = Number(/** @type {HTMLInputElement} */ (ev.target).value);
-        if (Number.isFinite(v)) {
+        const raw = /** @type {HTMLInputElement} */ (ev.target).value;
+        const v = Number(raw);
+        if (raw !== '' && Number.isFinite(v)) {
+          const before = beginPendingEdit('silkPosY');
           sState.yMm = v;
           sState.anchor = 'manual';
           $('silkAnchorSelect').value = 'manual';
@@ -2945,8 +3096,10 @@
         }
       });
       $('silkPosY').addEventListener('input', (ev) => {
-        const v = Number(/** @type {HTMLInputElement} */ (ev.target).value);
-        if (Number.isFinite(v)) {
+        const raw = /** @type {HTMLInputElement} */ (ev.target).value;
+        const v = Number(raw);
+        if (raw !== '' && Number.isFinite(v)) {
+          beginPendingEdit('silkPosY');
           sState.yMm = v;
           sState.anchor = 'manual';
           $('silkAnchorSelect').value = 'manual';
@@ -3013,7 +3166,7 @@
         }
       });
 
-      lastCommittedSnap = captureSnapshot();
+      clearPendingEdit();
 
       Bus.on('context', () => {
         if (sState.anchor !== 'manual') applyAnchorCoords();

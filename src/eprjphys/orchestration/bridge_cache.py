@@ -166,6 +166,8 @@ class CachedBoardEntry:
     _parity_pins: ProjectPinNetlist | None = field(default=None, repr=False)
     _live_pins: tuple | None = field(default=None, repr=False)
     source_sha256: str = field(default="", repr=False)
+    kicad_bundle_info: dict[str, Any] | None = field(default=None, repr=False)
+    schematic_diag: dict[str, Any] | None = field(default=None, repr=False)
 
     def live_pins(self, project, netlist):
         """Share the latest EDA netlist across topology queries and pin exports."""

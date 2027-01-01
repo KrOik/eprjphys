@@ -410,6 +410,7 @@ def test_multiphysics_cli_dc_ir_and_case_export_recompute(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration
 def test_bridge_multiphysics_voxel_recompute_and_cancellation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -417,7 +418,7 @@ def test_bridge_multiphysics_voxel_recompute_and_cancellation(
         host="127.0.0.1", port=0, quiet=True, cache_dir=tmp_path / "bridge_cache"
     )
     server.solve_semaphore = SolveSemaphore(1)
-    loop = threading.Thread(target=server.serve_forever, daemon=True)
+    loop = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     loop.start()
 
     def post(path: str, data: dict[str, object], request_id: str | None = None) -> tuple[int, dict]:
@@ -561,6 +562,7 @@ def test_bridge_multiphysics_voxel_recompute_and_cancellation(
 
 
 @pytest.mark.anyio
+@pytest.mark.integration
 async def test_mcp_power_multiphysics_solve_and_recompute() -> None:
     async with open_mcp_session() as (session, _app):
         res = await session.call_tool(

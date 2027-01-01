@@ -61,6 +61,7 @@ def test_invalid(bad):
         foil_ac(bad)
 
 
+@pytest.mark.integration
 def test_bridge(tmp_path, monkeypatch):
     monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
     monkeypatch.setenv("EPRJPHYS_TELEMETRY", "0")
