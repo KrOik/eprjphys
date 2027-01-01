@@ -2895,6 +2895,12 @@ def _coerce_contact_region(region: Any) -> Any:
     return region
 
 
+def _contact_region_cache_key(region: Any) -> Any:
+    """Return a hashable canonical cache key for a contact region."""
+    geom = _coerce_contact_region(region)
+    return geom.wkb if isinstance(geom, BaseGeometry) else geom
+
+
 def _region_overlap_areas_mm2(
     region: Any,
     x_coords_mm: np.ndarray,
@@ -4913,12 +4919,13 @@ class CachedThermalModel:
                     target_layers = tuple(range(n_layers))
 
                 geom = _coerce_contact_region(contact.region)
+                area_mm2 = _region_overlap_areas_mm2(
+                    geom, x_arr, y_arr, dx_mm, dy_mm, a_board
+                )
+                covered_m2 = area_mm2 * 1.0e-6
                 if contact.r_tim_m2k_per_w is not None:
                     h_contact = 1.0 / float(contact.r_tim_m2k_per_w)
-                    area_mm2 = _region_overlap_areas_mm2(
-                        geom, x_arr, y_arr, dx_mm, dy_mm, a_board
-                    )
-                    g_cell_grid = h_contact * (area_mm2 * 1.0e-6)
+                    g_cell_grid = h_contact * covered_m2
                 else:
                     g_lumped = float(contact.conductance_w_per_k)  # type: ignore[arg-type]
                     w_c = _region_overlap_weights(geom, x_arr, y_arr, dx_mm, dy_mm, a_board)
@@ -4927,6 +4934,10 @@ class CachedThermalModel:
                 cr, cc = np.nonzero(g_cell_grid > 0.0)
                 if len(cr) == 0:
                     continue
+                if 0 in target_layers:
+                    top_prim_area_m2 = np.maximum(0.0, top_prim_area_m2 - covered_m2)
+                if bot_li in target_layers:
+                    bot_prim_area_m2 = np.maximum(0.0, bot_prim_area_m2 - covered_m2)
                 g_cells_total = g_cell_grid[cr, cc] / float(len(target_layers))
                 d_chassis = float(contact.sink_temp_c) - float(ambient_temp_c)
                 if d_chassis != 0.0:
@@ -5732,18 +5743,18 @@ class CachedThermalModel:
 
                 # Unified vectorized surface film balance for all exposed 3D voxel faces.
                 surf_s = u_s.copy()
-                lo_s = np.minimum(0.0, surf_s)
-                hi_s = np.maximum(0.0, surf_s)
+                lo_s = np.minimum(np.minimum(0.0, d_rad), surf_s)
+                hi_s = np.maximum(np.maximum(0.0, d_rad), surf_s)
                 has_r_s = np.any(r_s > 0.0)
                 for _ in range(60):
                     hc_s = _solid_hc(surf_s + amb)
                     ts_s = ta + surf_s
-                    hr_s = eps_sig_s * (ts_s + ta) * (ts_s * ts_s + ta * ta)
+                    hr_s = eps_sig_s * (ts_s + t_rad_k) * (ts_s * ts_s + t_rad_k * t_rad_k)
                     slope_s = hc_s + 4.0 * eps_sig_s * (ts_s ** 3)
                     if not has_r_s:
                         break
-                    err_s = surf_s + r_s * (hc_s + hr_s) * surf_s - u_s
-                    ok_s = np.abs(err_s) <= 2.0e-12 * (1.0 + np.abs(u_s))
+                    err_s = surf_s + r_s * (hc_s * surf_s + hr_s * (surf_s - d_rad)) - u_s
+                    ok_s = np.abs(err_s) <= 2.0e-12 * (1.0 + np.abs(u_s) + abs(d_rad))
                     if np.all(ok_s):
                         break
                     lo_s = np.where(err_s < 0.0, surf_s, lo_s)
@@ -5754,14 +5765,16 @@ class CachedThermalModel:
                         surf_s,
                         np.where((step_s >= lo_s) & (step_s <= hi_s), step_s, 0.5 * (lo_s + hi_s)),
                     )
+                else:
+                    raise RuntimeError("3D solid surface film balance did not converge")
                 sec_s = (hc_s + hr_s) / (1.0 + r_s * (hc_s + hr_s))
                 tan_s = slope_s / (1.0 + r_s * slope_s)
                 np.add.at(sec, self.solid_ext_nodes, sec_s * area_s)
                 np.add.at(jac, self.solid_ext_nodes, tan_s * area_s)
-                q_rad_f = hr_s * surf_s * area_s
-                q_tot_f = sec_s * area_s * u_s
+                q_conv_f = hc_s * surf_s * area_s
+                q_rad_f = hr_s * (surf_s - d_rad) * area_s
+                q_tot_f = q_conv_f + q_rad_f
                 np.add.at(q_b, self.solid_ext_nodes, q_tot_f)
-                q_conv_f = q_tot_f - q_rad_f
                 solid_conv_w = float(np.sum(q_conv_f))
                 solid_rad_w = float(np.sum(q_rad_f))
                 np.add.at(per_solid_conv, self.solid_ext_solid_idx, q_conv_f)
@@ -6464,11 +6477,20 @@ class CachedThermalModel:
                 cap[junc.node_idx] = c_j
         elif junction_capacitance_j_per_k is None:
             for junc in self.junction_specs:
-                cap[junc.node_idx] = (
-                    estimate_junction_capacitance_j_per_k(junc.package_family, junc.body_area_m2)
-                    if use_default_junction_capacitance
-                    else 0.0
-                )
+                if junc.package_capacitance_j_per_k is not None:
+                    c_j = float(junc.package_capacitance_j_per_k)
+                elif junc.solid_attached and junc.body_area_m2 > 0.0:
+                    pkg_h_m = min(1.5e-3, 0.35 * math.sqrt(max(junc.body_area_m2, 1.0e-6)))
+                    c_j = RHO_CP_PACKAGE_J_PER_M3K * junc.body_area_m2 * pkg_h_m
+                elif use_default_junction_capacitance:
+                    c_j = estimate_junction_capacitance_j_per_k(junc.package_family, junc.body_area_m2)
+                else:
+                    c_j = 0.0
+                if not math.isfinite(c_j) or c_j < 0.0:
+                    raise ValueError(
+                        f"Junction capacitance for {junc.refdes!r} must be non-negative finite."
+                    )
+                cap[junc.node_idx] = c_j
         else:
             c_j_default = float(junction_capacitance_j_per_k)
             if not math.isfinite(c_j_default) or c_j_default < 0.0:
@@ -6571,9 +6593,7 @@ class CachedThermalModel:
         delta_t[: self.n_grid] = (t0_grid - self.ambient_temp_c).ravel()
         if self.n_solid_voxels > 0 and initial_temp_c is not None:
             t0_solid = (
-                float(initial_temp_c)
-                if np.ndim(initial_temp_c) == 0
-                else float(np.mean(t0_grid))
+                float(initial_temp_c) if np.ndim(initial_temp_c) == 0 else float(np.mean(t0_grid))
             )
             delta_t[self.solid_node_start : self.solid_node_start + self.n_solid_voxels] = (
                 t0_solid - self.ambient_temp_c
@@ -6853,6 +6873,17 @@ class CachedThermalModel:
             else:
                 worst_margin_map[surf.refdes] = None
                 t_reach_map[surf.refdes] = None
+        for vdev in self.solid_devices:
+            if vdev.tj_max_c is not None:
+                worst_margin_map[vdev.refdes] = float(
+                    vdev.tj_max_c - peak_junc_map[vdev.refdes]
+                )
+                t_reach_map[vdev.refdes] = _first_crossing_time_s(
+                    times_s, dev_traj[vdev.refdes], vdev.tj_max_c
+                )
+            else:
+                worst_margin_map[vdev.refdes] = None
+                t_reach_map[vdev.refdes] = None
 
         return TransientThermal25DResult(
             times_s=times_s,
@@ -8270,9 +8301,22 @@ def solve_coupled_electro_thermal_from_board(
                     tuple(c.end_mm),
                     float(c.strip_width_mm),
                     float(c.temperature_c),
+                    tuple(c.layers) if c.layers is not None else None,
                 )
                 for c in eff_mats.edge_clamps
             ),
+        )
+        chassis_contacts_key = tuple(
+            (
+                str(c.name),
+                _contact_region_cache_key(c.region),
+                float(c.sink_temp_c),
+                c.layer,
+                tuple(c.layers) if c.layers is not None else None,
+                float(c.r_tim_m2k_per_w) if c.r_tim_m2k_per_w is not None else None,
+                float(c.conductance_w_per_k) if c.conductance_w_per_k is not None else None,
+            )
+            for c in chassis_contacts
         )
         # The cache belongs to the immutable board snapshot. Only share a
         # factorization on exactly matching axes, sources and Robin contacts.
@@ -8291,6 +8335,7 @@ def solve_coupled_electro_thermal_from_board(
             bool(eff_edge_cooling),
             bool(include_tht_vias),
             tuple(board_sinks),
+            chassis_contacts_key,
             mats_key,
             tuple(all_heat_sources),
             tuple(_coerce_thermal_via(v) for v in extra_thermal_vias),
@@ -8505,6 +8550,11 @@ def solve_coupled_electro_thermal_from_board(
                 and not len(th_model.sec_all_nodes)
                 and th_model.n_grid >= 50_000
                 and not eff_mats.edge_clamps
+                and not any(float(c.sink_temp_c) != float(ambient_temp_c) for c in chassis_contacts)
+                and (
+                    eff_mats.radiation_sink_temp_c is None
+                    or float(eff_mats.radiation_sink_temp_c) == float(ambient_temp_c)
+                )
                 # The raster power bound assumes source and Joule watts share a node.
                 and all(np.array_equal(s.cell_ids, s.contact_nodes) for s in th_model.surface_specs)
                 and last_th.peak_temp_rise_c >= 0.0

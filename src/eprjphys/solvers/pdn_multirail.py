@@ -61,6 +61,8 @@ class RailLoopResult:
     component_ground_contributions_mv: dict[str, dict[str, float]] = field(default_factory=dict)
     component_loop_envelope: dict[str, LoopEnvelope] = field(default_factory=dict)
     component_ground_bias_mv: dict[str, float] = field(default_factory=dict)
+    peak_temp_c: float | None = None
+    peak_temp_rise_c: float | None = None
 
     @property
     def worst_component_loop_margin_mv(self) -> dict[str, float]:
@@ -112,6 +114,10 @@ class MultiRailPdnResult:
     schur_residual: float = 0.0
     coupling: CouplingStatus | None = None
     converter_losses: list[dict] = field(default_factory=list)
+
+    @property
+    def board_peak_temp_c(self) -> float | None:
+        return self.peak_temp_c
 
     @property
     def converged(self) -> bool | None:
@@ -330,11 +336,34 @@ def device_intents_to_heat_sources(
     return sources
 
 
+def _masked_rail_thermal_peaks(
+    copper_mask: np.ndarray,
+    thermal_result: Thermal25DResult | None,
+) -> tuple[float | None, float | None]:
+    if thermal_result is None:
+        return None, None
+    mask = np.asarray(copper_mask, dtype=bool)
+    temp = thermal_result.temperature_c
+    rise = thermal_result.temp_rise_c
+    peak_temp_c: float | None = None
+    peak_temp_rise_c: float | None = None
+    if mask.shape == temp.shape:
+        valid_temp = mask & np.isfinite(temp)
+        if np.any(valid_temp):
+            peak_temp_c = float(np.max(temp[valid_temp]))
+    if mask.shape == rise.shape:
+        valid_rise = mask & np.isfinite(rise)
+        if np.any(valid_rise):
+            peak_temp_rise_c = float(np.max(rise[valid_rise]))
+    return peak_temp_c, peak_temp_rise_c
+
+
 def _rail_results(
     network: PdnNetwork,
     dc: NetworkSolution,
     activity: RailActivity,
     vias: dict[str, ViaCheckReport],
+    thermal_result: Thermal25DResult | None = None,
 ) -> list[RailLoopResult]:
     results = []
     for idx, rail in enumerate(network.rails):
@@ -392,6 +421,10 @@ def _rail_results(
             and vias[net].passed
             and (gnd_vias is None or gnd_vias.passed)
         )
+        rail_peak_temp_c, rail_peak_temp_rise_c = _masked_rail_thermal_peaks(
+            power.copper_mask,
+            thermal_result,
+        )
         results.append(
             RailLoopResult(
                 net=net,
@@ -406,6 +439,8 @@ def _rail_results(
                 component_ground_contributions_mv=contributions,
                 component_loop_envelope=envelopes,
                 component_ground_bias_mv=bias,
+                peak_temp_c=rail_peak_temp_c,
+                peak_temp_rise_c=rail_peak_temp_rise_c,
             )
         )
     return results
@@ -551,7 +586,7 @@ def solve_multirail_pdn(
         net: check_via_currents(r.via_currents, ambient_temp_c=ambient_temp_c, top_n=top_n)
         for net, r in dc.fields.items()
     }
-    results = _rail_results(network, dc, activity, reports)
+    results = _rail_results(network, dc, activity, reports, thermal_result=th)
     worst = max(results, key=lambda r: r.loop_ir_drop_v / r.budget_mv, default=None)
     devices = sum(max(h.power_w, 0.0) for h in device_heat_sources) + sum(
         d.power_w for d in dc.bridges.values() if d.ground_voltage_v is not None
