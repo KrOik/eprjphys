@@ -128,7 +128,8 @@ def iter_guarded_zip_chunks(
     with zf.open(zip_info, "r") as fh:
         try:
             while True:
-                chunk = fh.read(chunk_size)
+                read_limit = min(chunk_size, max_member_bytes - member_bytes + 1)
+                chunk = fh.read(max(read_limit, 1))
                 if not chunk:
                     break
                 member_bytes += len(chunk)
