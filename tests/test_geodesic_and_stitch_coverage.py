@@ -139,16 +139,22 @@ def test_topology_distinct_from_repairable_copper_and_pitch():
 
 
 @pytest.mark.integration
+@pytest.mark.watermark
 def test_public_commands_and_report(tmp_path, monkeypatch):
-    from conftest import McpSyncTestClient
+    from conftest import McpSyncTestClient, assert_seal_valid
     from eprjphys.cli.main import build_parser
-    from eprjphys.core.telemetry import TelemetryTracker, reset_default_tracker
-    from eprjphys.core.watermark import extract_html_watermark, verify_structured_dict
+    from eprjphys.core.telemetry import (
+        TelemetryTracker,
+        get_telemetry_tracker,
+        reset_default_tracker,
+    )
+    from eprjphys.core.watermark import extract_html_watermark
     from eprjphys.demo import demo_board_bytes
     from eprjphys.pipeline import run_signal_coverage
 
     monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
     reset_default_tracker()
+    get_telemetry_tracker().set_watermark(enabled=True)
     events = []
 
     def collect(self, event, **kw):
@@ -165,7 +171,7 @@ def test_public_commands_and_report(tmp_path, monkeypatch):
     assert build_parser().parse_args(["signal", "coverage", str(board)]).cli_action == "coverage"
     audit = run_signal_coverage(board, out_html=output)
     assert not audit["warnings"]
-    assert verify_structured_dict(audit).surface == "cli"
+    assert_seal_valid(audit, expected_surface="cli")
     html = output.read_text("utf-8")
     assert "https://" not in html and "http://" not in html and "StitchCanvas" in html
     assert extract_html_watermark(html)

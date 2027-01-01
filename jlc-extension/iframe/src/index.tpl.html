@@ -44,12 +44,13 @@
 
   function createFoundationModule() {
 @@include js/core_utils.js
+@@include js/series_styles.js
 @@include js/core_state.js
 @@include js/sha256_fallback.js
 @@include js/vault_security.js
 @@include js/store.js
     return {
-      LayerUtils, UnitUtils, EscapeUtils, BlinkUtils,
+      LayerUtils, UnitUtils, EscapeUtils, BlinkUtils, SeriesStyles,
       MIL_PER_MM, ZOOM_HALF_MIL, WORKBENCH_PANEL_ID, THEME_STORAGE_KEY, BRIDGE_URL_STORAGE_KEY,
       BRIDGE_URL_REMEMBER_REMOTE_KEY, VCS_REPO_STORAGE_KEY, VCS_BOARD_STORAGE_KEY,
       VCS_OWNER_STORAGE_KEY, VCS_OVERRIDE_STORAGE_PREFIX, AUTO_ANALYZE_STORAGE_KEY,
@@ -66,7 +67,7 @@
     };
   }
   const {
-    LayerUtils, UnitUtils, EscapeUtils, BlinkUtils,
+    LayerUtils, UnitUtils, EscapeUtils, BlinkUtils, SeriesStyles,
     MIL_PER_MM, ZOOM_HALF_MIL, WORKBENCH_PANEL_ID, THEME_STORAGE_KEY, BRIDGE_URL_STORAGE_KEY,
     BRIDGE_URL_REMEMBER_REMOTE_KEY, VCS_REPO_STORAGE_KEY, VCS_BOARD_STORAGE_KEY,
     VCS_OWNER_STORAGE_KEY, VCS_OVERRIDE_STORAGE_PREFIX, AUTO_ANALYZE_STORAGE_KEY,
@@ -154,7 +155,7 @@
       vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch, vcsDeleteBranch, vcsFetchRefCommit,
       vcsAcquireLock, vcsReleaseLock, vcsRevisionAction, vcsCommitSnapshot, vcsCreateReleaseTag,
       vcsRunDiff, vcsCancelDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsCurrentDiffError, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
-      vcsSetEcnReviewStatus, vcsUpsertReviewPin, vcsSetReviewPinStatus, vcsReplyReviewPin, vcsUpdateReviewChecklist, vcsRecordReviewSignoff, vcsImportReviewBundle,
+      vcsSetEcnReviewStatus, vcsUpsertReviewPin, vcsSetReviewPinStatus, vcsDeleteReviewPin, vcsReplyReviewPin, vcsUpdateReviewChecklist, vcsDeleteReviewChecklistItem, vcsRecordReviewSignoff, vcsExportReviewBundle, vcsImportReviewBundle,
       collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
       confirmSignoffExport, vcsRunCiPipeline, vcsCancelCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
       syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, closeSettingsConfirmModal, openSettingsPromptModal, openConnectDrawer,
@@ -167,7 +168,7 @@
     vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch, vcsDeleteBranch, vcsFetchRefCommit,
     vcsAcquireLock, vcsReleaseLock, vcsRevisionAction, vcsCommitSnapshot, vcsCreateReleaseTag,
     vcsRunDiff, vcsCancelDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsCurrentDiffError, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
-    vcsSetEcnReviewStatus, vcsUpsertReviewPin, vcsSetReviewPinStatus, vcsReplyReviewPin, vcsUpdateReviewChecklist, vcsRecordReviewSignoff, vcsImportReviewBundle,
+    vcsSetEcnReviewStatus, vcsUpsertReviewPin, vcsSetReviewPinStatus, vcsDeleteReviewPin, vcsReplyReviewPin, vcsUpdateReviewChecklist, vcsDeleteReviewChecklistItem, vcsRecordReviewSignoff, vcsExportReviewBundle, vcsImportReviewBundle,
     collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
     confirmSignoffExport, vcsRunCiPipeline, vcsCancelCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
     syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, closeSettingsConfirmModal, openSettingsPromptModal, openConnectDrawer,

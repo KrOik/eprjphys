@@ -100,6 +100,10 @@ select optgroup {
   outline: 2px solid var(--int-focus);
   outline-offset: 1px;
 }
+canvas[tabindex="0"]:focus-visible {
+  outline: 2px solid var(--int-focus);
+  outline-offset: -2px;
+}
 
 /* ===== 5-Zone App Grid ===== */
 .eds-app {

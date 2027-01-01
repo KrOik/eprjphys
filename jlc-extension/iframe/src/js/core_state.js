@@ -512,7 +512,7 @@
   };
 
   /** @template {string} K @param {K} id */
-  const $ = (id) => document.getElementById(id);
+  const $ = (id) => (typeof document !== 'undefined' ? document.getElementById(id) : null);
 
   function hasEda() {
     return typeof eda !== 'undefined' && eda !== null;

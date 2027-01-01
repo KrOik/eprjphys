@@ -81,8 +81,10 @@ def test_neck_split():
 
 
 @pytest.mark.node
+@pytest.mark.watermark
 def test_offline_plan_preview_and_seal(tmp_path):
-    from eprjphys.core.watermark import extract_html_watermark, verify_structured_dict
+    from conftest import assert_seal_valid
+    from eprjphys.core.watermark import extract_html_watermark
     from eprjphys.pipeline import run_remedy_stitch
 
     path = tmp_path / "preview.html"
@@ -90,7 +92,7 @@ def test_offline_plan_preview_and_seal(tmp_path):
     plan = run_remedy_stitch(board, out_html=path, steps="pad,return")
     html = path.read_text(encoding="utf-8")
     assert plan["dry_run"] and plan["patch_count"] >= 2 and not board.vias
-    assert verify_structured_dict(plan).surface == "cli"
+    assert_seal_valid(plan, expected_surface="cli")
     assert extract_html_watermark(html)
     assert '"projected":' in html and '"add_pad_via"' in html
     assert "https://" not in html and "http://" not in html

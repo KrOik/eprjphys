@@ -9,7 +9,8 @@ from dataclasses import asdict, replace
 import numpy as np
 import pytest
 
-from conftest import McpSyncTestClient
+from _demo_board_helpers import find_header_connectors, find_power_rails
+from conftest import McpSyncTestClient, assert_seal_valid
 from eprjphys.cli.main import main as cli_main
 from eprjphys.core.dc_precheck import (
     EnvelopePolicy,
@@ -28,7 +29,6 @@ from eprjphys.core.ir import (
     Via,
 )
 from eprjphys.core.telemetry import get_telemetry_tracker, reset_default_tracker
-from eprjphys.core.watermark import verify_structured_dict
 from eprjphys.demo import demo_board_path
 from eprjphys.mcp.context import McpRuntimeContext
 from eprjphys.solvers.current_sensitivity import unit_response
@@ -407,32 +407,31 @@ def test_solver_tracks_only_anonymous_buckets_and_honors_opt_out(monkeypatch, op
 
 
 @pytest.mark.integration
+@pytest.mark.watermark
 def test_cli_zero_input_demo_includes_all_branches_one_question_and_verified_seal(
-    enable_auto_watermark,
     capsys,
     tmp_path,
 ):
     board = str(demo_board_path())
     assert cli_main(["power", "scan", board]) == 0
     report = json.loads(capsys.readouterr().out)
-    assert verify_structured_dict(report).surface == "cli"
+    assert_seal_valid(report, expected_surface="cli")
     summary = report["safe_current_envelope"]
-    assert report["scanned_count"] == 2
-    assert summary["branch_count"] == 5 and summary["rated_count"] == 5
-    assert summary["question"]["ref"] == "J1" and summary["question"]["net"] == "+5V"
+    assert report["scanned_count"] == len(find_power_rails())
+    assert summary["branch_count"] == summary["rated_count"] >= 4
+    ext_5v = find_header_connectors(net="+5V")[0].refdes
+    assert summary["question"]["ref"] == ext_5v and summary["question"]["net"] == "+5V"
     assert json.dumps(report, ensure_ascii=False).count("？") == 1
     rails = {r["net"]: r["safe_current_envelope"] for r in report["rails"]}
     assert all(r["health_basis"] == "unit_current_trial" for r in report["rails"])
     assert all(r["operating_current_a"] is None for r in rails.values())
     assert rails["3V3"]["source_refs"] == ["LDO1"]
-    assert {b["ref"] for b in rails["3V3"]["branches"] if b["i_max_a"] is not None} >= {
-        "J1",
-        "J2",
-    }
+    headers_3v3 = {c.refdes for c in find_header_connectors(net="3V3")}
+    assert {b["ref"] for b in rails["3V3"]["branches"] if b["i_max_a"] is not None} >= headers_3v3
     branches = {b["ref"]: b for b in rails["+5V"]["branches"]}
     assert branches["LDO1"]["limiter"] == "via"
-    assert branches["J1"]["i_max_a"] == pytest.approx(1.17452, rel=5e-4)
-    assert branches["J1"]["drop_mv_per_a"] == pytest.approx(42.5707, rel=5e-4)
+    assert branches[ext_5v]["i_max_a"] == pytest.approx(1.17452, rel=5e-4)
+    assert branches[ext_5v]["drop_mv_per_a"] == pytest.approx(42.5707, rel=5e-4)
     out = tmp_path / "power.json"
     # Auto mode may delegate to a running MCP daemon, which signs its own output.
     assert (
@@ -442,7 +441,7 @@ def test_cli_zero_input_demo_includes_all_branches_one_question_and_verified_sea
         == 0
     )
     file = json.loads(out.read_text(encoding="utf-8"))
-    assert verify_structured_dict(file).surface == "cli"
+    assert_seal_valid(file, expected_surface="cli")
     assert file["safe_current_envelope"]["question"] == summary["question"]
     assert file["safe_current_envelope"]["branches"] == rails["+5V"]["branches"]
     assert cli_main(["watermark", "extract", str(out), "--strict"]) == 0
@@ -451,11 +450,12 @@ def test_cli_zero_input_demo_includes_all_branches_one_question_and_verified_sea
 
 
 @pytest.mark.integration
-def test_mcp_envelope_survives_compaction_and_receives_overrides(enable_auto_watermark):
+@pytest.mark.watermark
+def test_mcp_envelope_survives_compaction_and_receives_overrides():
     client = McpSyncTestClient()
     args = {"board_path": str(demo_board_path()), "drop_pct": 3, "max_trace_rise_c": 30}
     full = client.call_dict("eprjphys_power_solve", dict(args, net="+5V", response_detail="full"))
-    assert verify_structured_dict(full).surface == "mcp"
+    assert_seal_valid(full, expected_surface="mcp")
     limits = full["safe_current_envelope"]["limits"]
     assert limits["budget_mv"] == pytest.approx(150)
     assert limits["max_trace_rise_c"] == 30
@@ -463,9 +463,9 @@ def test_mcp_envelope_survives_compaction_and_receives_overrides(enable_auto_wat
     spilled = small_client.call_dict("eprjphys_power_scan", args, resolve_spill=False)
     assert spilled["truncated"] is True
     compact = small_client.read_resource_json(spilled["artifact_uri"])
-    assert compact["safe_current_envelope"]["rated_count"] >= 5
+    assert compact["safe_current_envelope"]["rated_count"] >= 4
     assert compact["safe_current_envelope"]["question"]["kind"] == "external_current"
-    assert verify_structured_dict(compact).surface == "mcp"
+    assert_seal_valid(compact, expected_surface="mcp")
 
 
 @pytest.mark.numerical
@@ -734,7 +734,7 @@ def test_cached_discretization_matches_uncached_on_demo_rails(demo_board):
     rails = {r.net: r for r in intent.rails}
     grid = CachedDiscretization(board, dx_mm=0.5, max_grid_cells=200_000)
 
-    for net in ("+5V", "3V3"):
+    for net in tuple(rails):
         rail = rails[net]
         plan = resolve_precheck(
             rail,

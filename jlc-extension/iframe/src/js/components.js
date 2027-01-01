@@ -470,6 +470,9 @@
         }
       }
 
+      const selectedRowKey = o.selectedRowKey != null ? String(o.selectedRowKey) : '';
+      let activeCrosshairX = null;
+
       const dotsAndXSvg = points.map((p, i) => {
         const xNum = xAt(i);
         const cx = xNum.toFixed(1);
@@ -477,6 +480,10 @@
         const cy = cyNum.toFixed(1);
         const isHead = Boolean(p.isHead) || (headSha && p.sha && String(p.sha).startsWith(headSha.slice(0, 7)));
         const lbl = p.label || p.tag || (p.sha ? String(p.sha).slice(0, 7) : ('#' + (i + 1)));
+        const rowKey = p.rowKey != null ? String(p.rowKey) : '';
+        const commitId = p.sha != null ? String(p.sha) : '';
+        const isSelected = Boolean(selectedRowKey && rowKey && rowKey === selectedRowKey);
+        if (isSelected) activeCrosshairX = cx;
         const headLblY = (cyNum < padT + 14 ? (cyNum + 14) : Math.max(11, cyNum - 8)).toFixed(1);
         const headLbl = isHead
           ? '<text class="eds-trend-head-lbl" x="' + cx + '" y="' + headLblY + '" text-anchor="middle">HEAD</text>'
@@ -493,13 +500,32 @@
             tickX = '4.0';
             tickAnchor = 'start';
           }
-          xTickSvg = '<text class="eds-trend-tick" x="' + tickX + '" y="' + (h - 7) + '" text-anchor="' + tickAnchor + '">' + escapeHtml(lbl) + '</text>';
+          xTickSvg = '<text class="eds-trend-tick' + (isSelected ? ' is-active' : '') + '" data-point-index="' + i + '" x="' + tickX + '" y="' + (h - 7) + '" text-anchor="' + tickAnchor + '">' + escapeHtml(lbl) + '</text>';
         }
-        return '<circle class="eds-trend-dot dir-' + dir + (isHead ? ' is-head' : '') + '" cx="' + cx + '" cy="' + cy + '" r="' + (isHead ? '4.5' : '3.5') + '">' +
-          '<title>' + escapeHtml(lbl + ': ' + reading(Number(p.value), digits) + (unit ? (' ' + unit) : '')) + '</title></circle>' +
+        const valText = reading(Number(p.value), digits) + (unit ? (' ' + unit) : '');
+        const ariaLabel = title + ' ' + lbl + ': ' + valText;
+        const haloSvg = isSelected
+          ? '<circle class="eds-trend-dot-halo" cx="' + cx + '" cy="' + cy + '" r="8" aria-hidden="true"/>'
+          : '';
+        const dotAttrs =
+          ' class="eds-trend-dot dir-' + dir + (isHead ? ' is-head' : '') + (isSelected ? ' is-active' : '') + '"' +
+          ' cx="' + cx + '" cy="' + cy + '" r="' + (isSelected ? '5' : (isHead ? '4.5' : '3.5')) + '"' +
+          ' data-point-index="' + i + '"' +
+          ' data-commit="' + escapeHtml(commitId) + '"' +
+          ' data-row-key="' + escapeHtml(rowKey) + '"' +
+          ' tabindex="0" role="button" aria-label="' + escapeHtml(ariaLabel) + '"';
+        return haloSvg +
+          '<circle' + dotAttrs + '>' +
+          '<title>' + escapeHtml(lbl + ': ' + valText) + '</title></circle>' +
           headLbl +
           xTickSvg;
       }).join('');
+
+      const crosshairSvg = '<line class="eds-trend-crosshair' + (activeCrosshairX != null ? ' is-active' : '') + '"' +
+        ' x1="' + (activeCrosshairX != null ? activeCrosshairX : '0') + '"' +
+        ' x2="' + (activeCrosshairX != null ? activeCrosshairX : '0') + '"' +
+        ' y1="' + padT + '" y2="' + (padT + plotH) + '"' +
+        (activeCrosshairX == null ? ' visibility="hidden"' : '') + ' aria-hidden="true"/>';
 
       const unitSvg = unit
         ? '<text class="eds-trend-tick eds-trend-unit" x="' + (padL - 6) + '" y="' + (padT - 11) + '" text-anchor="end">' + escapeHtml(unit) + '</text>'
@@ -529,6 +555,7 @@
           unitSvg +
           thresholdSvg +
           breakSvg +
+          crosshairSvg +
           linesSvg +
           dotsAndXSvg +
         '</svg>' +
@@ -758,9 +785,68 @@
       }
     }
 
+    function isOfflineDemoMode() {
+      return Boolean(typeof state !== 'undefined' && state && state.offlineDemo && !state.connected);
+    }
+
+    function OfflineDemoGuard(opts) {
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const workspace = String(o.workspace || '').trim();
+      const title = String(
+        o.title || (workspace ? ('当前处于离线演示预览 · ' + workspace + '需连接本地引擎') : '当前处于离线演示预览模式（只读）')
+      );
+      const description = String(
+        o.description || '离线演示快照仅支持在物理分析工作空间中浏览。连接本地引擎后即可启用完整的工程同步、版本管理、设计审查与投板预检功能。'
+      );
+      const extraClass = o.className ? ' ' + escapeHtml(String(o.className).trim()) : '';
+      return '<div class="eds-empty eds-offline-demo-guard' + extraClass + '" data-eds-offline-demo-guard="1" role="status">' +
+        '<div class="eds-offline-demo-pill"><span class="eds-offline-dot" aria-hidden="true"></span><span>离线演示预览 · 只读</span></div>' +
+        '<div class="eds-empty-title">' + escapeHtml(title) + '</div>' +
+        '<div class="eds-empty-desc">' + escapeHtml(description) + '</div>' +
+        '<div class="eds-empty-actions">' +
+          '<button type="button" class="btn btn-primary" data-offline-guard-action="physics">返回物理分析示例</button>' +
+          '<button type="button" class="btn" data-offline-guard-action="connect">连接本地引擎</button>' +
+        '</div>' +
+      '</div>';
+    }
+
+    function bindOfflineDemoGuard(root) {
+      if (!root) return;
+      const blocks = root.matches && root.matches('[data-eds-offline-demo-guard]')
+        ? [root]
+        : (typeof root.querySelectorAll === 'function' ? Array.from(root.querySelectorAll('[data-eds-offline-demo-guard]')) : []);
+      for (const block of blocks) {
+        if (block.dataset && block.dataset.edsOfflineGuardBound === '1') continue;
+        if (block.dataset) block.dataset.edsOfflineGuardBound = '1';
+        block.addEventListener('click', (ev) => {
+          const target = ev.target instanceof Element ? ev.target.closest('[data-offline-guard-action]') : null;
+          if (!target) return;
+          const action = target.getAttribute('data-offline-guard-action');
+          if (action === 'physics') {
+            if (typeof Router !== 'undefined' && Router && typeof Router.navigate === 'function') {
+              Router.navigate('physics');
+            }
+          } else if (action === 'connect') {
+            if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+              EngineController.open({ expandSetup: true });
+            }
+          }
+        });
+      }
+    }
+
+    function refreshOfflineDemoGuardIfCleared() {
+      if (isOfflineDemoMode()) return;
+      if (typeof document === 'undefined' || !document.querySelector('[data-eds-offline-demo-guard]')) return;
+      if (typeof Router !== 'undefined' && Router && typeof Router.refreshActive === 'function') {
+        Router.refreshActive();
+      }
+    }
+
     if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
       const syncAllBoardLoadActions = () => {
         if (typeof document !== 'undefined') syncBoardLoadActions(document);
+        refreshOfflineDemoGuardIfCleared();
       };
       Bus.on('context', syncAllBoardLoadActions);
       Bus.on('conn:status', syncAllBoardLoadActions);
@@ -1136,6 +1222,215 @@
           handleEl.removeEventListener('lostpointercapture', endDrag);
           handleEl.removeEventListener('dblclick', onDblClick);
           handleEl.removeEventListener('keydown', onKeyDown);
+        },
+      };
+    }
+
+    // Canvas semantics helper (WCAG 2.2 SC 1.1.1 / SC 4.1.2)
+    function attachCanvasSemantics(canvas, opts) {
+      if (!canvas || typeof canvas.setAttribute !== 'function') return null;
+      const cfg = opts && typeof opts === 'object' ? opts : {};
+      const role = cfg.role != null ? String(cfg.role).trim() : 'img';
+      if (role && (cfg.forceRole || !canvas.getAttribute('role'))) {
+        canvas.setAttribute('role', role);
+      }
+      const existingLabel = (canvas.getAttribute('aria-label') || '').trim();
+      if (cfg.forceLabel || !existingLabel) {
+        const optLabel = cfg.label != null ? String(cfg.label).trim() : '';
+        const titleLabel = (canvas.getAttribute('title') || '').trim();
+        const fallbackLabel = optLabel || titleLabel || '交互画布';
+        canvas.setAttribute('aria-label', fallbackLabel);
+      }
+      if (cfg.focusable === false) {
+        if (cfg.removeTabindex && canvas.hasAttribute('tabindex')) {
+          canvas.removeAttribute('tabindex');
+        }
+      } else if (cfg.tabindex != null) {
+        canvas.setAttribute('tabindex', String(cfg.tabindex));
+      } else if (!canvas.hasAttribute('tabindex')) {
+        canvas.setAttribute('tabindex', '0');
+      }
+      return canvas;
+    }
+
+    // Toggle button state sync helper (WCAG 2.2 SC 4.1.2)
+    function syncToggleButton(btn, pressed) {
+      if (!btn || typeof btn.setAttribute !== 'function') return false;
+      const isPressed = Boolean(pressed);
+      if (btn.classList && typeof btn.classList.toggle === 'function') {
+        btn.classList.toggle('active', isPressed);
+      }
+      btn.setAttribute('aria-pressed', isPressed ? 'true' : 'false');
+      return isPressed;
+    }
+
+    // Accessible Horizontal Swipe Slider (WCAG 2.2 SC 2.1.1 / SC 2.5.7 / SC 4.1.2)
+    function attachSwipeSlider(handleEl, opts) {
+      if (!handleEl || typeof handleEl.setAttribute !== 'function') return null;
+      const cfg = opts && typeof opts === 'object' ? opts : {};
+      const min = Number.isFinite(Number(cfg.min)) ? Math.round(Number(cfg.min)) : 5;
+      const max = Number.isFinite(Number(cfg.max)) ? Math.max(min, Math.round(Number(cfg.max))) : 95;
+      const defaultValue = Number.isFinite(Number(cfg.defaultValue))
+        ? Math.round(Math.max(min, Math.min(max, Number(cfg.defaultValue))))
+        : Math.round((min + max) / 2);
+      const step = Number.isFinite(Number(cfg.step)) && Number(cfg.step) > 0 ? Number(cfg.step) : 2;
+      const coarseStep = Number.isFinite(Number(cfg.coarseStep)) && Number(cfg.coarseStep) > 0 ? Number(cfg.coarseStep) : 10;
+      const pageStep = Number.isFinite(Number(cfg.pageStep)) && Number(cfg.pageStep) > 0 ? Number(cfg.pageStep) : 10;
+      const buttonStep = Number.isFinite(Number(cfg.buttonStep)) && Number(cfg.buttonStep) > 0 ? Number(cfg.buttonStep) : 10;
+      const trackEl = cfg.trackEl || handleEl.parentElement;
+      const onChange = typeof cfg.onChange === 'function' ? cfg.onChange : null;
+      const formatValueText = typeof cfg.formatValueText === 'function'
+        ? cfg.formatValueText
+        : (pct) => 'A ' + pct + '% / B ' + (100 - pct) + '%';
+
+      const clampPct = (val) => {
+        const num = Number(val);
+        const safe = Number.isFinite(num) ? num : defaultValue;
+        return Math.round(Math.max(min, Math.min(max, safe)));
+      };
+
+      handleEl.setAttribute('role', 'slider');
+      handleEl.setAttribute('aria-orientation', 'horizontal');
+      handleEl.setAttribute('aria-valuemin', String(min));
+      handleEl.setAttribute('aria-valuemax', String(max));
+      if (!handleEl.hasAttribute('tabindex')) handleEl.setAttribute('tabindex', '0');
+
+      const existingLabel = (handleEl.getAttribute('aria-label') || '').trim();
+      if (!existingLabel) {
+        const optLabel = cfg.label != null ? String(cfg.label).trim() : '';
+        const rawTitle = (handleEl.getAttribute('title') || '').trim();
+        handleEl.setAttribute('aria-label', optLabel || rawTitle || '对比分割线位置');
+      }
+
+      let currentPct = clampPct(cfg.value != null ? cfg.value : defaultValue);
+
+      const syncAria = (explicitPct) => {
+        if (explicitPct != null && Number.isFinite(Number(explicitPct))) {
+          currentPct = clampPct(explicitPct);
+        }
+        handleEl.setAttribute('aria-valuemin', String(min));
+        handleEl.setAttribute('aria-valuemax', String(max));
+        handleEl.setAttribute('aria-valuenow', String(currentPct));
+        handleEl.setAttribute('aria-valuetext', String(formatValueText(currentPct)));
+        return currentPct;
+      };
+
+      const applyValue = (nextPct, notify) => {
+        const clamped = clampPct(nextPct);
+        currentPct = clamped;
+        syncAria(clamped);
+        if (notify !== false && onChange) {
+          onChange(clamped, clamped / 100);
+        }
+        return clamped;
+      };
+
+      syncAria(currentPct);
+
+      let dragging = false;
+      let dragPointerId = null;
+
+      const updateFromClientX = (clientX) => {
+        if (!trackEl || !Number.isFinite(clientX)) return;
+        const rect = trackEl.getBoundingClientRect();
+        const width = Math.max(rect.width, 1);
+        const pct = ((clientX - rect.left) / width) * 100;
+        applyValue(pct, true);
+      };
+
+      const onPointerDown = (ev) => {
+        if (ev.button !== 0 || ev.isPrimary === false || dragging) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        dragging = true;
+        dragPointerId = ev.pointerId != null ? ev.pointerId : null;
+        handleEl.classList.add('is-dragging');
+        if (typeof handleEl.setPointerCapture === 'function' && dragPointerId != null) {
+          try { handleEl.setPointerCapture(dragPointerId); } catch (_) {}
+        }
+        window.addEventListener('pointermove', onPointerMove);
+        window.addEventListener('pointerup', endDrag, true);
+        window.addEventListener('pointercancel', endDrag, true);
+        window.addEventListener('blur', endDrag);
+        updateFromClientX(ev.clientX);
+      };
+
+      const onPointerMove = (ev) => {
+        if (!dragging) return;
+        if (dragPointerId != null && ev.pointerId != null && ev.pointerId !== dragPointerId) return;
+        if (typeof ev.buttons === 'number' && ev.buttons === 0) {
+          endDrag(ev);
+          return;
+        }
+        updateFromClientX(ev.clientX);
+      };
+
+      const endDrag = (ev) => {
+        if (!dragging) return;
+        if (dragPointerId != null && ev && ev.pointerId != null && ev.pointerId !== dragPointerId) return;
+        const id = dragPointerId;
+        dragging = false;
+        dragPointerId = null;
+        handleEl.classList.remove('is-dragging');
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', endDrag, true);
+        window.removeEventListener('pointercancel', endDrag, true);
+        window.removeEventListener('blur', endDrag);
+        if (id != null && handleEl.hasPointerCapture?.(id)) {
+          try { handleEl.releasePointerCapture(id); } catch (_) {}
+        }
+      };
+
+      const onKeyDown = (ev) => {
+        if (ev.defaultPrevented || ev.isComposing || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+        let next = null;
+        if (ev.key === 'ArrowLeft') {
+          next = currentPct - (ev.shiftKey ? coarseStep : step);
+        } else if (ev.key === 'ArrowRight') {
+          next = currentPct + (ev.shiftKey ? coarseStep : step);
+        } else if (ev.key === 'PageDown') {
+          next = currentPct - pageStep;
+        } else if (ev.key === 'PageUp') {
+          next = currentPct + pageStep;
+        } else if (ev.key === 'Home') {
+          next = min;
+        } else if (ev.key === 'End') {
+          next = max;
+        } else if (ev.key === 'Enter') {
+          next = defaultValue;
+        }
+        if (next === null) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        applyValue(next, true);
+      };
+
+      const stepLeftBtn = cfg.stepLeftBtn || null;
+      const centerBtn = cfg.centerBtn || null;
+      const stepRightBtn = cfg.stepRightBtn || null;
+      const onStepLeft = () => applyValue(currentPct - buttonStep, true);
+      const onCenter = () => applyValue(defaultValue, true);
+      const onStepRight = () => applyValue(currentPct + buttonStep, true);
+
+      handleEl.addEventListener('pointerdown', onPointerDown);
+      handleEl.addEventListener('lostpointercapture', endDrag);
+      handleEl.addEventListener('keydown', onKeyDown);
+      if (stepLeftBtn) stepLeftBtn.addEventListener('click', onStepLeft);
+      if (centerBtn) centerBtn.addEventListener('click', onCenter);
+      if (stepRightBtn) stepRightBtn.addEventListener('click', onStepRight);
+
+      return {
+        setValue: (pct, notify) => applyValue(pct, notify),
+        getValue: () => currentPct,
+        syncAria,
+        destroy: () => {
+          endDrag();
+          handleEl.removeEventListener('pointerdown', onPointerDown);
+          handleEl.removeEventListener('lostpointercapture', endDrag);
+          handleEl.removeEventListener('keydown', onKeyDown);
+          if (stepLeftBtn) stepLeftBtn.removeEventListener('click', onStepLeft);
+          if (centerBtn) centerBtn.removeEventListener('click', onCenter);
+          if (stepRightBtn) stepRightBtn.removeEventListener('click', onStepRight);
         },
       };
     }
@@ -1792,6 +2087,9 @@
       RoleBadge,
       QualityDelta,
       EmptyState,
+      isOfflineDemoMode,
+      OfflineDemoGuard,
+      bindOfflineDemoGuard,
       BoardLoadActions,
       bindBoardLoadActions,
       syncBoardLoadActions,
@@ -1801,6 +2099,9 @@
       InspectorSection,
       mountPrimaryAction,
       attachSplitter,
+      attachCanvasSemantics,
+      attachSwipeSlider,
+      syncToggleButton,
       isAsyncActionBusy,
       runAsyncAction,
       attachTablist,

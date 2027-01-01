@@ -16,12 +16,79 @@ const trackedListeners = [];
 const origDocAddListener = document.addEventListener.bind(document);
 const origWinAddListener = window.addEventListener.bind(window);
 
-beforeEach(() => {
+let settingsMod = null;
+let rulesModalMod = null;
+let initialSettingsState = null;
+
+function snapshotSettingsState(st) {
+  return {
+    connected: st.connected,
+    txRunning: st.txRunning,
+    boardToken: st.boardToken,
+    engineInstanceId: st.engineInstanceId,
+    bridgeGeneration: st.bridgeGeneration,
+    autoAnalyzeOnLoad: st.autoAnalyzeOnLoad,
+    autoHotReloadOnConfigChange: st.autoHotReloadOnConfigChange,
+    bridgeTimeoutSec: st.bridgeTimeoutSec,
+    perfModeEnabled: st.perfModeEnabled,
+    vcs: { ...st.vcs },
+  };
+}
+
+function resetSettingsModuleState() {
+  if (!settingsMod || !initialSettingsState) return;
+  Object.assign(settingsMod.state, {
+    ...initialSettingsState,
+    vcs: { ...initialSettingsState.vcs },
+  });
+  settingsMod.closeSettingsConfirmModal(false);
+  settingsMod.closeConnectDrawer();
+  settingsMod.closeSettingsDrawer();
+  settingsMod.resetBridgeEndpointCheck('engine');
+  settingsMod.setPathEditUnlocked(false);
+  settingsMod.markPanelExpanded();
+  settingsMod.initBridgeUrl();
+}
+
+function resetRulesModalModuleState() {
+  if (!rulesModalMod) return;
+  rulesModalMod.closeSettingsConfirmModal(false);
+  rulesModalMod.closeDesignRulesModal();
+  rulesModalMod.EpConfigBus.emitChange(['ota_catalogs'], { source: 'test_reset' });
+}
+
+async function ensureSettingsLoaded() {
+  if (!settingsMod) {
+    settingsMod = await import('panel:settings');
+    initialSettingsState = snapshotSettingsState(settingsMod.state);
+  }
+  return settingsMod;
+}
+
+async function ensureRulesModalLoaded() {
+  if (!rulesModalMod) {
+    rulesModalMod = await import('panel:rules-modal');
+  }
+  return rulesModalMod;
+}
+
+function resetEngineModuleRegistry() {
   vi.resetModules();
+  settingsMod = null;
+  rulesModalMod = null;
+}
+
+beforeEach(async () => {
   vi.useFakeTimers();
   localStorage.clear();
   sessionStorage.clear();
+  document.body.innerHTML = '';
+  resetSettingsModuleState();
+  resetRulesModalModuleState();
   document.body.innerHTML = shellHtml + rulesModalHtml + engineHtml;
+  await ensureSettingsLoaded();
+  await ensureRulesModalLoaded();
+  settingsMod.initBridgeUrl();
   document.addEventListener = (type, listener, options) => {
     trackedListeners.push([document, type, listener, options]);
     return origDocAddListener(type, listener, options);
@@ -32,6 +99,8 @@ beforeEach(() => {
   };
 });
 afterEach(() => {
+  resetSettingsModuleState();
+  resetRulesModalModuleState();
   while (trackedListeners.length) {
     const [target, type, listener, options] = trackedListeners.pop();
     target.removeEventListener(type, listener, options);
@@ -93,6 +162,7 @@ test('daemon log hints live in #engineDiagnosticsDetails, reflect the actual por
 });
 
 test('manual retry handles offline, permission and protocol errors without opening a dialog', async () => {
+  resetEngineModuleRegistry();
   vi.stubGlobal('eda', {});
   vi.stubGlobal('getValidatedBridgeBase', () => 'http://localhost:51234');
   const request = vi.fn().mockRejectedValue(Error('offline'));
@@ -117,6 +187,7 @@ test('manual retry handles offline, permission and protocol errors without openi
 });
 
 test('a failed local HTTPS probe can adopt a healthy IPv4 listener', async () => {
+  resetEngineModuleRegistry();
   let active = 'https://localhost:49620';
   vi.stubGlobal('getValidatedBridgeBase', () => active);
   const adopt = vi.fn(origin => (active = origin));

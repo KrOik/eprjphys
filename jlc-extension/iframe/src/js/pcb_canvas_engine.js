@@ -2642,6 +2642,18 @@
           return () => {};
         }
         const cb = callbacks || {};
+        if (typeof EDS !== 'undefined' && EDS && typeof EDS.attachCanvasSemantics === 'function') {
+          EDS.attachCanvasSemantics(canvas, {
+            label: cb.ariaLabel || 'PCB 画布',
+            focusable: true,
+          });
+        } else if (typeof canvas.setAttribute === 'function') {
+          if (!canvas.getAttribute('role')) canvas.setAttribute('role', 'img');
+          if (!canvas.hasAttribute('tabindex')) canvas.setAttribute('tabindex', '0');
+          if (!(canvas.getAttribute('aria-label') || '').trim()) {
+            canvas.setAttribute('aria-label', (cb.ariaLabel && String(cb.ariaLabel).trim()) || (canvas.getAttribute('title') || '').trim() || 'PCB 画布');
+          }
+        }
         const fallbackControls = {
           leftClick: 'select',
           leftDblClick: 'locate_eda',
@@ -2876,7 +2888,10 @@
         };
 
         const onKeyDown = (ev) => {
-          if (canvas.offsetParent === null) return;
+          if (!this.scene) return;
+          const isCanvasFocused = (typeof document !== 'undefined' && document.activeElement === canvas)
+            || ev.target === canvas;
+          if (!isCanvasFocused && canvas.offsetParent === null) return;
           if (ev.defaultPrevented || ev.isComposing) return;
           const shortcutsApi = (typeof EDS !== 'undefined' && EDS && EDS.Shortcuts)
             || (typeof globalThis !== 'undefined' && globalThis.__EDS_SHORTCUTS__)
@@ -2888,6 +2903,34 @@
             if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
           }
           if (document.querySelector('.jlc-rules-backdrop.open, #edsSettingsBackdrop.open')) return;
+          if (isCanvasFocused && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+            const panStep = ev.shiftKey ? 120 : 40;
+            if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight' || ev.key === 'ArrowUp' || ev.key === 'ArrowDown') {
+              ev.preventDefault();
+              const dx = ev.key === 'ArrowLeft' ? panStep : (ev.key === 'ArrowRight' ? -panStep : 0);
+              const dy = ev.key === 'ArrowUp' ? panStep : (ev.key === 'ArrowDown' ? -panStep : 0);
+              this.pushCameraHistory();
+              this.panBy(dx, dy);
+              this.pushCameraHistory();
+              emitCameraChangeImmediate();
+              return;
+            }
+            if (ev.key === '+' || ev.key === '=' || ev.code === 'NumpadAdd') {
+              ev.preventDefault();
+              dispatchAction('zoom_in', null);
+              return;
+            }
+            if (ev.key === '-' || ev.code === 'NumpadSubtract') {
+              ev.preventDefault();
+              dispatchAction('zoom_out', null);
+              return;
+            }
+            if (ev.key === '0' || ev.code === 'Digit0' || ev.code === 'Numpad0') {
+              ev.preventDefault();
+              dispatchAction('fit_view', null);
+              return;
+            }
+          }
           const ctrl = readControls();
           const matchOpts = { singleCharEnabled: ctrl.singleCharShortcutsEnabled !== false };
           if (shortcutsApi && typeof shortcutsApi.matchesEvent === 'function') {
