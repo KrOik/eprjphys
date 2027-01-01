@@ -817,11 +817,11 @@ def _run_multirail_shared_ground_pass(
             )
             item.gnd_via_max_utilization = rail_gnd_via_util
             item.gnd_overloaded_vias_count = rail_gnd_ov_count
-            if coupled and mr_result.peak_temp_c is not None:
-                item.peak_temp_c = float(mr_result.peak_temp_c)
+            if coupled and rloop.peak_temp_c is not None:
+                item.peak_temp_c = float(rloop.peak_temp_c)
                 item.peak_temp_rise_c = (
-                    float(mr_result.peak_temp_rise_c)
-                    if mr_result.peak_temp_rise_c is not None
+                    float(rloop.peak_temp_rise_c)
+                    if rloop.peak_temp_rise_c is not None
                     else item.peak_temp_rise_c
                 )
 
