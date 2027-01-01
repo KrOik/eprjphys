@@ -363,6 +363,7 @@ def _board(*xs):
 
 
 @pytest.mark.numerical
+@pytest.mark.integration
 def test_one_via_can_fix_two_transitions_but_not_an_adjacent_void():
     board = _board(5, 7, 17)
     cr = scan_return_geometry(board).crossings
@@ -403,6 +404,7 @@ def test_one_via_can_fix_two_transitions_but_not_an_adjacent_void():
 
 
 @pytest.mark.numerical
+@pytest.mark.integration
 @pytest.mark.parametrize("case", ["single", "duplicate", "isolated", "keepout", "edge", "spacing"])
 def test_blocked_or_ineffective_sites_have_no_action_or_fallback(case):
     board = _board(6)
@@ -631,9 +633,14 @@ def test_recovery_and_interleaving():
         assert np.all(wave[np.arange(1, 21) % 3 != 0] == 0)
 
 
+@pytest.fixture(scope="module")
+def demo_board():
+    return load_board_cached(Path("src/eprjphys/demo/eprjphys_demo.epro2"))
+
+
 @pytest.mark.integration
-def test_receiver_reciprocity():
-    b = load_board_cached(Path("src/eprjphys/demo/eprjphys_demo.epro2"))
+def test_receiver_reciprocity(demo_board):
+    b = demo_board
     data = solve_crosstalk(b, {"harmonics": 20, "receivers": {"USB_DP": {"family": "open_drain"}}})
     victims = data["sources"][0]["victims"]
     assert victims

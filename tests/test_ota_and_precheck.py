@@ -137,7 +137,7 @@ def _ota_http_server(store: OtaBundleStore) -> Iterator[str]:
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     host, port = server.server_address[:2]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         yield f"http://{host}:{port}"
@@ -966,6 +966,7 @@ def test_build_eext_store_channel_strips_js_hotswap_and_enforces_guard(tmp_path:
     assert any("stylesheet" in e for e in errs_host_dom), errs_host_dom
 
 
+@pytest.mark.node
 def test_build_eext_defaults_to_store_safe_and_enforces_dev_js_ota_guardrails(
     tmp_path: Path,
 ) -> None:

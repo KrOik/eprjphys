@@ -176,7 +176,7 @@ class _MockTelemetryServer:
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         host, port = self._server.server_address
         self.base_url = f"http://{host}:{port}"
-        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread = threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         self._thread.start()
         return self
 
@@ -1504,7 +1504,7 @@ def test_security_hardening_ssrf_redirects_401_offline_sealed_optout_and_origin_
         host="127.0.0.1", port=0, quiet=True, telemetry_tracker=srv_tracker
     )
     port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))

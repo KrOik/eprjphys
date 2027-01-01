@@ -99,7 +99,7 @@ def _http_json(
 def bridge_session():
     with local_client_scope(enabled=True):
         server = BridgeServer("127.0.0.1", 0, quiet=True)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         host, port = server.server_address
         base_url = f"http://{host}:{port}"
@@ -113,6 +113,7 @@ def bridge_session():
             thread.join(timeout=5.0)
 
 
+@pytest.mark.integration
 def test_01_transient_thermal_cn_joule_http(bridge_session):
     base_url, token, _ = bridge_session
     status, resp = _http_json(
@@ -162,6 +163,7 @@ def test_01_transient_thermal_cn_joule_http(bridge_session):
     assert resp["provenance"]["conservation"]["passed"] is True
 
 
+@pytest.mark.integration
 def test_02_dc_grid_review_with_loop_gnd_http(bridge_session):
     base_url, token, _ = bridge_session
     status, resp = _http_json(
@@ -194,6 +196,7 @@ def test_02_dc_grid_review_with_loop_gnd_http(bridge_session):
     assert gr["provenance"]["model_basis"] == "numerical"
 
 
+@pytest.mark.integration
 def test_03_copper_pulse_coupled_diffusion_and_via_barrel_http(bridge_session):
     base_url, token, _ = bridge_session
     status, resp = _http_json(
@@ -233,6 +236,7 @@ def test_03_copper_pulse_coupled_diffusion_and_via_barrel_http(bridge_session):
     assert cp["provenance"]["model_basis"] == "numerical"
 
 
+@pytest.mark.integration
 def test_04_foil_ac_1d_and_2d_mqs_http(bridge_session):
     base_url, token, _ = bridge_session
     # 1D analytical still works identically
@@ -280,6 +284,7 @@ def test_04_foil_ac_1d_and_2d_mqs_http(bridge_session):
     assert len(f2d["fields"]["j_mag_a_per_mm2"]) >= 2
 
 
+@pytest.mark.integration
 def test_05_ibis_boundary_http(bridge_session):
     base_url, token, _ = bridge_session
     status, resp = _http_json(
@@ -346,6 +351,7 @@ def test_05_ibis_boundary_http(bridge_session):
     assert st_bad_key == 400 and bad_key_resp["error_code"] == "INVALID_PARAM"
 
 
+@pytest.mark.integration
 def test_06_via_3d_multilayer_fem_http(bridge_session):
     base_url, token, _ = bridge_session
     # Without explicit assume_nominal_copper=True, demo board's '-' foil record must be rejected
@@ -425,6 +431,7 @@ def test_06_via_3d_multilayer_fem_http(bridge_session):
     assert st_bad_key == 400 and bad_key_resp["error_code"] == "INVALID_PARAM"
 
 
+@pytest.mark.integration
 def test_07_thermal_volume_3d_robin_http(bridge_session):
     base_url, token, _ = bridge_session
     status, resp = _http_json(
@@ -492,6 +499,7 @@ def test_07_thermal_volume_3d_robin_http(bridge_session):
     assert st_bad_key == 400 and bad_key_resp["error_code"] == "INVALID_PARAM"
 
 
+@pytest.mark.integration
 def test_08_step_contact_ocp_degradation_and_monkeypatch_http(bridge_session, monkeypatch):
     base_url, token, _ = bridge_session
     step_b64 = base64.b64encode(b"ISO-10303-21;\nEND-ISO-10303-21;\n").decode("ascii")
