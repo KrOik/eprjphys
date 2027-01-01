@@ -40,6 +40,9 @@ from eprjphys.core.thermal_packages import (
     resolve_component_thermal_spec,
 )
 from eprjphys.core.units import CU_ALPHA_20C, mm_to_m
+from eprjphys.core.units import (
+    STEFAN_BOLTZMANN as STEFAN_BOLTZMANN,
+)
 from eprjphys.solvers.collision_3d import (
     BoardSurface3D,
     Solid3D,
@@ -121,7 +124,6 @@ from eprjphys.solvers.via_check import ViaCheckReport, check_via_currents, via_b
 _polygon_cell_areas = polygon_cell_areas
 _rasterize_board_copper_fill = rasterize_board_copper_fill
 
-STEFAN_BOLTZMANN: float = 5.670374419e-8  # W / (m^2 * K^4)
 CELSIUS_TO_KELVIN: float = 273.15
 GRAVITY_M_PER_S2: float = 9.80665
 RHO_CP_CU_J_PER_M3K: float = 3.45e6  # J / (m^3 * K)
@@ -765,6 +767,93 @@ class InterconnectConfig:
     r_epad_branch_c_per_w: float | None = None
     r_lead_per_pin_c_per_w: float | None = None
     r_j_to_leads_internal_c_per_w: float | None = None
+
+
+_INTERCONNECT_CONFIG_FIELDS: frozenset[str] = frozenset(
+    {
+        "solder_k_w_per_mk",
+        "solder_standoff_mm",
+        "stencil_coverage",
+        "void_fraction",
+        "via_wick_fraction",
+        "min_effective_solder_fraction",
+        "leadframe_alloy",
+        "leadframe_k_w_per_mk",
+        "lead_style",
+        "lead_length_mm",
+        "lead_width_mm",
+        "lead_thickness_mm",
+        "solder_fillet_rth_c_per_w",
+        "bga_ball_height_mm",
+        "bga_pad_radius_mm",
+        "bga_mid_radius_mm",
+        "bga_die_shadow_ratio",
+        "bga_substrate_r_spread_c_per_w",
+        "r_epad_branch_c_per_w",
+        "r_lead_per_pin_c_per_w",
+        "r_j_to_leads_internal_c_per_w",
+    }
+)
+
+
+def merge_interconnect_config(
+    base: InterconnectConfig | None,
+    override: InterconnectConfig | Mapping[str, Any] | None,
+) -> InterconnectConfig | None:
+    """Merge user interconnect overrides onto an auto-extracted base `InterconnectConfig`."""
+    if override is None:
+        return base
+    if isinstance(override, InterconnectConfig):
+        if base is None:
+            return override
+        updates = {
+            k: getattr(override, k)
+            for k in _INTERCONNECT_CONFIG_FIELDS
+            if getattr(override, k) != getattr(InterconnectConfig(), k)
+        }
+        return replace(base, **updates) if updates else base
+    if isinstance(override, Mapping):
+        unknown = set(override.keys()) - _INTERCONNECT_CONFIG_FIELDS
+        if unknown:
+            raise ValueError(f"Unknown InterconnectConfig field(s): {sorted(unknown)}")
+        updates = {k: v for k, v in override.items() if v is not None}
+        if not updates:
+            return base
+        return replace(base or InterconnectConfig(), **updates)
+    raise TypeError(f"Unsupported interconnect override type: {type(override).__name__}")
+
+
+def estimate_epad_via_wick_interconnect(
+    board: BoardGeometry,
+    pad_groups: PadContactGroups | None,
+) -> InterconnectConfig | None:
+    """Estimate uncapped via-in-pad wicking loss when thermal vias pierce an EPAD."""
+    if (
+        pad_groups is None
+        or pad_groups.package_kind != "epad_leads"
+        or pad_groups.epad_wkb_hex is None
+        or pad_groups.epad_area_mm2 <= 0.0
+        or not getattr(board, "vias", None)
+    ):
+        return None
+    epad_geom = shapely.from_wkb(pad_groups.epad_wkb_hex)
+    uncapped_bores = []
+    for v in board.vias:
+        if float(getattr(v, "drill_mm", 0.0) or 0.0) <= 0.0:
+            continue
+        if float(getattr(v, "fill_k_w_per_mk", 0.0) or 0.0) > 0.0:
+            continue
+        pt = shapely.Point(float(v.x_mm), float(v.y_mm))
+        if epad_geom.covers(pt):
+            uncapped_bores.append(pt.buffer(0.5 * float(v.drill_mm), quad_segs=24))
+    if not uncapped_bores:
+        return None
+    drill_frac = (
+        epad_geom.intersection(shapely.union_all(uncapped_bores)).area
+        / pad_groups.epad_area_mm2
+    )
+    wick_frac = compute_epad_via_wick_fraction(drill_frac)
+    return InterconnectConfig(via_wick_fraction=wick_frac) if wick_frac > 0.0 else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2657,40 +2746,33 @@ def extract_device_heat_sources_from_board(
                 package_family=template.package_family if template is not None else pkg_family,
             )
             # Only flow verified multi-node thermal metadata when junction model is enabled (V1/V3).
-            if theta_jb is not None and resolved is not None and not resolved.pad_heat_only:
-                theta_jc_bot = resolved.theta_jc_bottom_c_per_w
-                psi_jt = resolved.psi_jt_c_per_w
-                psi_jb = resolved.psi_jb_c_per_w
+            if theta_jb is not None and not is_pad_flux and not is_passive_body:
+                resolved_ok = resolved is not None and not resolved.pad_heat_only
+                dev_rjc_bot = getattr(dev_intent, "theta_jc_bottom_c_per_w", None) if dev_intent is not None else None
+                dev_psi_jt = getattr(dev_intent, "psi_jt_c_per_w", None) if dev_intent is not None else None
+                dev_psi_jb = getattr(dev_intent, "psi_jb_c_per_w", None) if dev_intent is not None else None
+                theta_jc_bot = (
+                    dev_rjc_bot
+                    if dev_rjc_bot is not None
+                    else (resolved.theta_jc_bottom_c_per_w if resolved_ok else None)
+                )
+                psi_jt = (
+                    dev_psi_jt
+                    if dev_psi_jt is not None
+                    else (resolved.psi_jt_c_per_w if resolved_ok else None)
+                )
+                psi_jb = (
+                    dev_psi_jb
+                    if dev_psi_jb is not None
+                    else (resolved.psi_jb_c_per_w if resolved_ok else None)
+                )
+                base_ic = estimate_epad_via_wick_interconnect(board, pad_groups)
+                dev_ic = getattr(dev_intent, "interconnect", None) if dev_intent is not None else None
+                interconnect_cfg = merge_interconnect_config(base_ic, dev_ic)
             else:
                 theta_jc_bot = psi_jt = psi_jb = None
-            # Estimate uncapped via-in-pad wicking loss when thermal vias pierce the EPAD.
-            interconnect_cfg = None
-            if (
-                theta_jb is not None
-                and pad_groups is not None
-                and pad_groups.package_kind == "epad_leads"
-                and pad_groups.epad_wkb_hex is not None
-                and pad_groups.epad_area_mm2 > 0.0
-                and getattr(board, "vias", None)
-            ):
-                epad_geom = shapely.from_wkb(pad_groups.epad_wkb_hex)
-                uncapped_bores = []
-                for v in board.vias:
-                    if float(getattr(v, "drill_mm", 0.0) or 0.0) <= 0.0:
-                        continue
-                    if float(getattr(v, "fill_k_w_per_mk", 0.0) or 0.0) > 0.0:
-                        continue
-                    pt = shapely.Point(float(v.x_mm), float(v.y_mm))
-                    if epad_geom.covers(pt):
-                        uncapped_bores.append(pt.buffer(0.5 * float(v.drill_mm), quad_segs=24))
-                if uncapped_bores:
-                    drill_frac = (
-                        epad_geom.intersection(shapely.union_all(uncapped_bores)).area
-                        / pad_groups.epad_area_mm2
-                    )
-                    wick_frac = compute_epad_via_wick_fraction(drill_frac)
-                    if wick_frac > 0.0:
-                        interconnect_cfg = InterconnectConfig(via_wick_fraction=wick_frac)
+                interconnect_cfg = None
+        dev_ic_mode = getattr(dev_intent, "interconnect_mode", None) if dev_intent is not None else None
         sources.append(
             HeatSourceSpec(
                 name=refdes,
@@ -2715,7 +2797,11 @@ def extract_device_heat_sources_from_board(
                 theta_ja_c_per_w=float(theta_ja) if theta_ja is not None else None,
                 jesd51_footprint_coupling=bool(
                     theta_jb is not None
-                    and (pad_groups is None or pad_groups.package_kind == "generic")
+                    and (
+                        dev_ic_mode == "legacy_2r"
+                        or pad_groups is None
+                        or pad_groups.package_kind == "generic"
+                    )
                 ),
                 contact_wkb_hex=contact_wkb,
                 uniform_component_area=block,
@@ -2724,6 +2810,7 @@ def extract_device_heat_sources_from_board(
                 psi_jb_c_per_w=float(psi_jb) if psi_jb is not None else None,
                 pad_groups=pad_groups,
                 interconnect=interconnect_cfg,
+                package_family=template.package_family if template is not None else pkg_family,
             )
         )
 
@@ -6375,6 +6462,9 @@ class CachedThermalModel:
                         heat_to_board_w=q_to_board,
                         heat_to_ambient_w=q_to_amb,
                         warnings=vdev.warnings,
+                        centers_mm=vdev.voxel_centers_mm,
+                        cell_sizes_mm=vdev.voxel_sizes_mm,
+                        temperatures_c=np.asarray(v_temps, dtype=np.float32),
                     )
                 )
                 device_results.append(
