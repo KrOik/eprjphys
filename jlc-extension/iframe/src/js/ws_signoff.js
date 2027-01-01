@@ -2689,9 +2689,17 @@
         : fallback;
     }
 
+    function hasLiveSignoffBoard() {
+      if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) {
+        return false;
+      }
+      return Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
+    }
+
     Router.register('signoff', {
       title: provenanceLabel('precheck_zh', '投板预检'),
       getSubtitle(ctx) {
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return '离线演示模式（只读）';
         if (state.vcs.ciBusy) return checkTargetLabel(state.vcs.ciTarget) + ' · 预检中';
         const rep = completedSignoffReport();
         if (!rep) {
@@ -2703,7 +2711,8 @@
         return state.boardDirty ? (base + ' · 画布已变更（上次结果）') : base;
       },
       getPrimaryAction(ctx) {
-        const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return null;
+        const hasBoard = hasLiveSignoffBoard();
         if (state.vcs.ciBusy) {
           const pct = state.vcs.ciProgress && Number.isFinite(Number(state.vcs.ciProgress.percent))
             ? Math.round(Number(state.vcs.ciProgress.percent))
@@ -2776,9 +2785,10 @@
         return null;
       },
       renderSecondaryActions(slotEl) {
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return;
         const rep = completedSignoffReport();
         const hasEmitters = !state.vcs.ciBusy && Boolean(rep && state.vcs.ciEmitters);
-        const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
+        const hasBoard = hasLiveSignoffBoard();
         const targetOptsHtml = getDynamicTargetOptions().map((o) =>
           '<option value="' + escapeHtml(o.value) + '"' + (state.vcs.ciTarget === o.value ? ' selected' : '') + '>' + escapeHtml(o.label) + '</option>'
         ).join('');
@@ -2934,6 +2944,18 @@
       },
       render(panel, ctx) {
         ensurePanelDelegation(panel);
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) {
+          resetLivePatchState();
+          liveState.panel = panel;
+          panel.innerHTML = '<div class="so-root">' +
+            EDS.OfflineDemoGuard({
+              workspace: provenanceLabel('precheck_zh', '投板预检'),
+              description: '当前处于离线演示预览模式（只读），多阶段硬件预检与签核报告需要连接本地引擎后才可运行。可返回物理分析继续体验示例板，或连接本地引擎启用完整功能。',
+            }) +
+          '</div>';
+          EDS.bindOfflineDemoGuard(panel);
+          return;
+        }
         lastSignoffBoardToken = state.boardToken || null;
         const prevCancelBtn = panel.querySelector('#btnSoCancelCi, [data-so-cancel-ci]');
         const refocusCancel = Boolean(prevCancelBtn && prevCancelBtn === document.activeElement);
@@ -2952,7 +2974,7 @@
         if (!rep) {
           resetLivePatchState();
           liveState.panel = panel;
-          const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
+          const hasBoard = hasLiveSignoffBoard();
           panel.innerHTML = '<div class="so-root"><button class="btn" type="button" data-integrity-open="margins">供电电压裕量分析</button>' +
             EDS.EmptyState({
               title: hasBoard ? '尚未运行当前方案' : '尚未加载 PCB 工程',

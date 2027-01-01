@@ -1754,21 +1754,26 @@
       d.AppStore.refresh();
     }
     if (typeof renderContextBar === 'function') renderContextBar();
-    if (!o.silent && typeof d.showBanner === 'function') {
-      d.showBanner(
-        '已进入演示预览模式（离线快照）：' + st.filename + '，可自由缩放、切换铜层与温度/压降视图。',
-        'info',
-        {
-          actionLabel: '连接本地引擎',
-          onAction: () => {
-            if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
-              EngineController.open({ expandSetup: true });
-            }
-          },
-        }
-      );
+    if (!o.silent) {
+      showOfflineDemoBanner(d, st);
     }
     return insp;
+  }
+
+  function showOfflineDemoBanner(d, st) {
+    if (typeof d.showBanner !== 'function') return;
+    d.showBanner(
+      '已进入演示预览模式（离线快照）：' + st.filename + '，可自由缩放、切换铜层与温度/压降视图。',
+      'info',
+      {
+        actionLabel: '连接本地引擎',
+        onAction: () => {
+          if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+            EngineController.open({ expandSetup: true });
+          }
+        },
+      }
+    );
   }
 
   let offlineUpgradeInFlight = false;
@@ -1783,6 +1788,10 @@
         .then(async () => {
           d.AppStore.patchBoard({ offlineDemo: false });
           if (typeof renderContextBar === 'function') renderContextBar();
+          if (typeof Router !== 'undefined' && Router && typeof Router.refreshActive === 'function' &&
+              typeof Router.current === 'function' && Router.current() !== 'physics') {
+            Router.refreshActive();
+          }
           await inspectBoardBase64('EprjPhys示例板.epro2', null, {
             sample: 'builtin',
             autoAnalyze: true,
@@ -1811,8 +1820,17 @@
     const o = opts && typeof opts === 'object' && !(typeof Event !== 'undefined' && opts instanceof Event) ? opts : {};
     if (st.txRunning || st.activeBusyTasks > 0) return null;
     if (!st.connected) {
-      const hydrated = loadOfflineDemoSnapshot(o);
-      if (hydrated) return hydrated;
+      const shouldSwitchToPhysics = typeof Router !== 'undefined' && Router &&
+        typeof Router.navigate === 'function' &&
+        (typeof Router.current !== 'function' || Router.current() !== 'physics');
+      const hydrated = loadOfflineDemoSnapshot(shouldSwitchToPhysics ? Object.assign({}, o, { silent: true }) : o);
+      if (hydrated) {
+        if (shouldSwitchToPhysics) {
+          Router.navigate('physics', { trigger: 'offline_demo' });
+          if (!o.silent) showOfflineDemoBanner(d, st);
+        }
+        return hydrated;
+      }
       if (!o.silent && typeof d.showBanner === 'function') {
         d.showBanner('引擎未连接，请先启动或连接求解器引擎后再体验示例板。', 'warn', {
           recovery: 'engine',

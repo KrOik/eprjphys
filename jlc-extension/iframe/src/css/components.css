@@ -578,6 +578,23 @@
   margin-top: var(--sp-1);
 }
 
+.eds-offline-demo-guard {
+  min-height: 220px;
+}
+
+.eds-offline-demo-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: 2px var(--sp-2);
+  border-radius: 999px;
+  border: 1px solid var(--verdict-warn-border);
+  background: var(--verdict-warn-bg);
+  color: var(--verdict-warn-fg);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+}
+
 .eds-board-load-actions {
   display: flex;
   flex-direction: column;
