@@ -182,3 +182,66 @@ def test_collection_modifyitems_never_tags_e2e_or_benchmark_as_unit(tmp_path: Pa
     assert "unit" not in benchmark_item.marker_names
     assert "benchmark" in benchmark_item.marker_names
     assert cfg.deselected == []
+
+
+def test_check_test_tiers_passes_across_repo_including_nested_physics() -> None:
+    tier_guard = conftest._load_tier_guard()
+    report = tier_guard.check_test_tiers(REPO_ROOT)
+
+    tests_dir = REPO_ROOT / "tests"
+    top_level_count = len(list(tests_dir.glob("test_*.py")))
+    nested_physics_files = list((tests_dir / "physics").rglob("test_*.py"))
+
+    assert nested_physics_files, "Expected nested test files under tests/physics/"
+    assert report["filesScanned"] >= top_level_count + len(nested_physics_files)
+    assert report["ok"] is True, report["violations"]
+    assert report["violations"] == []
+
+
+def test_collection_modifyitems_applies_required_heavy_tier_fallback_without_orphaning(
+    tmp_path: Path,
+) -> None:
+    test_file = tmp_path / "test_unmarked_heavy.py"
+    pw_mod = "playwright" + ".sync_api"
+    test_file.write_text(
+        "\n".join(
+            [
+                "from bridge_helpers import running_bridge",
+                "from node_helpers import run_node_json",
+                f"from {pw_mod} import sync_playwright",
+                "",
+                "def test_unmarked_integration(tmp_path) -> None:",
+                "    with running_bridge(tmp_path) as url:",
+                "        assert url",
+                "",
+                "def test_unmarked_node() -> None:",
+                "    assert run_node_json('1')",
+                "",
+                "def test_unmarked_browser() -> None:",
+                "    with sync_playwright() as pw:",
+                "        assert pw",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    int_item = _FakeItem(test_file, "test_unmarked_integration")
+    node_item = _FakeItem(test_file, "test_unmarked_node")
+    browser_item = _FakeItem(test_file, "test_unmarked_browser")
+    items: list[Any] = [int_item, node_item, browser_item]
+
+    cfg = _FakeConfig(run_browser=False)
+    conftest.pytest_collection_modifyitems(items, config=cfg)  # type: ignore[arg-type]
+
+    assert "integration" in int_item.marker_names
+    assert "unit" not in int_item.marker_names
+
+    assert "node" in node_item.marker_names
+    assert "unit" not in node_item.marker_names
+
+    assert "browser" in browser_item.marker_names
+    assert "unit" not in browser_item.marker_names
+    assert browser_item in cfg.deselected
+    assert items == [int_item, node_item]
+

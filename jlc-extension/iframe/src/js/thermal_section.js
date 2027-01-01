@@ -43,13 +43,14 @@
 
     let open = false;
     let mode = '2d';
-    let nSamples = 64;
+    let nSamples = clamp(Math.round(Number(cfg.nSamples) || 64), 2, 512);
     let result = null;
     let activeLayer = '';
     let measurement = null;
     let pins = [];
     let scaleLow = 25;
     let scaleHigh = 85;
+    let colorRamp = 'physics_heat';
     let lastSlice = null;
     let lastSliceKey = null;
     let lastPinsKey = null;
@@ -85,8 +86,9 @@
       if (!Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1)) {
         return '';
       }
+      const srvTag = serverSlice && serverSlice.nSamples === nSamples ? serverSliceKey : '';
       return getResultId(result) + '|' + result.fields.length + '|' +
-        x0 + ',' + y0 + '|' + x1 + ',' + y1 + '|' + nSamples;
+        x0 + ',' + y0 + '|' + x1 + ',' + y1 + '|' + nSamples + '|' + srvTag;
     }
 
     function ensureSlice() {
@@ -127,6 +129,9 @@
       cachedThemeColors = null;
       themeVersion += 1;
     }
+    let serverSliceKey = '';
+    let serverSlice = null;
+    let serverFetchSeq = 0;
 
     function resolveLayerZ(resultObj, fieldObj, idx, total) {
       if (fieldObj && Number.isFinite(Number(fieldObj.z_mm))) {
@@ -155,6 +160,9 @@
       const ny = Number(res.ny);
       if (!(nx > 0) || !(ny > 0)) return null;
       if (xMm < ox || xMm > ox + nx * dx || yMm < oy || yMm > oy + ny * dx) return null;
+      if (typeof cfg.isPointOnBoard === 'function' && !cfg.isPointOnBoard(xMm, yMm)) {
+        return null;
+      }
       const v = PcbCanvasEngine.sampleScalar(
         fieldArr,
         nx,
@@ -163,6 +171,79 @@
         (yMm - oy) / dx - 0.5,
       );
       return Number.isFinite(v) ? v : null;
+    }
+
+    function normalizeServerSlice(raw, aPt, bPt) {
+      if (!raw || !Array.isArray(raw.s_mm) || !Array.isArray(raw.layers) || !raw.layers.length) return null;
+      const n = raw.s_mm.length;
+      const x0 = Number(aPt.xMm);
+      const y0 = Number(aPt.yMm);
+      const x1 = Number(bPt.xMm);
+      const y1 = Number(bPt.yMm);
+      const xMm = [];
+      const yMm = [];
+      for (let k = 0; k < n; k += 1) {
+        const u = n > 1 ? k / (n - 1) : 0;
+        xMm.push(x0 + (x1 - x0) * u);
+        yMm.push(y0 + (y1 - y0) * u);
+      }
+      const layers = raw.layers.map((l, idx) => ({
+        layer: String(l.layer || ('L' + (idx + 1))),
+        zMm: Number(l.z_mm),
+        tempC: Array.isArray(l.temp_c) ? l.temp_c.map(v => (v !== null && Number.isFinite(Number(v)) ? Number(v) : null)) : [],
+      }));
+      const solids = Array.isArray(raw.solids) ? raw.solids : [];
+      return {
+        sMm: raw.s_mm.map(Number),
+        xMm,
+        yMm,
+        lengthMm: Number(raw.length_mm) || Math.hypot(x1 - x0, y1 - y0),
+        nSamples: n,
+        layers,
+        solids,
+        minTempC: raw.min_temp_c !== null && Number.isFinite(Number(raw.min_temp_c)) ? Number(raw.min_temp_c) : null,
+        maxTempC: raw.max_temp_c !== null && Number.isFinite(Number(raw.max_temp_c)) ? Number(raw.max_temp_c) : null,
+        source: 'server',
+      };
+    }
+
+    function maybeFetchServerSlice(res, aPt, bPt, count) {
+      if (typeof cfg.fetchServerCrossSection !== 'function' || !res || !aPt || !bPt) return;
+      const has3d = Array.isArray(res.solid_voxels) && res.solid_voxels.length > 0;
+      if (!has3d && !cfg.preferServerCrossSection) return;
+      const snapIdx = Number.isInteger(res._snapshot_index) ? res._snapshot_index : '';
+      const key = [
+        res.volume_key || '',
+        snapIdx,
+        Number(aPt.xMm).toFixed(3),
+        Number(aPt.yMm).toFixed(3),
+        Number(bPt.xMm).toFixed(3),
+        Number(bPt.yMm).toFixed(3),
+        count,
+      ].join('|');
+      if (key === serverSliceKey) return;
+      serverSliceKey = key;
+      serverSlice = null;
+      const seq = ++serverFetchSeq;
+      Promise.resolve(cfg.fetchServerCrossSection({
+        x0_mm: Number(aPt.xMm),
+        y0_mm: Number(aPt.yMm),
+        x1_mm: Number(bPt.xMm),
+        y1_mm: Number(bPt.yMm),
+        n_samples: count,
+        volume_key: res.volume_key || undefined,
+        snapshot_index: Number.isInteger(res._snapshot_index) ? res._snapshot_index : undefined,
+      })).then(raw => {
+        if (seq !== serverFetchSeq || key !== serverSliceKey) return;
+        const norm = normalizeServerSlice(raw, aPt, bPt);
+        if (norm) {
+          serverSlice = norm;
+          lastSlice = null;
+          lastSliceKey = null;
+          lastPaintKey = null;
+          draw();
+        }
+      }).catch(() => {});
     }
 
     function computeSliceData(res, aPt, bPt, count) {
@@ -243,7 +324,15 @@
     }
 
     function thermalRgb(tNorm) {
-      const idx = Math.round(clamp(tNorm, 0, 1) * 255);
+      const t = clamp(tNorm, 0, 1);
+      if (typeof PcbCanvasEngine !== 'undefined' && PcbCanvasEngine && typeof PcbCanvasEngine.getScalarPalette === 'function') {
+        const pal = PcbCanvasEngine.getScalarPalette(colorRamp || 'physics_heat');
+        if (pal && typeof pal.sample === 'function') {
+          const rgb = pal.sample(t);
+          return 'rgb(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ')';
+        }
+      }
+      const idx = Math.round(t * 255);
       const off = idx * 4;
       return 'rgb(' + THERMAL_SECTION_RGBA_LUT[off] + ',' +
         THERMAL_SECTION_RGBA_LUT[off + 1] + ',' +
@@ -259,6 +348,11 @@
         const val = cs ? cs.getPropertyValue(name).trim() : '';
         return val || fallback;
       };
+      const ssRef = typeof SeriesStyles !== 'undefined' && SeriesStyles ? SeriesStyles : null;
+      const seriesTokens = ['--series-1', '--series-2', '--series-3', '--series-4', '--series-5', '--series-6'];
+      const seriesColors = seriesTokens.map((tok, i) => (
+        ssRef ? ssRef.resolveColor(i, cs) : (pick(tok, 'var(' + tok + ')'))
+      ));
       cachedThemeColors = {
         bg: pick('--bg-recessed', 'rgb(24, 28, 36)'),
         grid: pick('--border-subtle', 'rgba(148, 163, 184, 0.25)'),
@@ -266,6 +360,7 @@
         textHi: pick('--text-primary', 'rgb(236, 240, 245)'),
         accent: pick('--accent', 'rgb(56, 189, 248)'),
         warn: pick('--verdict-warn-fg', 'rgb(250, 173, 20)'),
+        seriesColors,
       };
       return cachedThemeColors;
     }
@@ -299,7 +394,10 @@
         del.className = 'th-pin-del';
         del.title = '移除固定测点 ' + pin.name;
         del.setAttribute('aria-label', '移除固定测点 ' + pin.name);
-        del.textContent = '×';
+        const delGlyph = document.createElement('span');
+        delGlyph.setAttribute('aria-hidden', 'true');
+        delGlyph.textContent = '×';
+        del.appendChild(delGlyph);
         del.onclick = () => {
           if (typeof cfg.onRemovePin === 'function') cfg.onRemovePin(pin.id);
         };
@@ -310,12 +408,59 @@
       bar.replaceChildren(...nodes);
     }
 
+    function renderSectionLegend(slice, viewMode) {
+      const legendEl = $('thSectionLegend');
+      if (!legendEl) return;
+      if (!slice || !Array.isArray(slice.layers) || !slice.layers.length || slice.minTempC === null || slice.maxTempC === null) {
+        legendEl.hidden = true;
+        legendEl.textContent = '尚未选取 A、B 剖面线段，使用差分探针 (M) 在板面选取两点后生成温度剖面。';
+        return;
+      }
+      const is1d = viewMode === '1d' || slice.layers.length < 2;
+      if (!is1d) {
+        legendEl.hidden = true;
+        legendEl.textContent = '2D Z向温度截面 A→B ' + slice.lengthMm.toFixed(2) + ' mm，共 ' +
+          slice.layers.length + ' 层，温度范围 ' + slice.minTempC.toFixed(1) + ' ~ ' + slice.maxTempC.toFixed(1) + ' °C。';
+        return;
+      }
+      legendEl.hidden = false;
+      const ss = typeof SeriesStyles !== 'undefined' && SeriesStyles ? SeriesStyles : null;
+      const nodes = slice.layers.map((layerRow, li) => {
+        const isActive = !activeLayer || layerRow.layer === activeLayer;
+        const item = document.createElement('span');
+        item.className = 'th-lg-item' + (isActive ? ' is-active' : '');
+        item.dataset.layer = layerRow.layer;
+        if (ss) {
+          const swatchWrap = document.createElement('span');
+          swatchWrap.innerHTML = ss.legendSwatchSvg(li, { inlineStyle: true });
+          const svg = swatchWrap.firstElementChild;
+          if (svg) item.appendChild(svg);
+        }
+        const text = document.createElement('span');
+        text.textContent = 'L' + (li + 1) + ' ' + layerRow.layer + ' (Z ' + layerRow.zMm.toFixed(2) + ' mm)';
+        item.appendChild(text);
+        return item;
+      });
+      legendEl.replaceChildren(...nodes);
+    }
+
     function draw() {
       const drawer = $('thSectionDrawer');
       const canvas = /** @type {HTMLCanvasElement | null} */ ($('thSectionCanvas'));
+      if (canvas && typeof EDS !== 'undefined' && EDS && typeof EDS.attachCanvasSemantics === 'function') {
+        EDS.attachCanvasSemantics(canvas, { label: '温度剖面切片画布', focusable: true });
+      }
       const metaEl = $('thSectionMeta');
       const exportBtn = /** @type {HTMLButtonElement | null} */ ($('thSectionExportCsv'));
       const sliceKey = buildSliceKey();
+      const hasSegment = Boolean(sliceKey);
+      if (hasSegment && open) {
+        maybeFetchServerSlice(result, measurement.a, measurement.b, nSamples);
+      }
+      if (hasSegment && serverSlice && serverSlice.nSamples === nSamples) {
+        lastSlice = serverSlice;
+        lastSliceKey = sliceKey;
+      }
 
       renderPinsBar();
       if (!open || !drawer || drawer.hidden || !canvas) {
@@ -348,6 +493,7 @@
           lastMetaText = metaText;
         }
       }
+      renderSectionLegend(slice, mode);
 
       const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) ? Math.min(2, window.devicePixelRatio) : 1;
       const cssW = Math.max(280, canvas.clientWidth || 520);
@@ -411,10 +557,24 @@
           ctx.fillText(tv.toFixed(1) + '°', padL - 6, y);
         }
 
-        const palette = [th.accent, th.warn, 'rgb(82, 232, 152)', 'rgb(192, 132, 252)', 'rgb(248, 113, 113)'];
+        const ss = typeof SeriesStyles !== 'undefined' && SeriesStyles ? SeriesStyles : null;
+        const fallbackTokens = ['--series-1', '--series-2', '--series-3', '--series-4', '--series-5', '--series-6'];
+        const fallbackDashes = [[], [6, 3], [2, 2], [8, 3, 2, 3], [10, 3], [4, 2, 2, 2]];
+        const fallbackMarkers = ['circle', 'square', 'diamond', 'triangle', 'circle', 'square'];
         for (let li = 0; li < lastSlice.layers.length; li += 1) {
           const layerRow = lastSlice.layers[li];
           const isActive = !activeLayer || layerRow.layer === activeLayer;
+          const style = ss
+            ? ss.getStyle(li)
+            : {
+                token: fallbackTokens[li % fallbackTokens.length],
+                cssVar: 'var(' + fallbackTokens[li % fallbackTokens.length] + ')',
+                dashArray: fallbackDashes[li % fallbackDashes.length],
+                marker: fallbackMarkers[li % fallbackMarkers.length],
+              };
+          const resolved = th.seriesColors[li % th.seriesColors.length] || style.cssVar;
+          const validPts = [];
+          ctx.save();
           ctx.beginPath();
           let started = false;
           for (let k = 0; k < layerRow.tempC.length; k += 1) {
@@ -425,6 +585,7 @@
             }
             const x = padL + (plotW * k) / Math.max(1, layerRow.tempC.length - 1);
             const y = padT + plotH * (1 - clamp((v - tMin) / Math.max(1e-6, tMax - tMin), 0, 1));
+            validPts.push({ x, y });
             if (!started) {
               ctx.moveTo(x, y);
               started = true;
@@ -432,11 +593,35 @@
               ctx.lineTo(x, y);
             }
           }
-          ctx.strokeStyle = palette[li % palette.length];
+          if (typeof ctx.setLineDash === 'function') {
+            ctx.setLineDash(style.dashArray);
+          }
+          ctx.strokeStyle = resolved;
           ctx.lineWidth = isActive ? 2.2 : 1.2;
           ctx.globalAlpha = isActive ? 1.0 : 0.65;
           ctx.stroke();
-          ctx.globalAlpha = 1.0;
+          ctx.restore();
+
+          if (validPts.length) {
+            const markerCount = Math.min(6, validPts.length);
+            ctx.save();
+            ctx.globalAlpha = isActive ? 1.0 : 0.75;
+            for (let m = 0; m < markerCount; m += 1) {
+              const ptIdx = markerCount === 1
+                ? 0
+                : Math.round((m * (validPts.length - 1)) / (markerCount - 1));
+              const pt = validPts[ptIdx];
+              if (ss) {
+                ss.drawCanvasMarker(ctx, style.marker, pt.x, pt.y, isActive ? 3.4 : 2.6, resolved, th.bg);
+              } else {
+                ctx.beginPath();
+                ctx.fillStyle = resolved;
+                ctx.arc(pt.x, pt.y, isActive ? 3.4 : 2.6, 0, Math.PI * 2);
+                ctx.fill();
+              }
+            }
+            ctx.restore();
+          }
         }
       } else {
         // 2D T(s, z) cross-section at true physical layer_z_mm spacing
@@ -601,6 +786,17 @@
       const b2 = $('thSectionMode2d');
       if (b1) b1.setAttribute('aria-pressed', String(mode === '1d'));
       if (b2) b2.setAttribute('aria-pressed', String(mode === '2d'));
+      const sampEl = /** @type {HTMLSelectElement | null} */ ($('thSectionSamples'));
+      if (sampEl) sampEl.value = String(nSamples);
+    }
+
+    function setSamples(nextCount) {
+      nSamples = clamp(Math.round(Number(nextCount) || 64), 2, 512);
+      serverSliceKey = '';
+      serverSlice = null;
+      syncControls();
+      draw();
+      return nSamples;
     }
 
     function setOpen(next) {
@@ -652,6 +848,10 @@
       if (expBtn) {
         expBtn.onclick = () => exportCsv();
       }
+      const sampEl = /** @type {HTMLSelectElement | null} */ ($('thSectionSamples'));
+      if (sampEl) {
+        sampEl.onchange = () => setSamples(Number(sampEl.value));
+      }
       syncControls();
     }
 
@@ -660,21 +860,30 @@
     return {
       isOpen: () => open,
       getMode: () => mode,
+      getSamples: () => nSamples,
       setOpen,
       setMode,
       invalidateTheme,
+      setSamples,
       computeSliceData,
       buildCsv,
       exportCsv,
       getLastSlice: () => ensureSlice(),
       update(next) {
         const s = next || {};
-        if ('result' in s) result = s.result;
+        if ('result' in s) {
+          if (result !== s.result) {
+            serverSliceKey = '';
+            serverSlice = null;
+          }
+          result = s.result;
+        }
         if ('activeLayer' in s) activeLayer = s.activeLayer || '';
         if ('measurement' in s) measurement = s.measurement || null;
         if ('pins' in s) pins = Array.isArray(s.pins) ? s.pins : [];
         if (Number.isFinite(s.scaleLow)) scaleLow = s.scaleLow;
         if (Number.isFinite(s.scaleHigh)) scaleHigh = s.scaleHigh;
+        if (typeof s.colorRamp === 'string' && s.colorRamp) colorRamp = s.colorRamp;
         draw();
       },
       draw,

@@ -71,6 +71,7 @@ def run_recheck(
     before_bundle_or_summary: BoardAnalysisBundle | Mapping[str, Any],
     updated_board_or_path: BoardGeometry | Path | str,
     *,
+    pcb_index: int | None = None,
     after_bundle: BoardAnalysisBundle | None = None,
     expected_prediction: Mapping[str, Any] | None = None,
     stackup_preset: str | None = None,
@@ -96,6 +97,7 @@ def run_recheck(
     gnd_net: str | None = None,
     roi_zoom: bool = False,
     roi_bc_mode: str = "flux_matched",
+    refine_3d_rois: bool = False,
     calibrate_vias: bool = False,
     port_radius_mm: float | None = None,
     roi_dx_mm: float | None = None,
@@ -146,6 +148,7 @@ def run_recheck(
     if after_bundle is None:
         after_bundle = run_board_analysis(
             updated_board_or_path,
+            pcb_index=pcb_index,
             dc_grid_origin_mm=_comparison_origin(before_bundle_or_summary, coupled),
             intent=intent,
             max_grid_cells=max_grid_cells,

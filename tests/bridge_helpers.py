@@ -32,6 +32,8 @@ def running_bridge_server(
         else (cache_root / "_bridge_cache" if cache_root is not None else None)
     )
     quiet = server_kwargs.pop("quiet", True)
+    if "allowed_repo_roots" not in server_kwargs and cache_root is not None:
+        server_kwargs["allowed_repo_roots"] = (cache_root,)
     server = create_bridge_server(
         host="127.0.0.1",
         port=0,
@@ -59,7 +61,7 @@ def running_bridge(
 
 
 @contextmanager
-def _serve(server: BridgeServer) -> Iterator[tuple[BridgeServer, str]]:
+def serve_bridge(server: BridgeServer) -> Iterator[tuple[BridgeServer, str]]:
     """Serve a caller-constructed ``BridgeServer`` on a background thread."""
     host, port = server.server_address[:2]
 
@@ -78,7 +80,10 @@ def _serve(server: BridgeServer) -> Iterator[tuple[BridgeServer, str]]:
         thread.join(timeout=5.0)
 
 
-def _http(
+_serve = serve_bridge
+
+
+def http_request(
     url: str,
     *,
     method: str = "GET",
@@ -94,6 +99,9 @@ def _http(
     except urllib.error.HTTPError as err:
         hdrs = {k.lower(): v for k, v in err.headers.items()}
         return err.code, hdrs, err.read()
+
+
+_http = http_request
 
 
 def http_json_with_headers(

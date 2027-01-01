@@ -38,12 +38,13 @@ def _enabled_sources(
                 not d.thermal_source and item.get("power_source") in {"user", "user_manual"}
             ):
                 for key in (
-                    "theta_jb_c_per_w", "theta_jc_c_per_w", "package_family", "layer",
-                    "heatsink_rth_c_per_w", "tj_max_c",
+                    "theta_jb_c_per_w", "theta_jc_c_per_w", "theta_jc_bottom_c_per_w",
+                    "psi_jt_c_per_w", "psi_jb_c_per_w", "interconnect_mode", "interconnect",
+                    "package_family", "layer", "heatsink_rth_c_per_w", "tj_max_c",
                 ):
-                    value = getattr(d, key)
+                    value = getattr(d, key, None)
                     if value is not None:
-                        item[key] = value
+                        item[key] = dict(value) if isinstance(value, Mapping) else value
                 if d.footprint_size_mm:
                     item["footprint_size_mm"] = list(d.footprint_size_mm)
                 if d.thermal_basis:
@@ -78,15 +79,45 @@ def thermal_options(
     if "joule" in trial and not isinstance(trial["joule"], bool):
         raise ValueError("joule 必须为布尔值")
     if trial.get("joule"):
-        current = trial.get("current_a")
-        net = trial.get("net")
-        if (
-            not isinstance(net, str) or not net.strip()
-            or isinstance(current, bool) or not isinstance(current, (float, int))
-            or not math.isfinite(current) or current <= 0
-        ):
-            raise ValueError("计入焦耳热需要指定网络和大于零的实际负载电流。")
-        trial["net"] = net.strip()
+        raw_rails = trial.get("joule_rails")
+        if raw_rails is not None:
+            if not isinstance(raw_rails, list) or not raw_rails:
+                raise ValueError("计入焦耳热需要至少指定一个供电网络。")
+            seen_nets: set[str] = set()
+            normalized_rails: list[dict[str, Any]] = []
+            for item in raw_rails:
+                if not isinstance(item, Mapping):
+                    raise ValueError("joule_rails 中的每一项必须为对象。")
+                r_net = item.get("net")
+                r_current = item.get("current_a")
+                if (
+                    not isinstance(r_net, str) or not r_net.strip()
+                    or isinstance(r_current, bool) or not isinstance(r_current, (float, int))
+                    or not math.isfinite(r_current) or r_current <= 0
+                ):
+                    raise ValueError("计入焦耳热需要为每个网络指定大于零的实际负载电流。")
+                r_net_clean = r_net.strip()
+                if r_net_clean in seen_nets:
+                    raise ValueError(f"焦耳热网络重复: {r_net_clean}")
+                seen_nets.add(r_net_clean)
+                if "include_loop_gnd" in item and not isinstance(item["include_loop_gnd"], bool):
+                    raise ValueError("include_loop_gnd 必须为布尔值")
+                normalized_item = dict(item)
+                normalized_item["net"] = r_net_clean
+                normalized_rails.append(normalized_item)
+            trial["joule_rails"] = normalized_rails
+            if isinstance(trial.get("net"), str) and trial["net"].strip():
+                trial["net"] = trial["net"].strip()
+        else:
+            current = trial.get("current_a")
+            net = trial.get("net")
+            if (
+                not isinstance(net, str) or not net.strip()
+                or isinstance(current, bool) or not isinstance(current, (float, int))
+                or not math.isfinite(current) or current <= 0
+            ):
+                raise ValueError("计入焦耳热需要指定网络和大于零的实际负载电流。")
+            trial["net"] = net.strip()
     if "devices" not in trial:
         trial["devices"] = _enabled_sources(catalog(), intent)
     if intent is None:
@@ -174,3 +205,22 @@ def joule_inputs(board, data, terminals, rail, extras=None) -> dict[str, Any]:
             raise ValueError("请指定有效的回流网络。")
         dc.update(include_loop_gnd=True, gnd_net=ground.strip() if ground else None)
     return dc
+
+
+def joule_rails_inputs(
+    board,
+    rail_entries: list[tuple[Mapping[str, Any], tuple[str, list[str], list[str], float, float], Any, Any]],
+) -> list[dict[str, Any]]:
+    """Validate and resolve a non-empty list of distinct rails for multi-rail Joule heating."""
+    if not rail_entries:
+        raise ValueError("计入焦耳热需要至少指定一个供电网络。")
+    seen: set[str] = set()
+    resolved: list[dict[str, Any]] = []
+    for data, terminals, rail, extras in rail_entries:
+        dc = joule_inputs(board, data, terminals, rail, extras)
+        net_name = str(dc["net"])
+        if net_name in seen:
+            raise ValueError(f"焦耳热网络重复: {net_name}")
+        seen.add(net_name)
+        resolved.append(dc)
+    return resolved

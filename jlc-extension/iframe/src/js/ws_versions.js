@@ -415,7 +415,7 @@
       /** @type {Partial<typeof state.vcs>} */
       const v = /** @type {any} */ (state.vcs || {});
       if (!v.editorPending) return '';
-      const headCid = v.headCommit && v.headCommit.commit_id ? String(v.headCommit.commit_id) : '';
+      const headCid = String(v.editorPendingCommitId || (v.headCommit && v.headCommit.commit_id) || '');
       const busy = Boolean(v.revisionBusy || v.commitBusy || v.statusBusy);
       return '<div class="wsv-alert" role="alert" id="wsvEditorPendingAlert">' +
         '<div class="wsv-alert-head">' +
@@ -621,6 +621,11 @@
       const v = /** @type {any} */ (state.vcs || {});
       const tagsByCommit = getTagsByCommit();
       const branchesByCommit = getBranchesByCommit();
+      const resolveRef = typeof resolveRefToCommit === 'function'
+        ? resolveRefToCommit
+        : ((ref) => (ref && ref !== '__WORKDIR__' ? String(ref) : null));
+      const baseCommitId = resolveRef(v.diffBaseRef, v);
+      const headCommitId = resolveRef(v.diffHeadRef, v);
 
       return model.rows.map((r) => {
         if (r.kind === 'workdir') {
@@ -647,8 +652,8 @@
         const cBranches = branchesByCommit[cid] || [];
         const cTags = tagsByCommit[cid] || [];
         const verdict = inferCommitVerdict(c);
-        const isBase = v.diffBaseRef === cid || cTags.some((t) => t.name === v.diffBaseRef);
-        const isHeadRef = v.diffHeadRef === cid;
+        const isBase = Boolean(baseCommitId && baseCommitId === cid);
+        const isHeadRef = Boolean(headCommitId && headCommitId === cid);
 
         const pills = [];
         if (r.isHead) pills.push('<span class="wsv-pill pill-head" title="HEAD：当前分支检出的最新提交版本（工作区基于此提交）">HEAD</span>');
@@ -1062,6 +1067,9 @@
     }
 
     function hasLoadedBoardOrChanges(ctx) {
+      if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) {
+        return false;
+      }
       /** @type {Partial<typeof state.vcs>} */
       const v = /** @type {any} */ (state.vcs || {});
       return Boolean(
@@ -1118,6 +1126,7 @@
     return {
       title: '版本管理 (Git)',
       getSubtitle(ctx) {
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return '离线演示模式（只读）';
         if (!ctx.project.connected) return '未连接工程';
         if (!ctx.project.initialized) return '尚未初始化版本库';
         const cnt = Array.isArray(state.vcs.commits) ? state.vcs.commits.length : 0;
@@ -1125,11 +1134,13 @@
         return br + ' · ' + cnt + ' 条提交';
       },
       getBadge(ctx) {
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return null;
         if (ctx.lock && ctx.lock.status === 'conflict') return { text: '锁', level: 'fail' };
         if (ctx.revision && ctx.revision.dirty) return { text: '●', level: 'warn', symbolic: true, ariaLabel: '未提交变更' };
         return null;
       },
       getPrimaryAction(ctx) {
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return null;
         /** @type {Partial<typeof state.vcs> & {historyOnly?: boolean}} */
         const v = /** @type {any} */ (state.vcs || {});
         const pcbReady = hasLoadedBoardOrChanges(ctx);
@@ -1166,6 +1177,7 @@
         };
       },
       renderSecondaryActions(slotEl, ctx) {
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return;
         if (!ctx.project.connected && !hasLoadedBoardOrChanges(ctx)) return;
         /** @type {Partial<typeof state.vcs>} */
         const v = /** @type {any} */ (state.vcs || {});
@@ -1195,6 +1207,14 @@
       },
       render(panel, ctx) {
         initBusOnce();
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) {
+          panel.innerHTML = EDS.OfflineDemoGuard({
+            workspace: '版本管理 (Git)',
+            description: '当前处于离线演示预览模式（只读），版本管理与 Git 提交需要连接本地引擎并关联本地工程目录。可返回物理分析继续体验示例板，或连接本地引擎启用完整功能。',
+          });
+          EDS.bindOfflineDemoGuard(panel);
+          return;
+        }
         /** @type {Partial<typeof state.vcs>} */
         const v = /** @type {any} */ (state.vcs || {});
         const pcbReady = hasLoadedBoardOrChanges(ctx);
@@ -1270,14 +1290,16 @@
         const btnResumeSync = panel.querySelector('#btnWsvResumeEditorSync');
         if (btnResumeSync) {
           btnResumeSync.addEventListener('click', () => {
-            const headCid = state.vcs && state.vcs.headCommit && state.vcs.headCommit.commit_id;
+            const headCid = (state.vcs && state.vcs.editorPendingCommitId) ||
+              (state.vcs && state.vcs.headCommit && state.vcs.headCommit.commit_id);
             if (headCid) vcsRevisionAction('resume', headCid);
           });
         }
         const btnForceResumeSync = panel.querySelector('#btnWsvForceResumeEditorSync');
         if (btnForceResumeSync) {
           btnForceResumeSync.addEventListener('click', () => {
-            const headCid = state.vcs && state.vcs.headCommit && state.vcs.headCommit.commit_id;
+            const headCid = (state.vcs && state.vcs.editorPendingCommitId) ||
+              (state.vcs && state.vcs.headCommit && state.vcs.headCommit.commit_id);
             if (headCid) vcsRevisionAction('resume', headCid, { forceEditorSync: true });
           });
         }

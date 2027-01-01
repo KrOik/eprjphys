@@ -1655,6 +1655,7 @@
         layer: gndState.mapLayer,
         theme: palette,
         plot: plot && { ...plot, visible: true, contours: $('chkGndContours').checked },
+        highlights: buildGndSearchHighlights(),
         viewOptions,
       });
       if (fieldViewport && plot) paintField(canvas, plot, palette, dt, refreshUi);
@@ -1887,13 +1888,41 @@
     let frequencyListObserver = null;
     let fieldCanvasObserver = null;
     let fieldObserversAttached = false;
+    let gndSearchCtrl = null;
+    /** @type {{ kind: string, name: string, boardToken: string } | null} */
+    let gndSearchHighlight = null;
+
+    function buildGndSearchHighlights() {
+      if (!gndSearchHighlight || gndSearchHighlight.boardToken !== (state.boardToken || '')) {
+        return {};
+      }
+      if (gndSearchHighlight.kind === 'net') {
+        return { copperNets: [gndSearchHighlight.name] };
+      }
+      return {
+        components: [{ ref: gndSearchHighlight.name, label: gndSearchHighlight.name, active: true, priority: 10 }],
+      };
+    }
+
+    function handleFieldAction(action) {
+      if (action === 'open_search') {
+        if (gndSearchCtrl) gndSearchCtrl.open();
+        return;
+      }
+      if (action === 'clear_selection') {
+        if (gndSearchHighlight) {
+          gndSearchHighlight = null;
+          scheduleField();
+        }
+      }
+    }
 
     function attachFieldObservers() {
       if (!fieldBound || fieldObserversAttached) return;
       fieldObserversAttached = true;
       const canvas = $('gndFieldCanvas');
       if (canvas && fieldFit) {
-        disposeFieldViewport = bindPcbViewport(canvas, scheduleField, fieldFit);
+        disposeFieldViewport = bindPcbViewport(canvas, scheduleField, fieldFit, handleFieldAction);
       }
       if (typeof document !== 'undefined' && fieldVisibilityHandler) {
         document.addEventListener('visibilitychange', fieldVisibilityHandler);
@@ -1915,6 +1944,9 @@
         disposeFieldViewport();
         disposeFieldViewport = null;
       }
+      if (gndSearchCtrl && typeof gndSearchCtrl.close === 'function') {
+        gndSearchCtrl.close(false);
+      }
       if (typeof document !== 'undefined' && fieldVisibilityHandler) {
         document.removeEventListener('visibilitychange', fieldVisibilityHandler);
       }
@@ -1927,6 +1959,36 @@
       const canvas = $('gndFieldCanvas');
       fieldFit = () => { engine.resetView(); scheduleField(); };
       $('btnGndFit').addEventListener('click', fieldFit);
+      const gndSearchApi = (typeof EDS !== 'undefined' && EDS && EDS.CanvasSearch)
+        || (typeof globalThis !== 'undefined' && globalThis.__EDS_CANVAS_SEARCH__)
+        || null;
+      if (gndSearchApi && typeof gndSearchApi.create === 'function') {
+        gndSearchCtrl = gndSearchApi.create({
+          id: 'gndCanvasSearch',
+          getTrigger: () => $('btnGndSearch'),
+          getEngine: () => engine,
+          onSelect: (item) => {
+            if (!item || !engine) return;
+            gndSearchHighlight = {
+              kind: item.kind,
+              name: item.name,
+              boardToken: state.boardToken || '',
+            };
+            if (typeof engine.focusPoint === 'function') {
+              engine.focusPoint(item.xMm, item.yMm, item.spanMm);
+            }
+            if (typeof engine.setHighlights === 'function') {
+              engine.setHighlights(buildGndSearchHighlights());
+            }
+            scheduleField();
+          },
+        });
+      }
+      if ($('btnGndSearch')) {
+        $('btnGndSearch').addEventListener('click', () => {
+          if (gndSearchCtrl) gndSearchCtrl.toggle();
+        });
+      }
       $('btnGndCompareSweep').addEventListener('click', () => $('btnGndSweep').click());
       $('btnGndNoise').addEventListener('click', () => {
         gndState.group3Sub = 'spectrum';

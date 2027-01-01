@@ -118,7 +118,7 @@ def _start_static_server(root: Path) -> tuple[_ReusableTCPServer, int]:
     handler = functools.partial(_QuietHandler, directory=str(root))
     server = _ReusableTCPServer(("127.0.0.1", 0), handler)
     port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     return server, port
 

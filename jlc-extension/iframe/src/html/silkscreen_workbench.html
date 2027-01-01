@@ -69,7 +69,7 @@
 
       <div class="silk-stage show-grid" id="silkPreviewStage" data-mask="green">
         <div class="silk-board-wrap" id="silkBoardPreviewWrap" hidden>
-          <canvas id="silkBoardCanvas" aria-label="PCB 实时丝印放置预览，拖拽标识定位，四角缩放，顶部手柄旋转，滚轮缩放"></canvas>
+          <canvas id="silkBoardCanvas" role="img" tabindex="0" aria-label="PCB 实时丝印放置预览，拖拽标识定位，四角缩放，顶部手柄旋转，滚轮缩放"></canvas>
           <canvas id="silkMarkCanvas" aria-hidden="true"></canvas>
           <div id="silkBoardHint" class="silk-board-hint">拖拽移动 · 四角缩放 · 顶部手柄旋转（Shift 15° 对齐）· 滚轮缩放</div>
         </div>
@@ -131,7 +131,7 @@
               <input type="number" id="silkStripGap" min="0" max="20" step="0.25" value="1.5" />
             </label>
             <label>内边距 (mm)
-              <input type="number" id="silkStripPadding" min="0" max="10" step="0.2" value="0.8" />
+              <input type="number" id="silkStripPadding" min="0" max="20" step="0.1" value="0.8" />
             </label>
             <label class="silk-inline-check"><input type="checkbox" id="chkSilkStripBorder" /> 外框</label>
           </div>

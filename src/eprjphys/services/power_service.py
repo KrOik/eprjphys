@@ -11,7 +11,6 @@ import tempfile
 import numpy as np
 import shapely
 from eprjphys.core.payload import dumps_canonical, normalize_path_str
-from eprjphys.server import build_info as build_info_mod
 
 from eprjphys import pipeline
 from eprjphys.core import build_info as build_info_mod
@@ -56,6 +55,7 @@ def run_power_solve(
     gnd_net: str | None = None,
     roi_zoom: bool = False,
     roi_bc_mode: str = "flux_matched",
+    refine_3d_rois: bool = False,
     calibrate_vias: bool = False,
     port_radius_mm: float | None = None,
     roi_dx_mm: float | None = None,
@@ -97,6 +97,7 @@ def run_power_solve(
         gnd_net=gnd_net,
         roi_zoom=roi_zoom,
         roi_bc_mode=roi_bc_mode,
+        refine_3d_rois=refine_3d_rois,
         calibrate_vias=calibrate_vias,
         port_radius_mm=port_radius_mm,
         roi_dx_mm=roi_dx_mm,
@@ -133,6 +134,7 @@ def run_power_heatmap(
     gnd_net: str | None = None,
     roi_zoom: bool = False,
     roi_bc_mode: str = "flux_matched",
+    refine_3d_rois: bool = False,
     calibrate_vias: bool = False,
     port_radius_mm: float | None = None,
     roi_dx_mm: float | None = None,
@@ -172,6 +174,7 @@ def run_power_heatmap(
         gnd_net=gnd_net,
         roi_zoom=roi_zoom,
         roi_bc_mode=roi_bc_mode,
+        refine_3d_rois=refine_3d_rois,
         calibrate_vias=calibrate_vias,
         port_radius_mm=port_radius_mm,
         roi_dx_mm=roi_dx_mm,
@@ -454,13 +457,14 @@ def run_power_thermal_solve(
     out: dict[str, Any] = {"board_name": board.name, **result}
     if not include_fields:
         out.pop("fields", None)
+        out.pop("solid_voxels", None)
         if isinstance(out.get("transient"), dict) and isinstance(
             out["transient"].get("snapshots"), list
         ):
             out["transient"] = {
                 **out["transient"],
                 "snapshots": [
-                    {k: v for k, v in snap.items() if k != "fields"}
+                    {k: v for k, v in snap.items() if k not in ("fields", "solid_voxels")}
                     for snap in out["transient"]["snapshots"]
                 ],
             }
@@ -580,13 +584,49 @@ def _resolve_or_solve_thermal_volume(
     board_path: Path,
     *,
     intent_path: Path | None = None,
+    volume_key: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     from eprjphys.orchestration.board_cache import compute_geometry_hash
-    from eprjphys.orchestration.thermal_study import resolve_cached_thermal_volume
+    from eprjphys.orchestration.thermal_inputs import thermal_options
+    from eprjphys.orchestration.thermal_study import (
+        cached_thermal_catalog,
+        compute_thermal_scenario_key,
+        resolve_cached_thermal_volume,
+        resolve_pinout_for_board,
+    )
 
     board, intent = _thermal_board(board_path, intent_path)
     geom_hash = compute_geometry_hash(board)
-    vol = resolve_cached_thermal_volume(geom_hash)
+    clean_vk = volume_key.strip() if isinstance(volume_key, str) and volume_key.strip() else None
+    if volume_key is not None and clean_vk is None:
+        raise ValueError("volume_key 必须为非空字符串。")
+    if clean_vk is not None:
+        vol = resolve_cached_thermal_volume(geom_hash, volume_key=clean_vk)
+        if vol is None:
+            raise ValueError(
+                f"未找到指定的 thermal volume_key ({clean_vk!r})，缓存可能已过期或不存在，请先运行 thermal_solve。"
+            )
+        return board.name, vol
+    pinout = resolve_pinout_for_board(board, source_path=board_path)
+    trial_data = thermal_options(
+        {},
+        intent,
+        lambda: cached_thermal_catalog(
+            board,
+            geometry_hash=geom_hash,
+            pinout=pinout,
+            intent=intent,
+        ),
+    )
+    scenario_key = compute_thermal_scenario_key(
+        board,
+        trial_data,
+        dc=None,
+        geometry_hash=geom_hash,
+        pinout=pinout,
+        intent=intent,
+    )
+    vol = resolve_cached_thermal_volume(geom_hash, scenario_key=scenario_key)
     if vol is None:
         run_power_thermal_solve(
             board_path,
@@ -595,7 +635,7 @@ def _resolve_or_solve_thermal_volume(
             include_fields=False,
             surface="mcp",
         )
-        vol = resolve_cached_thermal_volume(geom_hash)
+        vol = resolve_cached_thermal_volume(geom_hash, scenario_key=scenario_key)
     if vol is None:
         raise ValueError("未能从缓存中获取多层热分析结果，请先运行 thermal_solve。")
     return board.name, vol
@@ -606,14 +646,22 @@ def run_power_probe_point(
     *,
     x_mm: float,
     y_mm: float,
+    z_mm: float | None = None,
+    time_s: float | None = None,
+    snapshot_index: int | None = None,
+    volume_key: str | None = None,
     intent_path: Path | None = None,
     surface: str = "mcp",
 ) -> dict[str, Any]:
-    """Query interpolated temperatures through all copper layers at (x_mm, y_mm)."""
+    """Query interpolated temperatures through PCB layers, 3D solids, or transient snapshots at (x_mm, y_mm[, z_mm])."""
     from eprjphys.orchestration.thermal_study import thermal_probe_point
 
-    board_name, vol = _resolve_or_solve_thermal_volume(board_path, intent_path=intent_path)
-    res = thermal_probe_point(vol, x_mm, y_mm)
+    board_name, vol = _resolve_or_solve_thermal_volume(
+        board_path, intent_path=intent_path, volume_key=volume_key
+    )
+    res = thermal_probe_point(
+        vol, x_mm, y_mm, z_mm=z_mm, time_s=time_s, snapshot_index=snapshot_index
+    )
     return {"board_name": board_name, **res}
 
 
@@ -626,15 +674,30 @@ def run_power_line_profile(
     y1_mm: float,
     layer: str | None = None,
     n_samples: int = 64,
+    z_mm: float | None = None,
+    time_s: float | None = None,
+    snapshot_index: int | None = None,
+    volume_key: str | None = None,
     intent_path: Path | None = None,
     surface: str = "mcp",
 ) -> dict[str, Any]:
     """Query a 1D temperature line profile along (x0, y0) -> (x1, y1)."""
     from eprjphys.orchestration.thermal_study import thermal_line_profile
 
-    board_name, vol = _resolve_or_solve_thermal_volume(board_path, intent_path=intent_path)
+    board_name, vol = _resolve_or_solve_thermal_volume(
+        board_path, intent_path=intent_path, volume_key=volume_key
+    )
     res = thermal_line_profile(
-        vol, x0_mm, y0_mm, x1_mm, y1_mm, layer=layer, n_samples=n_samples
+        vol,
+        x0_mm,
+        y0_mm,
+        x1_mm,
+        y1_mm,
+        layer=layer,
+        n_samples=n_samples,
+        z_mm=z_mm,
+        time_s=time_s,
+        snapshot_index=snapshot_index,
     )
     return {"board_name": board_name, **res}
 
@@ -647,14 +710,30 @@ def run_power_cross_section(
     x1_mm: float,
     y1_mm: float,
     n_samples: int = 32,
+    z_mm: float | None = None,
+    time_s: float | None = None,
+    snapshot_index: int | None = None,
+    volume_key: str | None = None,
     intent_path: Path | None = None,
     surface: str = "mcp",
 ) -> dict[str, Any]:
-    """Query a 2D T(s, z) cross-section slice along (x0, y0) -> (x1, y1) across all layers."""
+    """Query a 2D T(s, z) cross-section slice along (x0, y0) -> (x1, y1) across all layers and 3D solids."""
     from eprjphys.orchestration.thermal_study import thermal_cross_section
 
-    board_name, vol = _resolve_or_solve_thermal_volume(board_path, intent_path=intent_path)
-    res = thermal_cross_section(vol, x0_mm, y0_mm, x1_mm, y1_mm, n_samples=n_samples)
+    board_name, vol = _resolve_or_solve_thermal_volume(
+        board_path, intent_path=intent_path, volume_key=volume_key
+    )
+    res = thermal_cross_section(
+        vol,
+        x0_mm,
+        y0_mm,
+        x1_mm,
+        y1_mm,
+        n_samples=n_samples,
+        z_mm=z_mm,
+        time_s=time_s,
+        snapshot_index=snapshot_index,
+    )
     return {"board_name": board_name, **res}
 
 

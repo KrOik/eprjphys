@@ -39,7 +39,6 @@ _IMPORT_TO_DIST: dict[str, str] = {
     "playwright": "playwright",
     "psutil": "psutil",
     "pyamg": "pyamg",
-    "pyclipper": "pyclipper",
     "pydantic": "pydantic",
     "pydantic_core": "pydantic-core",
     "pypardiso": "pypardiso",

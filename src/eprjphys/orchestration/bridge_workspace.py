@@ -36,6 +36,13 @@ from eprjphys.core.vault_crypto import (
     seal_bytes,
     vault_key_fingerprint,
 )
+from eprjphys.core.zip_guard import (
+    ZipBombError,
+    ZipByteBudget,
+    check_zip_member_metadata,
+    iter_guarded_zip_chunks,
+    read_guarded_zip_member,
+)
 from eprjphys.demo import DEMO_BOARD_FILENAME
 from eprjphys.patching.models import PatchKind
 from eprjphys.pipeline import safe_load_power_intent as _safe_load_power_intent
@@ -680,35 +687,55 @@ def _canonical_upload_digest(raw_bytes: bytes, *, vcs_document_uuid: str | None 
         try:
             with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as zf:
                 h = hashlib.sha256(b"zip-v1\0")
+                budget = ZipByteBudget()
                 for info in sorted(zf.infolist(), key=lambda item: item.filename):
                     if info.is_dir():
                         continue
                     norm_name = info.filename.replace("\\", "/").lstrip("/")
-                    if norm_name.lower().startswith("thumbnail/"):
+                    norm_lower = norm_name.lower()
+                    if norm_lower.startswith("thumbnail/"):
                         continue
-                    if pcb_id and norm_name.lower() == f"image/{pcb_id}.webp":
+                    if pcb_id and norm_lower == f"image/{pcb_id}.webp":
                         continue
                     name_bytes = info.filename.encode("utf-8", errors="replace")
-                    data = zf.read(info.filename)
-                    if pcb_id and norm_name.lower().endswith((".epru", ".epcb2")):
-                        data = stable_pcb_headers(data, pcb_id)
-                    if norm_name.lower() == "project.json" or norm_name.lower().endswith(
+                    needs_pcb_norm = bool(pcb_id and norm_lower.endswith((".epru", ".epcb2")))
+                    needs_project_norm = norm_lower == "project.json" or norm_lower.endswith(
                         "/project.json"
-                    ):
-                        with contextlib.suppress(UnicodeDecodeError, json.JSONDecodeError):
-                            parsed = json.loads(data.decode("utf-8"))
-                            if isinstance(parsed, dict):
-                                data = json.dumps(
-                                    _strip_volatile_project_json(parsed),
-                                    sort_keys=True,
-                                    separators=(",", ":"),
-                                    ensure_ascii=False,
-                                ).encode("utf-8")
-                    h.update(len(name_bytes).to_bytes(4, "big"))
-                    h.update(name_bytes)
-                    h.update(len(data).to_bytes(8, "big"))
-                    h.update(data)
+                    )
+                    if needs_pcb_norm or needs_project_norm:
+                        data = read_guarded_zip_member(zf, info, budget)
+                        if needs_pcb_norm:
+                            data = stable_pcb_headers(data, pcb_id)
+                        if needs_project_norm:
+                            with contextlib.suppress(UnicodeDecodeError, json.JSONDecodeError):
+                                parsed = json.loads(data.decode("utf-8"))
+                                if isinstance(parsed, dict):
+                                    data = json.dumps(
+                                        _strip_volatile_project_json(parsed),
+                                        sort_keys=True,
+                                        separators=(",", ":"),
+                                        ensure_ascii=False,
+                                    ).encode("utf-8")
+                        h.update(len(name_bytes).to_bytes(4, "big"))
+                        h.update(name_bytes)
+                        h.update(len(data).to_bytes(8, "big"))
+                        h.update(data)
+                    else:
+                        check_zip_member_metadata(info)
+                        h.update(len(name_bytes).to_bytes(4, "big"))
+                        h.update(name_bytes)
+                        h.update(info.file_size.to_bytes(8, "big"))
+                        actual_len = 0
+                        for chunk in iter_guarded_zip_chunks(zf, info, budget):
+                            actual_len += len(chunk)
+                            h.update(chunk)
+                        if actual_len != info.file_size:
+                            raise zipfile.BadZipFile(
+                                f"Archive member {info.filename!r} size mismatch."
+                            )
                 return h.digest()
+        except ZipBombError:
+            raise
         except (zipfile.BadZipFile, OSError, RuntimeError, KeyError, ValueError):
             pass
     return hashlib.sha256(raw_bytes).digest()
