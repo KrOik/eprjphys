@@ -144,7 +144,7 @@ const groups = {
       'saveConnectDrawerAndRefresh', 'openSettingsDrawer', 'closeSettingsDrawer', 'requestCloseSettingsDrawer', 'hasUnsavedSettingsDrawerChanges',
       'saveSettingsDrawer', 'syncWatermarkSettingsUi',
       'openSettingsConfirmModal', 'closeSettingsConfirmModal', 'bindShellChrome',
-      'initBridgeUrl', 'getValidatedBridgeBase', 'confirmAndApplyBridgeUrl', 'state'],
+      'initBridgeUrl', 'getValidatedBridgeBase', 'confirmAndApplyBridgeUrl', 'state', 'AppStore'],
   },
   'panel:rules-modal': {
     files: ['core_state', 'store', 'core_theme', 'components', 'menu_button', 'bridge_client', 'engine_version', 'shell_chrome',
@@ -156,9 +156,10 @@ const groups = {
       'openSettingsConfirmModal', 'closeSettingsConfirmModal', 'bindShellChrome'],
   },
   'panel:engine': {
-    files: ['core_state', 'components', 'dialog_focus', 'physics_board', 'engine_version', 'build_trust', 'engine_controller'],
+    files: ['core_state', 'components', 'dialog_focus', 'physics_board', 'engine_version', 'build_trust', 'bundle_reconstruct', 'engine_controller'],
     exports: ['EDS', 'EngineController', 'renderBuildTrustUi',
       'formatRunningEngineVersion', 'evaluateEngineUpgradeNeed', 'verifyBundledArchiveBuffer',
+      'decodeLzmaAlone', 'reconstructBundledWheelBytes', 'reconstructBundledSkillsZipBytes',
       'computeSha256Hex', 'state'],
   },
   'panel:physics': {

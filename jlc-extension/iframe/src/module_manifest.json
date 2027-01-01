@@ -665,6 +665,7 @@
       "files": [
         "engine_version",
         "build_trust",
+        "bundle_reconstruct",
         "engine_controller",
         "workspace_standard",
         "workbench_bridge"
@@ -674,6 +675,9 @@
         "formatRunningEngineVersion",
         "engineVersionMismatch",
         "renderBuildTrustUi",
+        "decodeLzmaAlone",
+        "reconstructBundledWheelBytes",
+        "reconstructBundledSkillsZipBytes",
         "EngineController",
         "WorkspaceLayout",
         "WorkbenchBridge"
@@ -748,7 +752,8 @@
     ],
     "engine_controller": [
       "core_utils",
-      "store"
+      "store",
+      "bundle_reconstruct"
     ],
     "intent_presets": [
       "core_utils"
@@ -1085,6 +1090,7 @@
     "about_workbench",
     "engine_version",
     "build_trust",
+    "bundle_reconstruct",
     "engine_controller",
     "workspace_standard",
     "workbench_bridge",

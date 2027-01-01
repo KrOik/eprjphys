@@ -35,6 +35,7 @@
       bundle = null,
       wheelBundle = null,
       skillsBundle = null,
+      solidPackBundle = null,
       bundleManifestLoaded = false,
       verifiedWheelCache = null,
       corruptBundleBlocked = false;
@@ -1316,6 +1317,30 @@
         return { wheel: null, skills: null };
       }
       bundleManifestLoaded = true;
+      const sp = meta && meta.solid_pack;
+      if (
+        sp &&
+        sp.format === 'eprjphys-solid-lzma1-v1' &&
+        typeof sp.filename === 'string' &&
+        /^eprjphys-[0-9A-Za-z._+-]+\.bundle\.lzma$/.test(sp.filename) &&
+        typeof sp.sha256 === 'string' &&
+        /^[0-9a-f]{64}$/i.test(sp.sha256) &&
+        typeof sp.solid_sha256 === 'string' &&
+        /^[0-9a-f]{64}$/i.test(sp.solid_sha256)
+      ) {
+        solidPackBundle = {
+          format: sp.format,
+          filename: sp.filename,
+          sha256: sp.sha256.toLowerCase(),
+          size_bytes: Number(sp.size_bytes) || 0,
+          solid_sha256: sp.solid_sha256.toLowerCase(),
+          solid_size_bytes: Number(sp.solid_size_bytes) || 0,
+          stored_wheel_sha256:
+            typeof sp.stored_wheel_sha256 === 'string' && /^[0-9a-f]{64}$/i.test(sp.stored_wheel_sha256)
+              ? sp.stored_wheel_sha256.toLowerCase()
+              : '',
+        };
+      }
       if (
         meta &&
         typeof meta.filename === 'string' &&
@@ -1328,7 +1353,9 @@
           filename: meta.filename,
           version: String(meta.engine_version || meta.filename.split('-')[1]),
           sha256: meta.sha256.toLowerCase(),
+          stored_sha256: solidPackBundle ? solidPackBundle.stored_wheel_sha256 : '',
           size_bytes: Number(meta.size_bytes) || 0,
+          solid: Boolean(meta.solid && solidPackBundle),
         };
       }
       const sm = meta && meta.skills_mcp;
@@ -1344,6 +1371,7 @@
           version: String(meta.version || EXTENSION_BASE_VERSION),
           sha256: sm.sha256.toLowerCase(),
           size_bytes: Number(sm.size_bytes) || 0,
+          solid: Boolean(sm.solid && solidPackBundle),
         };
       }
       return { wheel: wheelBundle, skills: skillsBundle };
@@ -1359,7 +1387,31 @@
       }
       return btoa(bin);
     }
-    async function exportVerifiedBundleItem(info, hintTarget, successSuffix) {
+    async function saveVerifiedBytesToDisk(outBlob, filename, hintTarget, successSuffix) {
+      if (hasEda() && typeof eda.sys_FileSystem?.saveFile === 'function') {
+        await eda.sys_FileSystem.saveFile(outBlob, filename);
+      } else {
+        downloadBlob(outBlob, filename, { revokeDelayMs: 5000 });
+      }
+      text(hintTarget, '已保存 ' + filename + '（完整性校验通过）。' + successSuffix);
+    }
+    async function exportVerifiedBundleItem(info, kind, hintTarget, successSuffix) {
+      if (info.solid && solidPackBundle) {
+        const packFile = await readBundledExtensionAsset('bundle/' + solidPackBundle.filename);
+        if (!packFile || typeof packFile.arrayBuffer !== 'function') {
+          throw Error('无法读取内置固实包 bundle/' + solidPackBundle.filename);
+        }
+        const packBuf = await packFile.arrayBuffer();
+        const built = kind === 'skills'
+          ? await reconstructBundledSkillsZipBytes(packBuf, solidPackBundle, { preferDeflate: true })
+          : await reconstructBundledWheelBytes(packBuf, solidPackBundle, { preferDeflate: true });
+        if (kind === 'wheel' && wheelBundle) {
+          wheelBundle.reconstructed_sha256 = built.sha256;
+        }
+        const outBlob = new Blob([built.bytes], { type: 'application/octet-stream' });
+        await saveVerifiedBytesToDisk(outBlob, info.filename, hintTarget, successSuffix);
+        return;
+      }
       const assetFile = await readBundledExtensionAsset('bundle/' + info.filename);
       if (!assetFile || typeof assetFile.arrayBuffer !== 'function') {
         throw Error('无法读取内置资源文件 bundle/' + info.filename);
@@ -1374,23 +1426,23 @@
           throw Error('内置包完整性校验失败，已中止保存。');
         }
       }
-      if (hasEda() && typeof eda.sys_FileSystem?.saveFile === 'function') {
-        const outBlob = assetFile instanceof Blob ? assetFile : new Blob([buf], { type: 'application/octet-stream' });
-        await eda.sys_FileSystem.saveFile(outBlob, info.filename);
-      } else {
-        const blob = new Blob([buf], { type: 'application/octet-stream' });
-        downloadBlob(blob, info.filename, { revokeDelayMs: 5000 });
-      }
-      text(hintTarget, '已保存 ' + info.filename + '（完整性校验通过）。' + successSuffix);
+      const outBlob = (hasEda() && assetFile instanceof Blob)
+        ? assetFile
+        : new Blob([buf], { type: 'application/octet-stream' });
+      await saveVerifiedBytesToDisk(outBlob, info.filename, hintTarget, successSuffix);
     }
     async function loadVerifiedWheelPayload() {
       if (corruptBundleBlocked) return { corrupt: true, payload: null };
       const { wheel } = await readBundledManifest();
       if (!wheel) return { corrupt: false, payload: null };
-      if (verifiedWheelCache && verifiedWheelCache.sha256 === wheel.sha256) {
+      const expectedCacheKey = (wheel.solid && solidPackBundle) ? solidPackBundle.sha256 : wheel.sha256;
+      if (verifiedWheelCache && verifiedWheelCache.bundleKey === expectedCacheKey) {
         return { corrupt: false, payload: verifiedWheelCache };
       }
-      const assetFile = await readBundledExtensionAsset('bundle/' + wheel.filename);
+      const targetRel = (wheel.solid && solidPackBundle)
+        ? ('bundle/' + solidPackBundle.filename)
+        : ('bundle/' + wheel.filename);
+      const assetFile = await readBundledExtensionAsset(targetRel);
       if (!assetFile || typeof assetFile.arrayBuffer !== 'function') {
         corruptBundleBlocked = true;
         text('engineHint', '内置引擎包读取失败，已跳过自动覆盖安装。');
@@ -1398,11 +1450,25 @@
       }
       try {
         const buf = await assetFile.arrayBuffer();
+        if (wheel.solid && solidPackBundle) {
+          const built = await reconstructBundledWheelBytes(buf, solidPackBundle, { preferDeflate: false });
+          wheel.reconstructed_sha256 = built.sha256;
+          verifiedWheelCache = {
+            bundleKey: expectedCacheKey,
+            filename: wheel.filename,
+            version: wheel.version,
+            sha256: built.sha256,
+            size_bytes: built.sizeBytes,
+            wheel_base64: encodeBytesToBase64(built.bytes),
+          };
+          return { corrupt: false, payload: verifiedWheelCache };
+        }
         if (typeof verifyBundledArchiveBuffer === 'function') {
           await verifyBundledArchiveBuffer(buf, wheel);
         }
         const bytes = new Uint8Array(buf);
         verifiedWheelCache = {
+          bundleKey: expectedCacheKey,
           filename: wheel.filename,
           version: wheel.version,
           sha256: wheel.sha256,
@@ -1426,6 +1492,7 @@
         if (!wheel) throw Error('当前插件包未内嵌引擎 Wheel，请使用安装命令或前往发布页下载。');
         await exportVerifiedBundleItem(
           wheel,
+          'wheel',
           'engineHint',
           '请在该目录打开 PowerShell，依次复制执行安装与启动命令。',
         );
@@ -1443,6 +1510,7 @@
         if (!skills) throw Error('当前插件包未内嵌 Skill 与 MCP 压缩包。');
         await exportVerifiedBundleItem(
           skills,
+          'skills',
           'engineAgentHint',
           '解压后包含完整 AGENT-SETUP.md、skills/eprjphys/ 与 MCP 配置模板。',
         );

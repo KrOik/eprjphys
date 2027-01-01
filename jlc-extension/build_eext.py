@@ -18,17 +18,21 @@ rebuilds the local iframe and checks its inline scripts and styles using esbuild
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import io
 import json
+import lzma
 import os
 import re
 import runpy
+import struct
 import subprocess
 import sys
 import tempfile
 import tomllib
 import zipfile
+import zlib
 from datetime import UTC, datetime
 from email.parser import BytesParser
 from pathlib import Path
@@ -600,6 +604,500 @@ def validate_extension_dir(ext_dir: Path) -> dict[str, object]:
     return manifest
 
 
+BUNDLE_SOLID_FORMAT = "eprjphys-solid-lzma1-v1"
+
+
+def _solid_chunk_sort_key(first_name: str) -> tuple[int, str, str, str]:
+    ext = Path(first_name).suffix.lower()
+    type_order = {
+        ".py": 0,
+        ".js": 1,
+        ".css": 2,
+        ".json": 3,
+        ".yaml": 4,
+        ".md": 5,
+        ".toml": 5,
+        ".epru": 6,
+        ".epro2": 7,
+    }.get(ext, 8)
+    parts = first_name.split("/")
+    subpkg = parts[1] if len(parts) > 2 else ""
+    return (type_order, ext, subpkg, first_name)
+
+
+def _encode_dos_datetime(dt: list[int] | tuple[int, ...]) -> tuple[int, int]:
+    yr = max(1980, int(dt[0]) if len(dt) > 0 else 2020)
+    mo = min(12, max(1, int(dt[1]) if len(dt) > 1 else 2))
+    dy = min(31, max(1, int(dt[2]) if len(dt) > 2 else 2))
+    hr = min(23, max(0, int(dt[3]) if len(dt) > 3 else 0))
+    mn = min(59, max(0, int(dt[4]) if len(dt) > 4 else 0))
+    sc = min(59, max(0, int(dt[5]) if len(dt) > 5 else 0))
+    dos_date = (((yr - 1980) << 9) | (mo << 5) | dy) & 0xFFFF
+    dos_time = ((hr << 11) | (mn << 5) | (sc >> 1)) & 0xFFFF
+    return dos_date, dos_time
+
+
+def _build_deterministic_zip_stored(
+    entries: list[tuple[str, list[int], int, int, bytes]],
+) -> bytes:
+    """Build a deterministic PKZIP 2.0 STORED archive matching JS bit-for-bit."""
+    local_parts: list[bytes] = []
+    cd_parts: list[bytes] = []
+    local_offset = 0
+    for name, dt, ea, cs, raw in entries:
+        name_b = name.encode("utf-8")
+        crc = zlib.crc32(raw) & 0xFFFFFFFF
+        dos_date, dos_time = _encode_dos_datetime(dt)
+        size = len(raw)
+        lfh = (
+            struct.pack(
+                "<IHHHHHIIIHH",
+                0x04034B50,
+                20,
+                0,
+                0,
+                dos_time,
+                dos_date,
+                crc,
+                size,
+                size,
+                len(name_b),
+                0,
+            )
+            + name_b
+        )
+        cdh = (
+            struct.pack(
+                "<IHHHHHHIIIHHHHHII",
+                0x02014B50,
+                ((int(cs) & 0xFF) << 8) | 20,
+                20,
+                0,
+                0,
+                dos_time,
+                dos_date,
+                crc,
+                size,
+                size,
+                len(name_b),
+                0,
+                0,
+                0,
+                0,
+                int(ea) & 0xFFFFFFFF,
+                local_offset,
+            )
+            + name_b
+        )
+        local_parts.append(lfh)
+        local_parts.append(raw)
+        cd_parts.append(cdh)
+        local_offset += len(lfh) + size
+
+    cd_bytes = b"".join(cd_parts)
+    eocd = struct.pack(
+        "<IHHHHIIH",
+        0x06054B50,
+        0,
+        0,
+        len(entries),
+        len(entries),
+        len(cd_bytes),
+        local_offset,
+        0,
+    )
+    return b"".join(local_parts) + cd_bytes + eocd
+
+
+def _record_line(arcname: str, data: bytes) -> str:
+    b64 = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode("ascii")
+    return f"{arcname},sha256={b64},{len(data)}"
+
+
+def _try_extract_wheel_synth(
+    raw_entries: list[tuple[int, zipfile.ZipInfo, bytes]],
+) -> tuple[list[tuple[zipfile.ZipInfo, bytes]], dict[str, object] | None]:
+    """Omit RECORD & release-attestation.json only when deterministic synthesis is byte-exact."""
+    att_name = "eprjphys/release-attestation.json"
+    rec_item: tuple[int, zipfile.ZipInfo, bytes] | None = None
+    att_item: tuple[int, zipfile.ZipInfo, bytes] | None = None
+    base_items: list[tuple[zipfile.ZipInfo, bytes]] = []
+
+    for idx, info, data in raw_entries:
+        if info.filename.endswith(".dist-info/RECORD") and rec_item is None:
+            rec_item = (idx, info, data)
+        elif info.filename == att_name and att_item is None:
+            att_item = (idx, info, data)
+        else:
+            base_items.append((info, data))
+
+    if rec_item is None and att_item is None:
+        return [(info, data) for _, info, data in raw_entries], None
+
+    synth: dict[str, object] = {}
+    att_bytes_verified: bytes | None = None
+
+    if att_item is not None:
+        att_idx, att_info, actual_att_bytes = att_item
+        try:
+            att_doc = json.loads(actual_att_bytes.decode("utf-8"))
+            att_payload = json.loads(base64.b64decode(att_doc["payload_b64"]).decode("utf-8"))
+            artifacts: dict[str, dict[str, object]] = {}
+            for info, data in base_items:
+                nm = info.filename
+                if (
+                    nm.startswith("eprjphys/")
+                    and not nm.endswith("/")
+                    and "__pycache__" not in nm.split("/")
+                    and not nm.endswith((".pyc", ".pyo"))
+                ):
+                    artifacts[nm.removeprefix("eprjphys/")] = {
+                        "sha256": hashlib.sha256(data).hexdigest(),
+                        "size_bytes": len(data),
+                    }
+            cand_payload = {
+                "algorithm": att_payload["algorithm"],
+                "artifact_kind": att_payload["artifact_kind"],
+                "artifacts": artifacts,
+                "build_stamp": att_payload["build_stamp"],
+                "channel": att_payload["channel"],
+                "key_id": att_payload["key_id"],
+                "profile": att_payload["profile"],
+                "schema_version": att_payload["schema_version"],
+                "signed_at": att_payload["signed_at"],
+                "version": att_payload["version"],
+            }
+            cand_payload_b = json.dumps(
+                cand_payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+            ).encode("utf-8")
+            cand_att_doc = {
+                "schema_version": att_doc["schema_version"],
+                "algorithm": att_doc["algorithm"],
+                "key_id": att_doc["key_id"],
+                "payload_b64": base64.b64encode(cand_payload_b).decode("ascii"),
+                "signature_b64": att_doc["signature_b64"],
+            }
+            cand_att_bytes = (json.dumps(cand_att_doc, indent=2) + "\n").encode("utf-8")
+            if cand_att_bytes == actual_att_bytes:
+                att_bytes_verified = cand_att_bytes
+                synth["attestation"] = {
+                    "name": att_name,
+                    "insert_index": att_idx,
+                    "zip_meta": [
+                        list(att_info.date_time),
+                        att_info.external_attr,
+                        att_info.create_system,
+                    ],
+                    "expected_sha256": hashlib.sha256(actual_att_bytes).hexdigest(),
+                    "schema_version": att_doc["schema_version"],
+                    "algorithm": att_doc["algorithm"],
+                    "key_id": att_doc["key_id"],
+                    "signature_b64": att_doc["signature_b64"],
+                    "artifact_kind": att_payload["artifact_kind"],
+                    "build_stamp": att_payload["build_stamp"],
+                    "channel": att_payload["channel"],
+                    "profile": att_payload["profile"],
+                    "signed_at": att_payload["signed_at"],
+                    "version": att_payload["version"],
+                }
+        except Exception:
+            att_bytes_verified = None
+
+    if att_item is not None and att_bytes_verified is None:
+        return [(info, data) for _, info, data in raw_entries], None
+
+    if rec_item is not None:
+        rec_idx, rec_info, actual_rec_bytes = rec_item
+        lines = [_record_line(info.filename, data) for info, data in base_items]
+        if att_bytes_verified is not None:
+            lines.append(_record_line(att_name, att_bytes_verified))
+        lines.append(f"{rec_info.filename},,")
+        cand_rec_bytes = ("\n".join(lines) + "\n").encode("utf-8")
+        if cand_rec_bytes == actual_rec_bytes:
+            synth["record"] = {
+                "name": rec_info.filename,
+                "insert_index": rec_idx,
+                "zip_meta": [
+                    list(rec_info.date_time),
+                    rec_info.external_attr,
+                    rec_info.create_system,
+                ],
+                "expected_sha256": hashlib.sha256(actual_rec_bytes).hexdigest(),
+            }
+        else:
+            return [(info, data) for _, info, data in raw_entries], None
+
+    return base_items, synth or None
+
+
+def build_solid_bundle_lzma(
+    version: str,
+    *,
+    wheel_bytes: bytes | None,
+    skills_zip_bytes: bytes | None,
+) -> tuple[str, bytes, dict[str, object]]:
+    """Pack wheel and/or skills-mcp into a single deduplicated solid LZMA1 archive."""
+    wheel_base_items: list[tuple[zipfile.ZipInfo, bytes]] = []
+    wheel_all_ordered: list[tuple[str, list[int], int, int, bytes]] = []
+    wheel_synth: dict[str, object] | None = None
+
+    if wheel_bytes is not None:
+        with zipfile.ZipFile(io.BytesIO(wheel_bytes), "r") as wzf:
+            raw_entries = [
+                (idx, info, wzf.read(info.filename))
+                for idx, info in enumerate(wzf.infolist())
+            ]
+        for _, info, data in raw_entries:
+            wheel_all_ordered.append(
+                (info.filename, list(info.date_time), info.external_attr, info.create_system, data)
+            )
+        wheel_base_items, wheel_synth = _try_extract_wheel_synth(raw_entries)
+
+    skills_items: list[tuple[zipfile.ZipInfo, bytes]] = []
+    if skills_zip_bytes is not None:
+        with zipfile.ZipFile(io.BytesIO(skills_zip_bytes), "r") as szf:
+            skills_items = [(info, szf.read(info.filename)) for info in szf.infolist()]
+
+    unique_blobs: dict[tuple[str, int], tuple[str, bytes]] = {}
+    for info, data in (*wheel_base_items, *skills_items):
+        key = (hashlib.sha256(data).hexdigest(), len(data))
+        if key not in unique_blobs:
+            unique_blobs[key] = (info.filename, data)
+
+    sorted_unique = sorted(
+        unique_blobs.items(), key=lambda kv: _solid_chunk_sort_key(kv[1][0])
+    )
+    key_to_chunk_idx = {key: idx for idx, (key, _) in enumerate(sorted_unique)}
+    ordered_chunks = [val[1] for _, val in sorted_unique]
+
+    wheel_members_meta = [
+        [
+            info.filename,
+            key_to_chunk_idx[(hashlib.sha256(data).hexdigest(), len(data))],
+            list(info.date_time),
+            info.external_attr,
+            info.create_system,
+        ]
+        for info, data in wheel_base_items
+    ]
+    skills_members_meta = [
+        [
+            info.filename,
+            key_to_chunk_idx[(hashlib.sha256(data).hexdigest(), len(data))],
+            list(info.date_time),
+            info.external_attr,
+            info.create_system,
+        ]
+        for info, data in skills_items
+    ]
+
+    header_obj: dict[str, object] = {
+        "v": 1,
+        "chunk_lengths": [len(c) for c in ordered_chunks],
+        "wheel_members": wheel_members_meta,
+        "wheel_synth": wheel_synth,
+        "skills_members": skills_members_meta,
+    }
+    hdr_bytes = json.dumps(header_obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    solid_buf = io.BytesIO()
+    solid_buf.write(len(hdr_bytes).to_bytes(4, "little"))
+    solid_buf.write(hdr_bytes)
+    for chunk in ordered_chunks:
+        solid_buf.write(chunk)
+    solid_raw = solid_buf.getvalue()
+
+    pow2 = 1 << max(12, (max(1, len(solid_raw)) - 1).bit_length())
+    dict_size = min(16 * 1024 * 1024, max(4096, pow2))
+    preset = (9 | lzma.PRESET_EXTREME) if len(solid_raw) >= 512 * 1024 else 6
+    pack_bytes = lzma.compress(
+        solid_raw,
+        format=lzma.FORMAT_ALONE,
+        filters=[
+            {
+                "id": lzma.FILTER_LZMA1,
+                "preset": preset,
+                "dict_size": dict_size,
+                "lc": 2,
+                "lp": 0,
+                "pb": 0,
+                "mf": lzma.MF_BT4,
+                "nice_len": 273,
+            }
+        ],
+    )
+
+    pack_filename = f"eprjphys-{version}.bundle.lzma"
+    solid_meta: dict[str, object] = {
+        "format": BUNDLE_SOLID_FORMAT,
+        "filename": pack_filename,
+        "sha256": hashlib.sha256(pack_bytes).hexdigest(),
+        "size_bytes": len(pack_bytes),
+        "solid_sha256": hashlib.sha256(solid_raw).hexdigest(),
+        "solid_size_bytes": len(solid_raw),
+    }
+    if wheel_all_ordered:
+        stored_whl = _build_deterministic_zip_stored(wheel_all_ordered)
+        solid_meta["stored_wheel_sha256"] = hashlib.sha256(stored_whl).hexdigest()
+
+    return pack_filename, pack_bytes, solid_meta
+
+
+def _unpack_solid_bundle_from_eext(
+    archive: zipfile.ZipFile,
+) -> tuple[dict[str, object], list[bytes]]:
+    manifest = json.loads(archive.read("bundle/manifest.json").decode("utf-8"))
+    sp = manifest.get("solid_pack")
+    if not isinstance(sp, dict) or sp.get("format") != BUNDLE_SOLID_FORMAT:
+        raise ValueError("Archive does not contain an eprjphys-solid-lzma1-v1 bundle")
+    pack_bytes = archive.read(f"bundle/{sp['filename']}")
+    if len(pack_bytes) != int(sp["size_bytes"]) or (
+        hashlib.sha256(pack_bytes).hexdigest() != str(sp["sha256"]).lower()
+    ):
+        raise ValueError("Solid bundle pack SHA-256 or size mismatch")
+    solid_raw = lzma.decompress(pack_bytes)
+    if len(solid_raw) != int(sp["solid_size_bytes"]) or (
+        hashlib.sha256(solid_raw).hexdigest() != str(sp["solid_sha256"]).lower()
+    ):
+        raise ValueError("Solid bundle uncompressed SHA-256 or size mismatch")
+    hdr_len = int.from_bytes(solid_raw[:4], "little")
+    header = json.loads(solid_raw[4 : 4 + hdr_len].decode("utf-8"))
+    pos = 4 + hdr_len
+    chunks: list[bytes] = []
+    for length in header["chunk_lengths"]:
+        chunks.append(solid_raw[pos : pos + int(length)])
+        pos += int(length)
+    if pos != len(solid_raw):
+        raise ValueError("Solid bundle trailing byte mismatch")
+    return header, chunks
+
+
+def reconstruct_bundled_wheel_bytes(
+    archive: zipfile.ZipFile,
+    *,
+    compression: int = zipfile.ZIP_DEFLATED,
+    compresslevel: int | None = 6,
+) -> bytes:
+    """Reconstruct the standard PEP 427 `.whl` from a `.eext` ZipFile."""
+    manifest = json.loads(archive.read("bundle/manifest.json").decode("utf-8"))
+    if not manifest.get("solid"):
+        return archive.read(f"bundle/{manifest['filename']}")
+    header, chunks = _unpack_solid_bundle_from_eext(archive)
+    base_entries: list[tuple[str, list[int], int, int, bytes]] = [
+        (str(nm), list(dt), int(ea), int(cs), chunks[int(cidx)])
+        for nm, cidx, dt, ea, cs in header["wheel_members"]  # type: ignore[union-attr]
+    ]
+    synth = header.get("wheel_synth")
+    inserts: list[tuple[int, tuple[str, list[int], int, int, bytes]]] = []
+    if isinstance(synth, dict):
+        att_bytes: bytes | None = None
+        ac = synth.get("attestation")
+        if isinstance(ac, dict):
+            artifacts = {
+                nm.removeprefix("eprjphys/"): {
+                    "sha256": hashlib.sha256(raw).hexdigest(),
+                    "size_bytes": len(raw),
+                }
+                for nm, _, _, _, raw in base_entries
+                if nm.startswith("eprjphys/")
+                and not nm.endswith("/")
+                and "__pycache__" not in nm.split("/")
+                and not nm.endswith((".pyc", ".pyo"))
+            }
+            payload_b = json.dumps(
+                {
+                    "algorithm": ac["algorithm"],
+                    "artifact_kind": ac["artifact_kind"],
+                    "artifacts": artifacts,
+                    "build_stamp": ac["build_stamp"],
+                    "channel": ac["channel"],
+                    "key_id": ac["key_id"],
+                    "profile": ac["profile"],
+                    "schema_version": ac["schema_version"],
+                    "signed_at": ac["signed_at"],
+                    "version": ac["version"],
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=True,
+            ).encode("utf-8")
+            att_doc = {
+                "schema_version": ac["schema_version"],
+                "algorithm": ac["algorithm"],
+                "key_id": ac["key_id"],
+                "payload_b64": base64.b64encode(payload_b).decode("ascii"),
+                "signature_b64": ac["signature_b64"],
+            }
+            att_bytes = (json.dumps(att_doc, indent=2) + "\n").encode("utf-8")
+            if hashlib.sha256(att_bytes).hexdigest() != str(ac["expected_sha256"]).lower():
+                raise ValueError("Synthesized release-attestation.json SHA-256 mismatch")
+            zm = ac["zip_meta"]
+            inserts.append(
+                (
+                    int(ac["insert_index"]),
+                    (str(ac["name"]), list(zm[0]), int(zm[1]), int(zm[2]), att_bytes),
+                )
+            )
+        rc = synth.get("record")
+        if isinstance(rc, dict):
+            lines = [_record_line(nm, raw) for nm, _, _, _, raw in base_entries]
+            if att_bytes is not None and isinstance(ac, dict):
+                lines.append(_record_line(str(ac["name"]), att_bytes))
+            lines.append(f"{rc['name']},,")
+            rec_bytes = ("\n".join(lines) + "\n").encode("utf-8")
+            if hashlib.sha256(rec_bytes).hexdigest() != str(rc["expected_sha256"]).lower():
+                raise ValueError("Synthesized RECORD SHA-256 mismatch")
+            rzm = rc["zip_meta"]
+            inserts.append(
+                (
+                    int(rc["insert_index"]),
+                    (str(rc["name"]), list(rzm[0]), int(rzm[1]), int(rzm[2]), rec_bytes),
+                )
+            )
+
+    final_entries = list(base_entries)
+    for ins_idx, entry in sorted(inserts, key=lambda x: x[0]):
+        pos = min(len(final_entries), max(0, ins_idx))
+        final_entries.insert(pos, entry)
+
+    if compression == zipfile.ZIP_STORED:
+        return _build_deterministic_zip_stored(final_entries)
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=compression, compresslevel=compresslevel) as zout:
+        for nm, dt, ea, cs, raw in final_entries:
+            zi = zipfile.ZipInfo(filename=nm, date_time=tuple(dt))
+            zi.compress_type = compression
+            zi.external_attr = ea
+            zi.create_system = cs
+            zout.writestr(zi, raw, compress_type=compression, compresslevel=compresslevel)
+    return buf.getvalue()
+
+
+def reconstruct_bundled_skills_zip_bytes(
+    archive: zipfile.ZipFile,
+    *,
+    compression: int = zipfile.ZIP_DEFLATED,
+    compresslevel: int | None = 6,
+) -> bytes:
+    """Reconstruct the Skills & MCP client ZIP from a `.eext` ZipFile."""
+    manifest = json.loads(archive.read("bundle/manifest.json").decode("utf-8"))
+    sm = manifest["skills_mcp"]
+    if not sm.get("solid"):
+        return archive.read(f"bundle/{sm['filename']}")
+    header, chunks = _unpack_solid_bundle_from_eext(archive)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=compression, compresslevel=compresslevel) as zout:
+        for nm, cidx, dt, ea, cs in header["skills_members"]:  # type: ignore[union-attr]
+            zi = zipfile.ZipInfo(filename=str(nm), date_time=tuple(dt))
+            zi.compress_type = compression
+            zi.external_attr = int(ea)
+            zi.create_system = int(cs)
+            zout.writestr(
+                zi, chunks[int(cidx)], compress_type=compression, compresslevel=compresslevel
+            )
+    return buf.getvalue()
+
+
 def build_skills_mcp_zip_bytes(repo_root: Path, version: str) -> bytes | None:
     """Build an in-memory ZIP containing EprjPhys Agent Skills and MCP client configurations."""
     skill_dir = repo_root / "skills" / "eprjphys"
@@ -789,9 +1287,9 @@ def build_eext(
             raw_files.append((opt_path, opt_name))
 
     bundle_manifest: dict[str, object] = {"version": version, "extension_version": version}
+    wheel_bytes_for_solid: bytes | None = None
+    skills_zip_bytes_for_solid: bytes | None = None
     if embed_wheel is not None:
-        import hashlib as _hashlib
-
         wheel_path = Path(embed_wheel).resolve()
         if not wheel_path.is_file():
             raise FileNotFoundError(f"Embedded backend wheel not found: {wheel_path}")
@@ -803,19 +1301,18 @@ def build_eext(
         if wheel_path.name != f"eprjphys-{version}-py3-none-any.whl":
             raise ValueError(f"Expected the {version} universal engine, got {wheel_path.name}")
         engine_version = version
-        wheel_bytes = wheel_path.read_bytes()
-        validate_engine_wheel(wheel_bytes, version)
-        wheel_sha = _hashlib.sha256(wheel_bytes).hexdigest()
+        wheel_bytes_for_solid = wheel_path.read_bytes()
+        validate_engine_wheel(wheel_bytes_for_solid, version)
+        wheel_sha = hashlib.sha256(wheel_bytes_for_solid).hexdigest()
         bundle_manifest.update(
             {
                 "filename": wheel_path.name,
                 "sha256": wheel_sha,
-                "size_bytes": len(wheel_bytes),
+                "size_bytes": len(wheel_bytes_for_solid),
                 "universal": wheel_path.name.endswith("-py3-none-any.whl"),
+                "solid": True,
             }
         )
-        # .whl is already DEFLATE-compressed; store directly without double-compression overhead
-        extra_byte_members[f"bundle/{wheel_path.name}"] = (wheel_bytes, zipfile.ZIP_STORED)
 
     if engine_version is None:
         engine_version = project_engine_version(repo_root)
@@ -826,21 +1323,26 @@ def build_eext(
     bundle_manifest["engine_version"] = engine_version
 
     if embed_skills_mcp:
-        import hashlib as _hashlib
-
-        skills_zip_bytes = build_skills_mcp_zip_bytes(repo_root, version)
-        if skills_zip_bytes is not None:
+        skills_zip_bytes_for_solid = build_skills_mcp_zip_bytes(repo_root, version)
+        if skills_zip_bytes_for_solid is not None:
             skills_zip_name = f"eprjphys-skills-mcp-{version}.zip"
-            skills_sha = _hashlib.sha256(skills_zip_bytes).hexdigest()
+            skills_sha = hashlib.sha256(skills_zip_bytes_for_solid).hexdigest()
             bundle_manifest["skills_mcp"] = {
                 "filename": skills_zip_name,
                 "sha256": skills_sha,
-                "size_bytes": len(skills_zip_bytes),
+                "size_bytes": len(skills_zip_bytes_for_solid),
+                "solid": True,
             }
-            extra_byte_members[f"bundle/{skills_zip_name}"] = (
-                skills_zip_bytes,
-                zipfile.ZIP_STORED,
-            )
+
+    if wheel_bytes_for_solid is not None or skills_zip_bytes_for_solid is not None:
+        pack_filename, pack_bytes, solid_meta = build_solid_bundle_lzma(
+            version,
+            wheel_bytes=wheel_bytes_for_solid,
+            skills_zip_bytes=skills_zip_bytes_for_solid,
+        )
+        bundle_manifest["solid_pack"] = solid_meta
+        # LZMA1 solid archive is already compressed; store directly without outer DEFLATE overhead
+        extra_byte_members[f"bundle/{pack_filename}"] = (pack_bytes, zipfile.ZIP_STORED)
 
     if "filename" in bundle_manifest or "skills_mcp" in bundle_manifest:
         manifest_bytes = (
