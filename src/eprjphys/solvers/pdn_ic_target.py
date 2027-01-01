@@ -14,6 +14,7 @@ from eprjphys.core.accuracy_catalog import tags
 from eprjphys.core.component_catalog import lookup_load_spec, make_provenance
 from eprjphys.core.intent import ACTIVE_DEVICE_REF_RE as _ACTIVE_DEVICE_REF_RE
 from eprjphys.core.intent import BoostSpec, PowerRailIntent
+from eprjphys.core.units import EPS0 as _EPS0
 
 from .decap_mounting import MountingCache, _active_mountings, extract_mountings
 from .decap_ports import contacts
@@ -27,8 +28,6 @@ from .gnd_return import (
 )
 from .mesh_geometry import board_layer_z_positions_mm
 from .progressive_hooks import study_progress
-
-_EPS0 = 8.8541878128e-12
 
 
 def power_flow(rails, converters):

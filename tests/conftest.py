@@ -598,7 +598,10 @@ def shared_bridge_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]
     from bridge_helpers import running_bridge
 
     cache_root = tmp_path_factory.mktemp("shared_bridge")
-    with running_bridge(cache_root) as base_url:
+    with running_bridge(
+        cache_root,
+        allowed_repo_roots=(tmp_path_factory.getbasetemp(),),
+    ) as base_url:
         yield base_url
 
 

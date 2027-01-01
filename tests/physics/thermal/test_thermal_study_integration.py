@@ -4,9 +4,11 @@ integration tests."""
 from __future__ import annotations
 
 import base64
+import functools
 import json
 import os
 import time
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from http.client import HTTPConnection
@@ -181,6 +183,38 @@ def test_dc_losses_and_boundary_switches():
     assert cool["peak_temp_c"] < base["peak_temp_c"]
 
 
+_BOARD_GRID_CACHE: dict[int, dict[tuple[float, int | None], BoardDiscretization]] = {}
+
+
+def _memoized_grid_fn(board: BoardGeometry, *, max_grid_cells: int | None = None):
+    """Return a memoized BoardDiscretization factory keyed by board identity and pitch."""
+    board_id = id(board)
+    board_cache = _BOARD_GRID_CACHE.get(board_id)
+    if board_cache is None:
+        board_cache = {}
+        _BOARD_GRID_CACHE[board_id] = board_cache
+        weakref.finalize(board, _BOARD_GRID_CACHE.pop, board_id, None)
+
+    def _get_grid(pitch: float) -> BoardDiscretization:
+        key = (round(float(pitch), 9), max_grid_cells)
+        grid = board_cache.get(key)
+        if grid is None:
+            if max_grid_cells is None:
+                grid = BoardDiscretization(board, pitch)
+            else:
+                grid = BoardDiscretization(board, pitch, max_grid_cells=max_grid_cells)
+            board_cache[key] = grid
+        return grid
+
+    return _get_grid
+
+
+@functools.lru_cache(maxsize=1)
+def _demo_board() -> BoardGeometry:
+    return load_board(demo_board_path())
+
+
+@functools.lru_cache(maxsize=1)
 def _make_compact_usb_probe_board() -> BoardGeometry:
     """Synthetic 4-layer 50.5x19.7mm USB debug probe PCB modeling DAPLINK geometry & stackup."""
     from eprjphys.core.ir import (
@@ -463,12 +497,13 @@ def test_compact_usb_probe_realistic_temps_mesh_convergence_and_energy_balance()
     assert by_ref["USB1"]["role"] == "connector" and by_ref["USB1"]["is_heat_candidate"] is False
 
     # 2. Normal 50 mA debug load (~27-32 C) across 1.0 / 0.5 / 0.25 mm
+    grid_fn = _memoized_grid_fn(board)
     debug_devs = _probe_2r_sources(0.085, 0.099)
     debug_runs = [
         thermal_trial(
             board,
             dict(connector_cooling=True, devices=debug_devs, dx_mm=dx),
-            lambda d: BoardDiscretization(board, d),
+            grid_fn,
         )
         for dx in (1.0, 0.5, 0.25)
     ]
@@ -489,7 +524,7 @@ def test_compact_usb_probe_realistic_temps_mesh_convergence_and_energy_balance()
         thermal_trial(
             board,
             dict(connector_cooling=True, devices=stress_devs, dx_mm=dx),
-            lambda d: BoardDiscretization(board, d),
+            grid_fn,
         )
         for dx in (1.0, 0.5, 0.25)
     ]
@@ -531,26 +566,26 @@ def test_compact_usb_probe_realistic_temps_mesh_convergence_and_energy_balance()
 
 def test_board_end_cooling_heatsink_unpoured_zones_and_mcpcb():
     board = _make_compact_usb_probe_board()
-
-    def grid_fn(d):
-        return BoardDiscretization(board, d)
+    grid_fn = _memoized_grid_fn(board)
 
     stress = dict(
         board_end_cooling=True,
         dx_mm=0.5,
         devices=_probe_2r_sources(0.510, 0.150),
     )
-    base = thermal_trial(board, stress, grid_fn)
+    base = thermal_trial(board, stress, grid_fn, stage="temperature")
 
     # Disabling board-end / connector / perimeter cooling raises whole-board & peak temperatures
-    floating = thermal_trial(board, stress | dict(board_end_cooling=False), grid_fn)
+    floating = thermal_trial(
+        board, stress | dict(board_end_cooling=False), grid_fn, stage="temperature"
+    )
     assert floating["board_sink_heat_w"] == 0.0 and floating["edge_heat_w"] == 0.0
     assert floating["peak_temp_c"] > base["peak_temp_c"] + 5.0
     assert floating["min_temp_c"] > base["min_temp_c"] + 5.0
 
     # Disabling copper (including unpoured Bottom Layer zone) or vias raises peak temperature
-    no_cu = thermal_trial(board, stress | dict(copper=False), grid_fn)
-    no_vias = thermal_trial(board, stress | dict(vias=False), grid_fn)
+    no_cu = thermal_trial(board, stress | dict(copper=False), grid_fn, stage="temperature")
+    no_vias = thermal_trial(board, stress | dict(vias=False), grid_fn, stage="temperature")
     assert no_cu["peak_temp_c"] > base["peak_temp_c"] + 20.0
     assert no_vias["peak_temp_c"] > base["peak_temp_c"]
 
@@ -563,6 +598,7 @@ def test_board_end_cooling_heatsink_unpoured_zones_and_mcpcb():
             devices=_probe_2r_sources(0.510, 0.150, heatsink_rth_c_per_w=10.0),
         ),
         grid_fn,
+        stage="temperature",
     )
     u4_base = next(d for d in base["devices"] if d["refdes"] == "U4")
     u4_sink = next(d for d in with_sink["devices"] if d["refdes"] == "U4")
@@ -571,7 +607,9 @@ def test_board_end_cooling_heatsink_unpoured_zones_and_mcpcb():
     assert with_sink["peak_temp_c"] < base["peak_temp_c"] - 4.0
 
     # Forced air at 1.5 m/s on a compact 50x20mm PCB strictly cools below natural convection
-    forced = thermal_trial(board, stress | dict(convection="forced", airflow=1.5), grid_fn)
+    forced = thermal_trial(
+        board, stress | dict(convection="forced", airflow=1.5), grid_fn, stage="temperature"
+    )
     assert forced["peak_temp_c"] < base["peak_temp_c"] - 2.0
 
     # High-k MCPCB / IMS dielectric stackup conducts heat better than FR-4 in thermal_trial
@@ -584,15 +622,15 @@ def test_board_end_cooling_heatsink_unpoured_zones_and_mcpcb():
             for layer in board.stackup
         ],
     )
-    ims_res = thermal_trial(ims_board, stress, lambda d: BoardDiscretization(ims_board, d))
+    ims_res = thermal_trial(
+        ims_board, stress, _memoized_grid_fn(ims_board), stage="temperature"
+    )
     assert ims_res["peak_temp_c"] < base["peak_temp_c"] - 3.0
 
 
 def test_forced_air_adjustable_parameters_and_validation():
     board = _make_compact_usb_probe_board()
-
-    def grid_fn(d):
-        return BoardDiscretization(board, d)
+    grid_fn = _memoized_grid_fn(board)
 
     stress = dict(
         dx_mm=0.5,
@@ -602,13 +640,22 @@ def test_forced_air_adjustable_parameters_and_validation():
         ],
     )
     both = thermal_trial(
-        board, stress | dict(convection="forced", airflow=2.0, airflow_side="both"), grid_fn
+        board,
+        stress | dict(convection="forced", airflow=2.0, airflow_side="both"),
+        grid_fn,
+        stage="temperature",
     )
     top_only = thermal_trial(
-        board, stress | dict(convection="forced", airflow=2.0, airflow_side="top"), grid_fn
+        board,
+        stress | dict(convection="forced", airflow=2.0, airflow_side="top"),
+        grid_fn,
+        stage="temperature",
     )
     bot_only = thermal_trial(
-        board, stress | dict(convection="forced", airflow=2.0, airflow_side="bottom"), grid_fn
+        board,
+        stress | dict(convection="forced", airflow=2.0, airflow_side="bottom"),
+        grid_fn,
+        stage="temperature",
     )
     assert both["h_conv_top_w_per_m2k"] >= both["h_conv_bottom_w_per_m2k"]
     assert both["h_conv_top_w_per_m2k"] == pytest.approx(both["h_conv_bottom_w_per_m2k"], rel=0.05)
@@ -621,11 +668,13 @@ def test_forced_air_adjustable_parameters_and_validation():
         board,
         stress | dict(convection="forced", airflow=2.0, airflow_char_length_mm=10.0),
         grid_fn,
+        stage="temperature",
     )
     long_l = thermal_trial(
         board,
         stress | dict(convection="forced", airflow=2.0, airflow_char_length_mm=200.0),
         grid_fn,
+        stage="temperature",
     )
     assert short_l["h_conv_top_w_per_m2k"] > long_l["h_conv_top_w_per_m2k"]
     assert short_l["peak_temp_c"] < long_l["peak_temp_c"]
@@ -641,6 +690,7 @@ def test_forced_air_adjustable_parameters_and_validation():
             h_conv_bottom_w_per_m2k=25.0,
         ),
         grid_fn,
+        stage="temperature",
     )
     assert custom_h["h_conv_top_w_per_m2k"] == pytest.approx(65.0, abs=0.05)
     assert custom_h["h_conv_bottom_w_per_m2k"] == pytest.approx(25.0, abs=0.05)
@@ -654,7 +704,7 @@ def test_forced_air_adjustable_parameters_and_validation():
         dict(convection="forced", airflow=1.5, h_conv_bottom_w_per_m2k=5000),
     ):
         with pytest.raises(ValueError):
-            thermal_trial(board, stress | bad, grid_fn)
+            thermal_trial(board, stress | bad, grid_fn, stage="temperature")
 
 
 def test_thermal_ui_shares_pcb_viewport_eda_colorbar_and_controls():
@@ -1616,7 +1666,7 @@ def test_efficiency_budget_is_spent_once_including_coil_and_duplicate_sink_roles
 
 
 def _run(ref="LDO1", family="SOT-23-5", **kwargs):
-    board = load_board(demo_board_path())
+    board = _demo_board()
     device = dict(refdes=ref, package_family=family)
     device.update(kwargs.pop("overrides", {}))
     if "output_current_a" not in device and "operating_current_a" not in device:
@@ -1624,7 +1674,7 @@ def _run(ref="LDO1", family="SOT-23-5", **kwargs):
     return thermal_trial(
         board,
         dict(dx_mm=0.5, devices=[device], **kwargs),
-        lambda pitch: BoardDiscretization(board, pitch, max_grid_cells=1_000_000),
+        _memoized_grid_fn(board, max_grid_cells=1_000_000),
     )
 
 

@@ -103,7 +103,18 @@ class KitToolsRequest(McpRequestModel):
     query: str | None = Field(
         default=None,
         max_length=512,
-        description="Optional task or keyword for list, e.g. 'IR drop'. Returns up to 8 matches.",
+        description="Optional task or keyword for list, e.g. 'IR drop'.",
+    )
+    limit: int = Field(
+        default=8,
+        ge=1,
+        le=25,
+        description="Max matches per page (1..25).",
+    )
+    offset: int = Field(
+        default=0,
+        ge=0,
+        description="Match offset for paging.",
     )
 
 
@@ -136,6 +147,9 @@ class KitToolsResponse(McpOutputModel):
     enable_unsafe: bool
     toolsets: list[ToolsetSummary] | None = None
     matches: list[ToolMatch] | None = None
+    total_matches: int | None = None
+    truncated: bool | None = None
+    next_offset: int | None = None
     visible_tool_count: int
 
 
