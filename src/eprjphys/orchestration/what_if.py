@@ -332,6 +332,7 @@ def run_what_if(
     board_or_path: BoardGeometry | Path | str,
     candidate_vias: Sequence[Mapping[str, Any] | AdditivePatch | Via] = (),
     *,
+    pcb_index: int | None = None,
     discretization: BoardDiscretization | None = None,
     candidate_patches: Sequence[AdditivePatch | Mapping[str, Any]] | None = None,
     geometry_requests: Sequence[Mapping[str, Any]] | None = None,
@@ -372,6 +373,7 @@ def run_what_if(
         # The virtual board below must always get a freshly built graph.
         before_bundle = run_board_analysis(
             board_or_path,
+            pcb_index=pcb_index,
             discretization=discretization,
             intent=intent,
             max_grid_cells=max_grid_cells,

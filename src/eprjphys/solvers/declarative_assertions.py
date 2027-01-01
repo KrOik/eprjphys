@@ -39,9 +39,13 @@ from shapely import affinity
 from shapely.geometry import MultiPoint, Point, box
 from shapely.geometry.base import BaseGeometry
 
+from eprjphys.core.component_catalog import is_capacitor_ref
 from eprjphys.core.engineering_values import parse_engineering_value
 from eprjphys.core.gate_findings import GateReport, not_runnable_report
 from eprjphys.core.ir import BoardGeometry, Component, Pad
+from eprjphys.core.net_classification import (
+    POWER_CONTROL_SIGNAL_RE as _POWER_CONTROL_SIGNAL_RE,
+)
 from eprjphys.core.net_classification import (
     guess_voltage_from_net_name,
     is_config_or_control_net,
@@ -74,15 +78,8 @@ _DIVIDER_DEFAULT_VTOL = 0.05
 _I007_MIN_PINS = 8
 _GPIO_PIN_RE = re.compile(r"(GPIO|P[A-F][0-9]+)", re.I)
 _MPN_VALUE_RE = re.compile(r"^[A-Z]{1,5}-?[0-9][0-9A-Z\-]*$", re.I)
-_CAP_REF_RE = re.compile(r"^C", re.I)
 _RAIL_VOLT_RE = re.compile(r"^\s*\+?(\d+)V(\d+)\b", re.I)
 _LEAD_VOLT_RE = re.compile(r"^\s*\+?(\d+(?:\.\d+)?)")
-_POWER_CONTROL_SIGNAL_RE = re.compile(
-    r"(?:^|[_/-])(?:EN|ENABLE|ENB|PWREN|DET|SENSE|SEN|PG|PGOOD|POK|FAULT|NFAULT|"
-    r"OC|OCB|OVCUR|FLAG|RST|RESET|STAT|CHRG|STDBY|BOOT|BST|SW|LX|PH|FB|ADJ|COMP|"
-    r"SS|ILIM|UVLO|OVLO|ISET|TRIM)\d*#?$",
-    re.I,
-)
 _NEGATIVE_RAIL_RE = re.compile(
     r"(?:^\s*-"
     r"|(?:^|[_/.-])(?:[ADPS]?V(?:EE|SS)|V_?NEG|NEG|MINUS)(?:$|[_/.\d-])"
@@ -1390,7 +1387,7 @@ def _intent_decoupling(
         caps = sorted(
             ref
             for ref, ref_pins in circuit.pins.items()
-            if _CAP_REF_RE.match(ref)
+            if is_capacitor_ref(ref)
             and net in ref_pins.values()
             and any(n in grounds for n in ref_pins.values())
         )
@@ -1882,35 +1879,11 @@ def run_declarative_assertions(
     return DeclarativeAssertionsResult(report)
 
 
-def evaluate_placement_review(
-    board: BoardGeometry, review_spec: Mapping[str, Any]
-) -> DeclarativeAssertionsResult:
-    """Deprecated shim: review only (``review_spec`` is a raw or normalised review block)."""
-    return DeclarativeAssertionsResult(run_assertions(board, review=review_spec, intent=None))
-
-
-def evaluate_design_intent(
-    board: BoardGeometry | None,
-    spec: Mapping[str, Any],
-    *,
-    schematic: SchematicLayoutSnapshot | None = None,
-) -> DeclarativeAssertionsResult:
-    """Deprecated shim: intent only (``spec`` is a design.json or a design_intent block)."""
-    _, intent, _ = normalize_design_json(spec)
-    if intent is None:
-        intent = _normalize_intent(spec)
-    return DeclarativeAssertionsResult(
-        run_assertions(board, review=None, intent=intent, netlist=schematic)
-    )
-
-
 __all__ = [
     "GATE_NAME",
     "SCOPE_NOTE",
     "AssertionFindingView",
     "DeclarativeAssertionsResult",
-    "evaluate_design_intent",
-    "evaluate_placement_review",
     "normalize_design_json",
     "run_assertions",
     "run_declarative_assertions",

@@ -570,16 +570,27 @@
       const fileLabel = o.fileLabel ? String(o.fileLabel) : '打开本地文件…';
       const demoLabel = o.demoLabel ? String(o.demoLabel) : '体验示例板';
       const settingsLabel = o.settingsLabel ? String(o.settingsLabel) : '引擎与路径设置…';
-      const syncCls = 'btn' + sizeCls + (edaReady ? ' btn-primary' : '');
-      const fileCls = 'btn' + sizeCls + (edaReady ? '' : ' btn-primary');
-      const demoCls = 'btn' + sizeCls;
+      const syncPrimary = edaReady;
+      const filePrimary = !edaReady && connected;
+      const demoPrimary = !edaReady && !connected;
+      const syncCls = 'btn' + sizeCls + (syncPrimary ? ' btn-primary' : '');
+      const fileCls = 'btn' + sizeCls + (filePrimary ? ' btn-primary' : '');
+      const demoCls = 'btn' + sizeCls + (demoPrimary ? ' btn-primary' : '');
       const syncTitle = edaReady
         ? '从当前嘉立创 EDA 导出并读取打开的 PCB'
         : '当前为独立浏览器预览模式，无法直接读取 EDA 画布，点击查看本地导入指引或直接使用「打开本地文件…」';
-      const fileTitle = '从电脑选择原生 EDA（.epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb）或 IPC-2581（.xml / .cvg）、ODB++（.tgz / .tar.gz / .zip）文件';
+      const fileTitle = connected
+        ? '从电脑选择原生 EDA（.epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb）或 IPC-2581（.xml / .cvg）、ODB++（.tgz / .tar.gz / .zip）文件'
+        : '导入本地原生 EDA（.epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb）或 IPC-2581（.xml / .cvg）、ODB++（.tgz / .tar.gz / .zip）文件需连接本地计算引擎（点击可查看连接指引）';
       const demoTitle = connected
         ? '一键加载内置参考示例板，保留在当前工作空间'
         : '离线瞬时预览内置参考示例板，无需连接引擎';
+      const dropStatusText = connected
+        ? ''
+        : '引擎未连接 · 导入本地文件需先启动引擎，或先点击「体验示例板」离线预览';
+      const inlineDropHintHtml = connected
+        ? '支持拖放 <code>.kicad_pcb</code> / <code>.epro2</code> / <code>.epcb2</code> / <code>.epru</code> / <code>.eprj3</code> / <code>IPC-2581 (.xml, .cvg)</code> / <code>ODB++ (.tgz, .tar.gz, .zip)</code> 导入'
+        : '支持拖放 <code>.kicad_pcb</code> / <code>.epro2</code> / <code>.epcb2</code> / <code>.epru</code> / <code>.eprj3</code> / <code>IPC-2581 (.xml, .cvg)</code> / <code>ODB++ (.tgz, .tar.gz, .zip)</code> 导入（需先连接本地引擎）';
       const disabledAttr = busy ? ' disabled' : '';
       const syncIdAttr = o.syncId ? ' id="' + escapeHtml(o.syncId) + '"' : '';
       const fileIdAttr = o.fileId ? ' id="' + escapeHtml(o.fileId) + '"' : '';
@@ -587,8 +598,8 @@
       const autoAttr = o.autoAnalyze ? ' data-board-auto-analyze="1"' : ' data-board-auto-analyze="0"';
       const showSettings = o.showSettingsLink !== false;
       const dropHintHtml = o.compact
-        ? '<div class="eds-board-drop-hint-inline">支持拖放 <code>.kicad_pcb</code> / <code>.epro2</code> / <code>.epcb2</code> / <code>.epru</code> / <code>.eprj3</code> / <code>IPC-2581 (.xml, .cvg)</code> / <code>ODB++ (.tgz, .tar.gz, .zip)</code> 导入</div>'
-        : '<button type="button" class="eds-board-drop-hint" data-board-action="file-drop" title="' + escapeHtml(fileTitle) + '"' + disabledAttr + '>' +
+        ? '<div class="eds-board-drop-hint-inline">' + inlineDropHintHtml + '</div>'
+        : '<button type="button" class="eds-board-drop-hint' + (connected ? '' : ' is-offline') + '" data-board-action="file-drop" title="' + escapeHtml(fileTitle) + '"' + disabledAttr + '>' +
             '<span class="eds-board-drop-icon" aria-hidden="true">' +
               '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">' +
                 '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>' +
@@ -598,6 +609,7 @@
               '</svg>' +
             '</span>' +
             '<span class="eds-board-drop-title">拖放 PCB 或通用制造文件到此处导入</span>' +
+            '<span class="eds-board-drop-status"' + (connected ? ' hidden' : '') + '>' + escapeHtml(dropStatusText) + '</span>' +
             '<span class="eds-board-format-groups">' +
               '<span class="eds-board-format-row">' +
                 '<span class="eds-board-format-group-label">原生 EDA：</span>' +
@@ -657,12 +669,24 @@
       const busy = isBoardLoadBusy();
       const connected = isEngineConnected();
       const edaReady = hasEdaDocumentExport();
+      const syncPrimary = edaReady;
+      const filePrimary = !edaReady && connected;
+      const demoPrimary = !edaReady && !connected;
       const syncTitle = edaReady
         ? '从当前嘉立创 EDA 导出并读取打开的 PCB'
         : '当前为独立浏览器预览模式，无法直接读取 EDA 画布，点击查看本地导入指引或直接使用「打开本地文件…」';
+      const fileTitle = connected
+        ? '从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 工程文件'
+        : '导入本地 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 工程文件需连接本地计算引擎（点击可查看连接指引）';
       const demoTitle = connected
         ? '一键加载内置参考示例板，保留在当前工作空间'
         : '离线瞬时预览内置参考示例板，无需连接引擎';
+      const dropStatusText = connected
+        ? ''
+        : '引擎未连接 · 导入本地文件需先启动引擎，或先点击「体验示例板」离线预览';
+      const inlineDropHintHtml = connected
+        ? '支持拖放 <code>.kicad_pcb</code> / <code>.epro2</code> / <code>.epcb2</code> / <code>.epru</code> / <code>.eprj3</code> 导入'
+        : '支持拖放 <code>.kicad_pcb</code> / <code>.epro2</code> / <code>.epcb2</code> / <code>.epru</code> / <code>.eprj3</code> 导入（需先连接本地引擎）';
       const blocks = host.matches && host.matches('[data-eds-board-actions]')
         ? [host]
         : Array.from(host.querySelectorAll('[data-eds-board-actions]'));
@@ -671,21 +695,34 @@
         const fileBtn = /** @type {HTMLButtonElement | null} */ (block.querySelector('[data-board-action="file"]'));
         const fileDropBtn = /** @type {HTMLButtonElement | null} */ (block.querySelector('[data-board-action="file-drop"]'));
         const demoBtn = /** @type {HTMLButtonElement | null} */ (block.querySelector('[data-board-action="demo"]'));
+        const inlineHint = /** @type {HTMLElement | null} */ (block.querySelector('.eds-board-drop-hint-inline'));
         if (syncBtn) {
           syncBtn.disabled = busy;
           syncBtn.title = syncTitle;
-          syncBtn.classList.toggle('btn-primary', edaReady);
+          syncBtn.classList.toggle('btn-primary', syncPrimary);
         }
         if (fileBtn) {
           fileBtn.disabled = busy;
-          fileBtn.classList.toggle('btn-primary', !edaReady);
+          fileBtn.title = fileTitle;
+          fileBtn.classList.toggle('btn-primary', filePrimary);
         }
         if (fileDropBtn) {
           fileDropBtn.disabled = busy;
+          fileDropBtn.title = fileTitle;
+          fileDropBtn.classList.toggle('is-offline', !connected);
+          const statusEl = /** @type {HTMLElement | null} */ (fileDropBtn.querySelector('.eds-board-drop-status'));
+          if (statusEl) {
+            statusEl.hidden = connected;
+            statusEl.textContent = dropStatusText;
+          }
+        }
+        if (inlineHint) {
+          inlineHint.innerHTML = inlineDropHintHtml;
         }
         if (demoBtn) {
           demoBtn.disabled = busy;
           demoBtn.title = demoTitle;
+          demoBtn.classList.toggle('btn-primary', demoPrimary);
         }
       }
     }
@@ -740,9 +777,11 @@
     }
 
     if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
-      Bus.on('context', () => {
+      const syncAllBoardLoadActions = () => {
         if (typeof document !== 'undefined') syncBoardLoadActions(document);
-      });
+      };
+      Bus.on('context', syncAllBoardLoadActions);
+      Bus.on('conn:status', syncAllBoardLoadActions);
     }
 
     function EmptyState(opts) {
