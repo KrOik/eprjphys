@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -23,9 +23,12 @@ from eprjphys.core.units import (
     mm_to_m,
 )
 from eprjphys.solvers.collision_3d import (
+    VOXEL_MAX_STEP_MM,
+    VOXEL_MIN_STEP_MM,
     BoardSurface3D,
     Solid3D,
     TriangleBVH,
+    check_solid_manifold,
     point_inside_bvh,
 )
 
@@ -39,6 +42,9 @@ K_COPPER_W_PER_MK: float = 385.0  # electronic-grade copper slug / leadframe
 K_AIR_300K_W_PER_MK: float = 0.0263
 
 DEFAULT_MAX_SOLID_VOXELS: int = 100_000
+DEFAULT_CONTACT_TOL_MM: float = 0.15
+DEFAULT_MAX_VOXELS_PER_SOLID: int = 8_000
+DEFAULT_MAX_TOTAL_VOXELS: int = 40_000
 
 # Face normal codes used by exterior-face convection/radiation coupling:
 # 0: +Z (horizontal_up), 1: -Z (horizontal_down), 2: +/-X or +/-Y (vertical)
@@ -1858,30 +1864,1119 @@ def build_air_gap_couplings(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class TimInterfaceSpec:
+    """Compatibility TIM specification in millimeters between a 3D solid contact patch and the PCB."""
+
+    thickness_mm: float = 0.0
+    k_w_per_mk: float = 3.0
+    contact_resistance_k_per_w: float = 0.0
+    contact_resistance_m2k_per_w: float = 0.0
+
+    def to_thermal_interface(self) -> ThermalInterfaceSpec:
+        """Adapt millimeter-based TIM fields to the canonical SI-meter :class:`ThermalInterfaceSpec`."""
+        return ThermalInterfaceSpec(
+            t_tim_m=mm_to_m(self.thickness_mm),
+            k_tim_w_per_mk=self.k_w_per_mk,
+            r_c1_m2k_per_w=self.contact_resistance_m2k_per_w,
+            r_c2_m2k_per_w=0.0,
+            contact_resistance_k_per_w=self.contact_resistance_k_per_w,
+        )
+
+
+def coerce_thermal_interface(
+    tim: ThermalInterfaceSpec | TimInterfaceSpec,
+) -> ThermalInterfaceSpec:
+    """Normalize either :class:`ThermalInterfaceSpec` or :class:`TimInterfaceSpec` to SI meters."""
+    if isinstance(tim, ThermalInterfaceSpec):
+        return tim
+    return tim.to_thermal_interface()
+
+
+@dataclass(frozen=True, slots=True)
+class Solid3DThermalSpec:
+    """Specification for one 3D component or heatsink solid group coupled to the PCB."""
+
+    solids: tuple[Solid3D, ...]
+    refdes: str = ""
+    power_w: float = 0.0
+    tim: TimInterfaceSpec | ThermalInterfaceSpec = field(default_factory=TimInterfaceSpec)
+    material_overrides: Mapping[str, SolidMaterialProps] = field(default_factory=dict)
+    die_solid_names: tuple[str, ...] = ()
+    tj_max_c: float | None = None
+    target_voxel_mm: float | None = None
+    max_voxels: int | None = None
+    adiabatic_exterior: bool = False
+    heat_injection_mode: Literal["die_or_body", "top_layer", "uniform"] = "die_or_body"
+
+
+@dataclass(frozen=True, slots=True)
+class MeshSolid3DThermalResult:
+    """Per-solid-group 3D thermal solution summary (compatibility projection for ``solid_3d_results``)."""
+
+    refdes: str
+    solid_names: tuple[str, ...]
+    voxel_count: int
+    peak_temp_c: float
+    mean_temp_c: float
+    die_peak_temp_c: float | None
+    pcb_contact_temp_c: float | None
+    pcb_contact_area_mm2: float
+    exterior_area_mm2: float
+    heat_to_board_w: float
+    heat_to_ambient_w: float
+    warnings: tuple[str, ...] = ()
+
+
+@dataclass(slots=True)
+class Solid3DDeviceRecord:
+    """Internal book-keeping for one clustered 3D solid spec inside :class:`CachedThermalModel`."""
+
+    spec_idx: int
+    refdes: str
+    layer: str
+    power_w: float
+    tj_max_c: float | None
+    solid_names: tuple[str, ...]
+    voxel_nodes: np.ndarray
+    die_nodes: np.ndarray
+    heat_nodes: np.ndarray
+    heat_weights: np.ndarray
+    contact_vox_nodes: np.ndarray
+    contact_pcb_nodes: np.ndarray
+    contact_conductances: np.ndarray
+    contact_areas_m2: np.ndarray
+    exterior_area_mm2: float
+    warnings: tuple[str, ...]
+    centers_mm: np.ndarray = field(default_factory=lambda: np.zeros((0, 3), dtype=np.float64))
+    sizes_mm: np.ndarray = field(default_factory=lambda: np.zeros((0, 3), dtype=np.float64))
+    volumes_m3: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    heat_capacity_j_per_k: float = 0.0
+
+
+@dataclass(slots=True)
+class Assembled3DVoxelNetwork:
+    """Sparse FVM graph and boundary data for clustered multi-solid 3D voxels."""
+
+    start_node_idx: int
+    n_voxels: int
+    edge_u: np.ndarray
+    edge_v: np.ndarray
+    edge_g: np.ndarray
+    voxel_cap_j_per_k: np.ndarray
+    ext_nodes: np.ndarray
+    ext_area_m2: np.ndarray
+    ext_half_res_m2k_per_w: np.ndarray
+    ext_orient: np.ndarray  # 0=horizontal_up, 1=horizontal_down, 2=vertical
+    ext_emissivity: np.ndarray
+    ext_spec_idx: np.ndarray
+    top_covered_area_m2: np.ndarray
+    bot_covered_area_m2: np.ndarray
+    devices: tuple[Solid3DDeviceRecord, ...]
+    fallback_refdes: frozenset[str]
+    warnings: list[str]
+
+
+@dataclass(slots=True)
+class Unified3DSolidAssembly:
+    """Unified 3D voxel CSR graph, exterior faces, BCs, and metadata for all 3D solids."""
+
+    start_node_idx: int
+    n_voxels: int
+    solid_meshes: tuple[VoxelSolidMesh, ...]
+    solid_node_offsets: tuple[int, ...]
+    solid_devices: tuple[Solid3DDeviceRecord, ...]
+    edge_u: np.ndarray
+    edge_v: np.ndarray
+    edge_g: np.ndarray
+    ext_nodes: np.ndarray
+    ext_area_m2: np.ndarray
+    ext_orient: np.ndarray
+    ext_r_half: np.ndarray
+    ext_emissivity: np.ndarray
+    ext_h_override: np.ndarray
+    ext_solid_idx: np.ndarray
+    fixed_nodes: np.ndarray
+    fixed_g: np.ndarray
+    fixed_temp_c: np.ndarray
+    fixed_solid_idx: np.ndarray
+    patch_rhs_w: np.ndarray | None
+    heat_cap_j_per_k: np.ndarray | None
+    junction_solid_branches: dict[int, tuple[np.ndarray, np.ndarray]]
+    top_covered_area_m2: np.ndarray
+    bot_covered_area_m2: np.ndarray
+    warnings: tuple[str, ...]
+
+
+def _aabbs_touch(
+    a_min: tuple[float, float, float],
+    a_max: tuple[float, float, float],
+    b_min: tuple[float, float, float],
+    b_max: tuple[float, float, float],
+    tol_mm: float,
+) -> bool:
+    return (
+        a_min[0] <= b_max[0] + tol_mm
+        and b_min[0] <= a_max[0] + tol_mm
+        and a_min[1] <= b_max[1] + tol_mm
+        and b_min[1] <= a_max[1] + tol_mm
+        and a_min[2] <= b_max[2] + tol_mm
+        and b_min[2] <= a_max[2] + tol_mm
+    )
+
+
+def _choose_grid_dims(
+    span_x: float,
+    span_y: float,
+    span_z: float,
+    *,
+    target_step_mm: float | None,
+    max_voxels: int,
+    z_breaks: Sequence[float] = (),
+) -> tuple[int, int, int]:
+    """Choose adaptive Cartesian voxel counts ``(nx, ny, nz)`` respecting ``max_voxels``."""
+    sx = max(float(span_x), 1e-4)
+    sy = max(float(span_y), 1e-4)
+    sz = max(float(span_z), 1e-4)
+    cap = max(1, int(max_voxels))
+
+    if target_step_mm is not None and target_step_mm > 0.0:
+        step = float(target_step_mm)
+    else:
+        vol = sx * sy * sz
+        step = (vol / float(min(cap, 4_000))) ** (1.0 / 3.0)
+        step = max(VOXEL_MIN_STEP_MM, min(VOXEL_MAX_STEP_MM, step))
+
+    nx = max(1, int(round(sx / step)))
+    ny = max(1, int(round(sy / step)))
+    nz = max(1, int(round(sz / step)))
+
+    # If there are distinct Z material interfaces, ensure at least 2 voxels per thin layer when budget allows.
+    if len(z_breaks) >= 3:
+        min_dz = min(
+            z_breaks[i + 1] - z_breaks[i]
+            for i in range(len(z_breaks) - 1)
+            if z_breaks[i + 1] - z_breaks[i] > 1e-4
+        )
+        if min_dz > 0.0:
+            desired_nz = max(nz, int(round(sz / max(0.5 * min_dz, VOXEL_MIN_STEP_MM))))
+            if nx * ny * desired_nz <= cap:
+                nz = desired_nz
+
+    total = nx * ny * nz
+    if total > cap:
+        scale = (total / float(cap)) ** (1.0 / 3.0)
+        nx = max(1, int(math.floor(nx / scale)))
+        ny = max(1, int(math.floor(ny / scale)))
+        nz = max(1, int(math.floor(nz / scale)))
+        while nx * ny * nz > cap:
+            if nx >= ny and nx >= nz and nx > 1:
+                nx -= 1
+            elif ny >= nx and ny >= nz and ny > 1:
+                ny -= 1
+            elif nz > 1:
+                nz -= 1
+            else:
+                break
+    return nx, ny, nz
+
+
+def _voxel_pcb_cell_overlaps(
+    vx0: float,
+    vx1: float,
+    vy0: float,
+    vy1: float,
+    x_edges: np.ndarray,
+    y_edges: np.ndarray,
+    board_area_fraction: np.ndarray | None,
+) -> list[tuple[int, int, float]]:
+    """Return ``[(row, col, overlap_area_m2), ...]`` for one voxel footprint on the PCB grid."""
+    nx_pcb = len(x_edges) - 1
+    ny_pcb = len(y_edges) - 1
+    c0 = max(0, int(np.searchsorted(x_edges, vx0, side="right")) - 1)
+    c1 = min(nx_pcb, int(np.searchsorted(x_edges, vx1, side="left")))
+    r0 = max(0, int(np.searchsorted(y_edges, vy0, side="right")) - 1)
+    r1 = min(ny_pcb, int(np.searchsorted(y_edges, vy1, side="left")))
+    if c1 <= c0 or r1 <= r0:
+        return []
+
+    out: list[tuple[int, int, float]] = []
+    for r in range(r0, r1):
+        oy = min(vy1, float(y_edges[r + 1])) - max(vy0, float(y_edges[r]))
+        if oy <= 1e-12:
+            continue
+        for c in range(c0, c1):
+            if board_area_fraction is not None and board_area_fraction[r, c] <= 0.0:
+                continue
+            ox = min(vx1, float(x_edges[c + 1])) - max(vx0, float(x_edges[c]))
+            if ox <= 1e-12:
+                continue
+            out.append((r, c, ox * oy * 1.0e-6))
+    return out
+
+
+def assemble_3d_voxel_network(
+    specs: Sequence[Solid3DThermalSpec],
+    *,
+    start_node_idx: int,
+    x_coords_mm: np.ndarray,
+    y_coords_mm: np.ndarray,
+    dx_mm: float,
+    dy_mm: float,
+    layer_names: Sequence[str],
+    layer_z_mm: Sequence[float],
+    node_id: np.ndarray,
+    board_area_fraction: np.ndarray | None = None,
+    board_surface_3d: BoardSurface3D | None = None,
+    contact_tol_mm: float = DEFAULT_CONTACT_TOL_MM,
+    max_voxels_per_solid: int = DEFAULT_MAX_VOXELS_PER_SOLID,
+    max_total_voxels: int = DEFAULT_MAX_TOTAL_VOXELS,
+) -> Assembled3DVoxelNetwork:
+    """Voxelize attributed multi-solid CAD specs with union-find clustering and SI-meter TIM coupling."""
+    ny_pcb = len(y_coords_mm)
+    nx_pcb = len(x_coords_mm)
+    n_layers = len(layer_names)
+    top_covered = np.zeros((ny_pcb, nx_pcb), dtype=np.float64)
+    bot_covered = np.zeros((ny_pcb, nx_pcb), dtype=np.float64)
+
+    warnings: list[str] = []
+    fallback_refs: set[str] = set()
+
+    if not specs:
+        return Assembled3DVoxelNetwork(
+            start_node_idx=start_node_idx,
+            n_voxels=0,
+            edge_u=np.zeros(0, dtype=np.int64),
+            edge_v=np.zeros(0, dtype=np.int64),
+            edge_g=np.zeros(0, dtype=np.float64),
+            voxel_cap_j_per_k=np.zeros(0, dtype=np.float64),
+            ext_nodes=np.zeros(0, dtype=np.int64),
+            ext_area_m2=np.zeros(0, dtype=np.float64),
+            ext_half_res_m2k_per_w=np.zeros(0, dtype=np.float64),
+            ext_orient=np.zeros(0, dtype=np.int8),
+            ext_emissivity=np.zeros(0, dtype=np.float64),
+            ext_spec_idx=np.zeros(0, dtype=np.int32),
+            top_covered_area_m2=top_covered,
+            bot_covered_area_m2=bot_covered,
+            devices=(),
+            fallback_refdes=frozenset(),
+            warnings=[],
+        )
+
+    if board_surface_3d is not None:
+        board_top_z = float(board_surface_3d.top_z_mm)
+        board_bot_z = float(board_surface_3d.bottom_z_mm)
+    else:
+        board_top_z = float(max(layer_z_mm)) if layer_z_mm else 0.0
+        board_bot_z = float(min(layer_z_mm)) if layer_z_mm else -1.6
+
+    # Flatten valid manifold sub-solids across specs; non-manifold specs fall back cleanly.
+    items: list[tuple[int, Solid3D, SolidMaterialProps, bool]] = []
+    spec_warnings: dict[int, list[str]] = {i: [] for i in range(len(specs))}
+    valid_spec_indices: set[int] = set()
+
+    for s_idx, spec in enumerate(specs):
+        if not spec.solids:
+            if spec.refdes:
+                fallback_refs.add(spec.refdes)
+            continue
+        spec_ok = True
+        spec_items: list[tuple[int, Solid3D, SolidMaterialProps, bool]] = []
+        die_names_low = {n.strip().lower() for n in spec.die_solid_names if n.strip()}
+        for solid in spec.solids:
+            is_mf = bool(solid.is_manifold)
+            b_edges = 0
+            nm_edges = 0
+            if is_mf:
+                is_mf, b_edges, nm_edges = check_solid_manifold(solid.vertices, solid.faces)
+            if not is_mf:
+                msg = (
+                    f"3D solid {solid.name or f'solid_{solid.solid_id}'!r} "
+                    f"(refdes={spec.refdes or '<unassigned>'!r}) is non-manifold or open "
+                    f"(boundary_edges={b_edges}, non_manifold_edges={nm_edges}); "
+                    "falling back to 2.5D/2R thermal model."
+                )
+                warnings.append(msg)
+                spec_warnings[s_idx].append(msg)
+                spec_ok = False
+                break
+            mat = resolve_solid_material(solid, spec.material_overrides)
+            is_die = bool(
+                mat.is_die
+                or (solid.name and solid.name.strip().lower() in die_names_low)
+                or (solid.material_tag and solid.material_tag.strip().lower() in die_names_low)
+            )
+            spec_items.append((s_idx, solid, mat, is_die))
+        if spec_ok and spec_items:
+            items.extend(spec_items)
+            valid_spec_indices.add(s_idx)
+        elif spec.refdes:
+            fallback_refs.add(spec.refdes)
+
+    if not items:
+        return Assembled3DVoxelNetwork(
+            start_node_idx=start_node_idx,
+            n_voxels=0,
+            edge_u=np.zeros(0, dtype=np.int64),
+            edge_v=np.zeros(0, dtype=np.int64),
+            edge_g=np.zeros(0, dtype=np.float64),
+            voxel_cap_j_per_k=np.zeros(0, dtype=np.float64),
+            ext_nodes=np.zeros(0, dtype=np.int64),
+            ext_area_m2=np.zeros(0, dtype=np.float64),
+            ext_half_res_m2k_per_w=np.zeros(0, dtype=np.float64),
+            ext_orient=np.zeros(0, dtype=np.int8),
+            ext_emissivity=np.zeros(0, dtype=np.float64),
+            ext_spec_idx=np.zeros(0, dtype=np.int32),
+            top_covered_area_m2=top_covered,
+            bot_covered_area_m2=bot_covered,
+            devices=(),
+            fallback_refdes=frozenset(fallback_refs),
+            warnings=warnings,
+        )
+
+    # Union-find cluster touching/overlapping solids so multi-material packages and
+    # shared heatsinks spanning multiple packages share a unified voxel grid.
+    n_items = len(items)
+    parent = list(range(n_items))
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(a: int, b: int) -> None:
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    for i in range(n_items):
+        si, solid_i = items[i][0], items[i][1]
+        for j in range(i + 1, n_items):
+            sj, solid_j = items[j][0], items[j][1]
+            if si == sj or _aabbs_touch(
+                solid_i.aabb_min, solid_i.aabb_max, solid_j.aabb_min, solid_j.aabb_max, contact_tol_mm
+            ):
+                _union(i, j)
+
+    clusters_map: dict[int, list[int]] = {}
+    for i in range(n_items):
+        clusters_map.setdefault(_find(i), []).append(i)
+    clusters = [clusters_map[k] for k in sorted(clusters_map)]
+
+    per_cluster_budgets: list[int] = []
+    for cl in clusters:
+        spec_caps = [
+            specs[items[i][0]].max_voxels
+            for i in cl
+            if specs[items[i][0]].max_voxels is not None
+        ]
+        cl_cap = (
+            min(spec_caps)
+            if spec_caps
+            else int(max_voxels_per_solid) * len({items[i][0] for i in cl})
+        )
+        cl_cap = min(cl_cap, int(max_total_voxels))
+        per_cluster_budgets.append(max(1, cl_cap))
+
+    total_budget = sum(per_cluster_budgets)
+    if total_budget > max_total_voxels and total_budget > 0:
+        scale_b = float(max_total_voxels) / float(total_budget)
+        per_cluster_budgets = [max(1, int(math.floor(b * scale_b))) for b in per_cluster_budgets]
+
+    x_edges = np.empty(nx_pcb + 1, dtype=np.float64)
+    x_edges[:-1] = x_coords_mm - 0.5 * dx_mm
+    x_edges[-1] = x_coords_mm[-1] + 0.5 * dx_mm
+    y_edges = np.empty(ny_pcb + 1, dtype=np.float64)
+    y_edges[:-1] = y_coords_mm - 0.5 * dy_mm
+    y_edges[-1] = y_coords_mm[-1] + 0.5 * dy_mm
+
+    edge_u_parts: list[np.ndarray] = []
+    edge_v_parts: list[np.ndarray] = []
+    edge_g_parts: list[np.ndarray] = []
+    cap_parts: list[np.ndarray] = []
+
+    ext_nodes_parts: list[np.ndarray] = []
+    ext_area_parts: list[np.ndarray] = []
+    ext_hres_parts: list[np.ndarray] = []
+    ext_orient_parts: list[np.ndarray] = []
+    ext_emis_parts: list[np.ndarray] = []
+    ext_spec_parts: list[np.ndarray] = []
+
+    spec_vox_nodes: dict[int, list[np.ndarray]] = {i: [] for i in valid_spec_indices}
+    spec_vox_centers: dict[int, list[np.ndarray]] = {i: [] for i in valid_spec_indices}
+    spec_vox_sizes: dict[int, list[np.ndarray]] = {i: [] for i in valid_spec_indices}
+    spec_vox_vols: dict[int, list[np.ndarray]] = {i: [] for i in valid_spec_indices}
+    spec_vox_caps: dict[int, float] = {i: 0.0 for i in valid_spec_indices}
+    spec_die_nodes: dict[int, list[np.ndarray]] = {i: [] for i in valid_spec_indices}
+    spec_top_z_nodes: dict[int, list[np.ndarray]] = {i: [] for i in valid_spec_indices}
+    spec_contact_vox: dict[int, list[int]] = {i: [] for i in valid_spec_indices}
+    spec_contact_pcb: dict[int, list[int]] = {i: [] for i in valid_spec_indices}
+    spec_contact_g: dict[int, list[float]] = {i: [] for i in valid_spec_indices}
+    spec_contact_area: dict[int, list[float]] = {i: [] for i in valid_spec_indices}
+    spec_ext_area_m2: dict[int, float] = {i: 0.0 for i in valid_spec_indices}
+    spec_layer: dict[int, str] = {}
+
+    next_node = int(start_node_idx)
+
+    for cl_idx, cl in enumerate(clusters):
+        cl_items = [items[i] for i in cl]
+        x0 = min(it[1].aabb_min[0] for it in cl_items)
+        y0 = min(it[1].aabb_min[1] for it in cl_items)
+        z0 = min(it[1].aabb_min[2] for it in cl_items)
+        x1 = max(it[1].aabb_max[0] for it in cl_items)
+        y1 = max(it[1].aabb_max[1] for it in cl_items)
+        z1 = max(it[1].aabb_max[2] for it in cl_items)
+
+        z_breaks = sorted(
+            {round(v, 5) for it in cl_items for v in (it[1].aabb_min[2], it[1].aabb_max[2])}
+        )
+        target_steps = [
+            specs[it[0]].target_voxel_mm
+            for it in cl_items
+            if specs[it[0]].target_voxel_mm is not None
+        ]
+        target_step = min(target_steps) if target_steps else None
+        remaining_global = max(1, int(max_total_voxels) - (next_node - int(start_node_idx)))
+        cl_cap = min(per_cluster_budgets[cl_idx], remaining_global)
+
+        nx, ny, nz = _choose_grid_dims(
+            x1 - x0,
+            y1 - y0,
+            z1 - z0,
+            target_step_mm=target_step,
+            max_voxels=cl_cap,
+            z_breaks=z_breaks,
+        )
+        vdx_mm = (x1 - x0) / float(nx)
+        vdy_mm = (y1 - y0) / float(ny)
+        vdz_mm = (z1 - z0) / float(nz)
+        vdx_m = mm_to_m(vdx_mm)
+        vdy_m = mm_to_m(vdy_mm)
+        vdz_m = mm_to_m(vdz_mm)
+        vox_vol_m3 = vdx_m * vdy_m * vdz_m
+
+        xs = x0 + (np.arange(nx, dtype=np.float64) + 0.5) * vdx_mm
+        ys = y0 + (np.arange(ny, dtype=np.float64) + 0.5) * vdy_mm
+        zs = z0 + (np.arange(nz, dtype=np.float64) + 0.5) * vdz_mm
+        gx, gy, gz = np.meshgrid(xs, ys, zs, indexing="ij")
+        centers = np.column_stack((gx.ravel(), gy.ravel(), gz.ravel()))
+
+        # Paint voxels in priority order: largest outer volume first, smaller inner/die last.
+        ordered_items = sorted(
+            cl_items,
+            key=lambda it: (1 if it[3] else 0, -it[1].volume_mm3, it[1].solid_id),
+        )
+        owner_spec = np.full(nx * ny * nz, -1, dtype=np.int32)
+        vox_k = np.zeros(nx * ny * nz, dtype=np.float64)
+        vox_rho_cp = np.zeros(nx * ny * nz, dtype=np.float64)
+        vox_emis = np.zeros(nx * ny * nz, dtype=np.float64)
+        vox_is_die = np.zeros(nx * ny * nz, dtype=bool)
+        vox_adiabatic = np.zeros(nx * ny * nz, dtype=bool)
+
+        for s_idx, solid, mat, is_die in ordered_items:
+            bvh = TriangleBVH(solid.vertices, solid.faces)
+            inside = point_inside_bvh(centers, bvh)
+            if not np.any(inside):
+                continue
+            owner_spec[inside] = s_idx
+            vox_k[inside] = float(mat.k_w_per_mk)
+            vox_rho_cp[inside] = float(mat.rho_cp_j_per_m3k)
+            vox_emis[inside] = float(mat.emissivity)
+            vox_is_die[inside] = bool(is_die)
+            vox_adiabatic[inside] = bool(specs[s_idx].adiabatic_exterior)
+
+        owner_3d = owner_spec.reshape((nx, ny, nz))
+        active_mask = owner_3d >= 0
+        n_act = int(np.count_nonzero(active_mask))
+        if n_act == 0:
+            continue
+
+        vox_id_3d = np.full((nx, ny, nz), -1, dtype=np.int64)
+        vox_id_3d[active_mask] = np.arange(next_node, next_node + n_act, dtype=np.int64)
+        k_3d = vox_k.reshape((nx, ny, nz))
+        rcp_3d = vox_rho_cp.reshape((nx, ny, nz))
+        emis_3d = vox_emis.reshape((nx, ny, nz))
+        die_3d = vox_is_die.reshape((nx, ny, nz))
+        adiab_3d = vox_adiabatic.reshape((nx, ny, nz))
+        centers_3d = centers.reshape((nx, ny, nz, 3))
+
+        cap_parts.append(rcp_3d[active_mask] * vox_vol_m3)
+
+        for s_idx in {it[0] for it in cl_items}:
+            smask = owner_3d == s_idx
+            if not np.any(smask):
+                continue
+            n_s = int(np.count_nonzero(smask))
+            spec_vox_nodes[s_idx].append(vox_id_3d[smask])
+            spec_vox_centers[s_idx].append(centers_3d[smask])
+            spec_vox_sizes[s_idx].append(
+                np.broadcast_to(np.array([vdx_mm, vdy_mm, vdz_mm], dtype=np.float64), (n_s, 3)).copy()
+            )
+            spec_vox_vols[s_idx].append(np.full(n_s, vox_vol_m3, dtype=np.float64))
+            spec_vox_caps[s_idx] += float(np.sum(rcp_3d[smask]) * vox_vol_m3)
+            dmask = smask & die_3d
+            if np.any(dmask):
+                spec_die_nodes[s_idx].append(vox_id_3d[dmask])
+            z_levels = np.flatnonzero(np.any(smask, axis=(0, 1)))
+            if z_levels.size:
+                top_k = int(z_levels[-1])
+                spec_top_z_nodes[s_idx].append(vox_id_3d[:, :, top_k][smask[:, :, top_k]])
+
+        # 6-neighbor harmonic-mean internal conductances via canonical helper.
+        if nx > 1:
+            m = active_mask[:-1, :, :] & active_mask[1:, :, :]
+            if np.any(m):
+                edge_u_parts.append(vox_id_3d[:-1, :, :][m])
+                edge_v_parts.append(vox_id_3d[1:, :, :][m])
+                edge_g_parts.append(
+                    _harmonic_face_conductance(
+                        k_3d[:-1, :, :][m], k_3d[1:, :, :][m], vdx_m, vdx_m, vdy_m * vdz_m
+                    )
+                )
+        if ny > 1:
+            m = active_mask[:, :-1, :] & active_mask[:, 1:, :]
+            if np.any(m):
+                edge_u_parts.append(vox_id_3d[:, :-1, :][m])
+                edge_v_parts.append(vox_id_3d[:, 1:, :][m])
+                edge_g_parts.append(
+                    _harmonic_face_conductance(
+                        k_3d[:, :-1, :][m], k_3d[:, 1:, :][m], vdy_m, vdy_m, vdx_m * vdz_m
+                    )
+                )
+        if nz > 1:
+            m = active_mask[:, :, :-1] & active_mask[:, :, 1:]
+            if np.any(m):
+                edge_u_parts.append(vox_id_3d[:, :, :-1][m])
+                edge_v_parts.append(vox_id_3d[:, :, 1:][m])
+                edge_g_parts.append(
+                    _harmonic_face_conductance(
+                        k_3d[:, :, :-1][m], k_3d[:, :, 1:][m], vdz_m, vdz_m, vdx_m * vdy_m
+                    )
+                )
+
+        # PCB contact patch detection (-z face touching top_z_mm, or +z face touching bottom_z_mm).
+        contact_bot_face = np.zeros((nx, ny, nz), dtype=bool)
+        contact_top_face = np.zeros((nx, ny, nz), dtype=bool)
+        raw_contacts: list[tuple[int, int, int, int, float, float, int]] = []
+        for iz in range(nz):
+            face_z_bot = z0 + iz * vdz_mm
+            face_z_top = z0 + (iz + 1) * vdz_mm
+            hits_top_board = abs(face_z_bot - board_top_z) <= contact_tol_mm
+            hits_bot_board = abs(face_z_top - board_bot_z) <= contact_tol_mm
+            if not (hits_top_board or hits_bot_board):
+                continue
+            for ix in range(nx):
+                vx0 = x0 + ix * vdx_mm
+                vx1 = vx0 + vdx_mm
+                for iy in range(ny):
+                    if not active_mask[ix, iy, iz]:
+                        continue
+                    s_idx = int(owner_3d[ix, iy, iz])
+                    vnode = int(vox_id_3d[ix, iy, iz])
+                    kv = float(k_3d[ix, iy, iz])
+                    if hits_top_board and (iz == 0 or not active_mask[ix, iy, iz - 1]):
+                        ov = _voxel_pcb_cell_overlaps(
+                            vx0,
+                            vx1,
+                            y0 + iy * vdy_mm,
+                            y0 + (iy + 1) * vdy_mm,
+                            x_edges,
+                            y_edges,
+                            board_area_fraction,
+                        )
+                        if ov:
+                            contact_bot_face[ix, iy, iz] = True
+                            spec_layer.setdefault(s_idx, layer_names[0])
+                            for r, c, area_m2 in ov:
+                                top_covered[r, c] += area_m2
+                                raw_contacts.append(
+                                    (s_idx, vnode, int(node_id[0, r, c]), 0, area_m2, kv, 1)
+                                )
+                    if hits_bot_board and (iz == nz - 1 or not active_mask[ix, iy, iz + 1]):
+                        ov = _voxel_pcb_cell_overlaps(
+                            vx0,
+                            vx1,
+                            y0 + iy * vdy_mm,
+                            y0 + (iy + 1) * vdy_mm,
+                            x_edges,
+                            y_edges,
+                            board_area_fraction,
+                        )
+                        if ov:
+                            contact_top_face[ix, iy, iz] = True
+                            bot_li = n_layers - 1
+                            spec_layer.setdefault(s_idx, layer_names[bot_li])
+                            for r, c, area_m2 in ov:
+                                bot_covered[r, c] += area_m2
+                                raw_contacts.append(
+                                    (s_idx, vnode, int(node_id[bot_li, r, c]), bot_li, area_m2, kv, 0)
+                                )
+
+        if raw_contacts:
+            area_by_spec: dict[int, float] = {}
+            for s_idx, _, _, _, area_m2, _, _ in raw_contacts:
+                area_by_spec[s_idx] = area_by_spec.get(s_idx, 0.0) + area_m2
+            cu_list: list[int] = []
+            cv_list: list[int] = []
+            cg_list: list[float] = []
+            for s_idx, vnode, pnode, _li, area_m2, kv, _is_top in raw_contacts:
+                iface = coerce_thermal_interface(specs[s_idx].tim)
+                r_half_area = 0.5 * vdz_m / max(kv, 1.0e-30)
+                a_tot = area_by_spec.get(s_idx, area_m2)
+                g_val = float(
+                    interface_conductance_w_per_k(
+                        area_m2,
+                        iface,
+                        half_cell_resistance_m2k_per_w=r_half_area,
+                        total_contact_area_m2=a_tot,
+                    )
+                )
+                cu_list.append(vnode)
+                cv_list.append(pnode)
+                cg_list.append(g_val)
+                spec_contact_vox[s_idx].append(vnode)
+                spec_contact_pcb[s_idx].append(pnode)
+                spec_contact_g[s_idx].append(g_val)
+                spec_contact_area[s_idx].append(area_m2)
+            edge_u_parts.append(np.asarray(cu_list, dtype=np.int64))
+            edge_v_parts.append(np.asarray(cv_list, dtype=np.int64))
+            edge_g_parts.append(np.asarray(cg_list, dtype=np.float64))
+
+        def _add_exposed(
+            face_mask: np.ndarray,
+            area_m2: float,
+            ds_m: float,
+            orient_code: int,
+            *,
+            _adiab: np.ndarray = adiab_3d,
+            _vox_id: np.ndarray = vox_id_3d,
+            _k: np.ndarray = k_3d,
+            _emis: np.ndarray = emis_3d,
+            _owner: np.ndarray = owner_3d,
+        ) -> None:
+            m = face_mask & (~_adiab)
+            if not np.any(m):
+                return
+            nodes = _vox_id[m]
+            ks = _k[m]
+            emis = _emis[m]
+            s_ids = _owner[m]
+            ext_nodes_parts.append(nodes)
+            ext_area_parts.append(np.full(nodes.size, area_m2, dtype=np.float64))
+            ext_hres_parts.append(0.5 * ds_m / np.maximum(ks, 1.0e-12))
+            ext_orient_parts.append(np.full(nodes.size, orient_code, dtype=np.int8))
+            ext_emis_parts.append(emis)
+            ext_spec_parts.append(s_ids)
+            for sid in np.unique(s_ids):
+                spec_ext_area_m2[int(sid)] += float(np.count_nonzero(s_ids == sid)) * area_m2
+
+        exp_mx = active_mask.copy()
+        exp_mx[1:, :, :] &= ~active_mask[:-1, :, :]
+        _add_exposed(exp_mx, vdy_m * vdz_m, vdx_m, FACE_ORIENT_VERTICAL)
+
+        exp_px = active_mask.copy()
+        exp_px[:-1, :, :] &= ~active_mask[1:, :, :]
+        _add_exposed(exp_px, vdy_m * vdz_m, vdx_m, FACE_ORIENT_VERTICAL)
+
+        exp_my = active_mask.copy()
+        exp_my[:, 1:, :] &= ~active_mask[:, :-1, :]
+        _add_exposed(exp_my, vdx_m * vdz_m, vdy_m, FACE_ORIENT_VERTICAL)
+
+        exp_py = active_mask.copy()
+        exp_py[:, :-1, :] &= ~active_mask[:, 1:, :]
+        _add_exposed(exp_py, vdx_m * vdz_m, vdy_m, FACE_ORIENT_VERTICAL)
+
+        exp_mz = active_mask.copy()
+        exp_mz[:, :, 1:] &= ~active_mask[:, :, :-1]
+        exp_mz &= ~contact_bot_face
+        _add_exposed(exp_mz, vdx_m * vdy_m, vdz_m, FACE_ORIENT_DOWN)
+
+        exp_pz = active_mask.copy()
+        exp_pz[:, :, :-1] &= ~active_mask[:, :, 1:]
+        exp_pz &= ~contact_top_face
+        _add_exposed(exp_pz, vdx_m * vdy_m, vdz_m, FACE_ORIENT_UP)
+
+        next_node += n_act
+
+    devices: list[Solid3DDeviceRecord] = []
+    for s_idx in sorted(valid_spec_indices):
+        spec = specs[s_idx]
+        v_nodes = (
+            np.concatenate(spec_vox_nodes[s_idx])
+            if spec_vox_nodes[s_idx]
+            else np.zeros(0, dtype=np.int64)
+        )
+        if v_nodes.size == 0:
+            if spec.refdes:
+                fallback_refs.add(spec.refdes)
+            continue
+        d_nodes = (
+            np.concatenate(spec_die_nodes[s_idx])
+            if spec_die_nodes[s_idx]
+            else np.zeros(0, dtype=np.int64)
+        )
+        top_nodes = (
+            np.concatenate(spec_top_z_nodes[s_idx])
+            if spec_top_z_nodes[s_idx]
+            else np.zeros(0, dtype=np.int64)
+        )
+
+        if spec.heat_injection_mode == "top_layer" and top_nodes.size > 0:
+            h_nodes = top_nodes
+        elif spec.heat_injection_mode == "die_or_body" and d_nodes.size > 0:
+            h_nodes = d_nodes
+        else:
+            h_nodes = v_nodes
+        h_weights = np.full(h_nodes.size, 1.0 / float(h_nodes.size), dtype=np.float64)
+
+        devices.append(
+            Solid3DDeviceRecord(
+                spec_idx=s_idx,
+                refdes=spec.refdes or f"SOLID3D_{s_idx + 1}",
+                layer=spec_layer.get(s_idx, layer_names[0]),
+                power_w=float(spec.power_w),
+                tj_max_c=float(spec.tj_max_c) if spec.tj_max_c is not None else None,
+                solid_names=tuple(s.name or f"solid_{s.solid_id}" for s in spec.solids),
+                voxel_nodes=v_nodes,
+                die_nodes=d_nodes,
+                heat_nodes=h_nodes,
+                heat_weights=h_weights,
+                contact_vox_nodes=np.asarray(spec_contact_vox[s_idx], dtype=np.int64),
+                contact_pcb_nodes=np.asarray(spec_contact_pcb[s_idx], dtype=np.int64),
+                contact_conductances=np.asarray(spec_contact_g[s_idx], dtype=np.float64),
+                contact_areas_m2=np.asarray(spec_contact_area[s_idx], dtype=np.float64),
+                exterior_area_mm2=spec_ext_area_m2[s_idx] * 1.0e6,
+                warnings=tuple(spec_warnings[s_idx]),
+                centers_mm=np.vstack(spec_vox_centers[s_idx]),
+                sizes_mm=np.vstack(spec_vox_sizes[s_idx]),
+                volumes_m3=np.concatenate(spec_vox_vols[s_idx]),
+                heat_capacity_j_per_k=spec_vox_caps[s_idx],
+            )
+        )
+
+    n_voxels = next_node - int(start_node_idx)
+    return Assembled3DVoxelNetwork(
+        start_node_idx=int(start_node_idx),
+        n_voxels=n_voxels,
+        edge_u=np.concatenate(edge_u_parts) if edge_u_parts else np.zeros(0, dtype=np.int64),
+        edge_v=np.concatenate(edge_v_parts) if edge_v_parts else np.zeros(0, dtype=np.int64),
+        edge_g=np.concatenate(edge_g_parts) if edge_g_parts else np.zeros(0, dtype=np.float64),
+        voxel_cap_j_per_k=np.concatenate(cap_parts) if cap_parts else np.zeros(0, dtype=np.float64),
+        ext_nodes=np.concatenate(ext_nodes_parts) if ext_nodes_parts else np.zeros(0, dtype=np.int64),
+        ext_area_m2=np.concatenate(ext_area_parts) if ext_area_parts else np.zeros(0, dtype=np.float64),
+        ext_half_res_m2k_per_w=np.concatenate(ext_hres_parts) if ext_hres_parts else np.zeros(0, dtype=np.float64),
+        ext_orient=np.concatenate(ext_orient_parts) if ext_orient_parts else np.zeros(0, dtype=np.int8),
+        ext_emissivity=np.concatenate(ext_emis_parts) if ext_emis_parts else np.zeros(0, dtype=np.float64),
+        ext_spec_idx=np.concatenate(ext_spec_parts) if ext_spec_parts else np.zeros(0, dtype=np.int32),
+        top_covered_area_m2=top_covered,
+        bot_covered_area_m2=bot_covered,
+        devices=tuple(devices),
+        fallback_refdes=frozenset(fallback_refs),
+        warnings=warnings,
+    )
+
+
+def assemble_unified_3d_solids(
+    solids_3d: Sequence[ThermalSolid3DSpec],
+    clustered_specs: Sequence[Solid3DThermalSpec],
+    *,
+    start_node_idx: int,
+    x_coords_mm: np.ndarray,
+    y_coords_mm: np.ndarray,
+    dx_mm: float,
+    dy_mm: float,
+    layer_names: tuple[str, ...],
+    layer_z_mm: tuple[float, ...],
+    node_id_grid: np.ndarray,
+    board_area_fraction: np.ndarray | None,
+    foil: Mapping[int, Any],
+    fragment_start: Mapping[int, int],
+    junction_specs: Sequence[Any],
+    junction_footprints_mm: Mapping[str, tuple[float, float, float, float]],
+    air_gaps: Sequence[AirGapSpec] = (),
+    ambient_temp_c: float = 25.0,
+    board_surface_3d: BoardSurface3D | None = None,
+    max_solid_voxels: int = DEFAULT_MAX_SOLID_VOXELS,
+    contact_tol_mm: float = DEFAULT_CONTACT_TOL_MM,
+    max_voxels_per_solid: int = DEFAULT_MAX_VOXELS_PER_SOLID,
+    max_total_voxels: int = DEFAULT_MAX_TOTAL_VOXELS,
+) -> Unified3DSolidAssembly:
+    """Assemble all parametric, AMR, and clustered CAD 3D solids into one unified CSR system."""
+    ny, nx = len(y_coords_mm), len(x_coords_mm)
+    n_layers = len(layer_names)
+    top_covered_m2 = np.zeros((ny, nx), dtype=np.float64)
+    bot_covered_m2 = np.zeros((ny, nx), dtype=np.float64)
+
+    solid_meshes_list: list[VoxelSolidMesh] = []
+    solid_node_offsets_list: list[int] = []
+    cur_node = int(start_node_idx)
+
+    if solids_3d:
+        remaining_budget = int(max_solid_voxels)
+        if remaining_budget < 1:
+            raise ValueError("max_solid_voxels must be positive.")
+        seen_solid_names: set[str] = set()
+        for idx_s, s_spec in enumerate(solids_3d):
+            if s_spec.name in seen_solid_names:
+                raise ValueError(f"Duplicate 3D solid name {s_spec.name!r}.")
+            seen_solid_names.add(s_spec.name)
+            n_left = len(solids_3d) - idx_s
+            per_solid_budget = (
+                min(int(s_spec.max_voxels), remaining_budget)
+                if s_spec.max_voxels is not None
+                else max(1, remaining_budget // n_left)
+            )
+            mesh_s = voxelize_solid_spec(s_spec, max_voxels=per_solid_budget)
+            if mesh_s.n_cells > remaining_budget:
+                raise ValueError(
+                    f"Total 3D solid voxels exceed max_solid_voxels={max_solid_voxels}."
+                )
+            remaining_budget -= mesh_s.n_cells
+            solid_meshes_list.append(mesh_s)
+            solid_node_offsets_list.append(cur_node)
+            cur_node += mesh_s.n_cells
+
+    clustered_net: Assembled3DVoxelNetwork | None = None
+    if clustered_specs:
+        clustered_net = assemble_3d_voxel_network(
+            clustered_specs,
+            start_node_idx=cur_node,
+            x_coords_mm=x_coords_mm,
+            y_coords_mm=y_coords_mm,
+            dx_mm=dx_mm,
+            dy_mm=dy_mm,
+            layer_names=layer_names,
+            layer_z_mm=layer_z_mm,
+            node_id=node_id_grid,
+            board_area_fraction=board_area_fraction,
+            board_surface_3d=board_surface_3d,
+            contact_tol_mm=contact_tol_mm,
+            max_voxels_per_solid=max_voxels_per_solid,
+            max_total_voxels=max_total_voxels,
+        )
+        cur_node += clustered_net.n_voxels
+
+    n_voxels = cur_node - int(start_node_idx)
+    n_total_after = cur_node
+
+    edge_u_parts: list[np.ndarray] = []
+    edge_v_parts: list[np.ndarray] = []
+    edge_g_parts: list[np.ndarray] = []
+
+    ext_nodes_parts: list[np.ndarray] = []
+    ext_area_parts: list[np.ndarray] = []
+    ext_orient_parts: list[np.ndarray] = []
+    ext_rhalf_parts: list[np.ndarray] = []
+    ext_eps_parts: list[np.ndarray] = []
+    ext_hov_parts: list[np.ndarray] = []
+    ext_sidx_parts: list[np.ndarray] = []
+
+    fix_nodes_parts: list[np.ndarray] = []
+    fix_g_parts: list[np.ndarray] = []
+    fix_t_parts: list[np.ndarray] = []
+    fix_sidx_parts: list[np.ndarray] = []
+
+    patch_rhs_w: np.ndarray | None = None
+    heat_cap_j_per_k: np.ndarray | None = (
+        np.zeros(n_total_after, dtype=np.float64) if n_voxels > 0 else None
+    )
+    junction_solid_branches: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+
+    if solid_meshes_list:
+        patch_rhs_w = np.zeros(n_total_after, dtype=np.float64)
+        meshes_by_name: dict[str, tuple[VoxelSolidMesh, int]] = {}
+        for s_idx, (mesh_s, s_off) in enumerate(
+            zip(solid_meshes_list, solid_node_offsets_list, strict=True)
+        ):
+            meshes_by_name[mesh_s.name] = (mesh_s, s_off)
+            if mesh_s.edge_u.size:
+                edge_u_parts.append(mesh_s.edge_u.astype(np.int64) + s_off)
+                edge_v_parts.append(mesh_s.edge_v.astype(np.int64) + s_off)
+                edge_g_parts.append(mesh_s.edge_g)
+            patch_rhs_w[s_off : s_off + mesh_s.n_cells] = mesh_s.patch_rhs_w
+            assert heat_cap_j_per_k is not None
+            heat_cap_j_per_k[s_off : s_off + mesh_s.n_cells] = (
+                mesh_s.rho_cp_j_per_m3k * mesh_s.volumes_m3
+            )
+
+            cu_pcb, cv_pcb, cg_pcb, cov_m2, tgt_li, pcb_contact_mask = (
+                build_solid_pcb_couplings(
+                    mesh_s,
+                    s_off,
+                    layer_names=layer_names,
+                    layer_z_mm=layer_z_mm,
+                    x_coords_mm=x_coords_mm,
+                    y_coords_mm=y_coords_mm,
+                    dx_mm=dx_mm,
+                    dy_mm=dy_mm,
+                    node_id_grid=node_id_grid,
+                    board_area_fraction=board_area_fraction,
+                    foil=foil,
+                    fragment_start=fragment_start,
+                    board_surface_3d=board_surface_3d,
+                )
+            )
+            if cu_pcb.size:
+                edge_u_parts.append(cu_pcb.astype(np.int64))
+                edge_v_parts.append(cv_pcb.astype(np.int64))
+                edge_g_parts.append(cg_pcb)
+                if tgt_li == 0:
+                    top_covered_m2 += cov_m2
+                elif tgt_li == n_layers - 1:
+                    bot_covered_m2 += cov_m2
+
+            cu_j, cv_j, cg_j, j_branches, j_contact_mask = build_solid_junction_couplings(
+                mesh_s,
+                s_off,
+                junction_specs=junction_specs,
+                junction_footprints_mm=junction_footprints_mm,
+            )
+            if cu_j.size:
+                edge_u_parts.append(cu_j.astype(np.int64))
+                edge_v_parts.append(cv_j.astype(np.int64))
+                edge_g_parts.append(cg_j)
+                for j_nid, (sn_arr, sg_arr) in j_branches.items():
+                    if j_nid in junction_solid_branches:
+                        prev_n, prev_g = junction_solid_branches[j_nid]
+                        junction_solid_branches[j_nid] = (
+                            np.concatenate((prev_n, sn_arr)),
+                            np.concatenate((prev_g, sg_arr)),
+                        )
+                    else:
+                        junction_solid_branches[j_nid] = (sn_arr, sg_arr)
+
+            keep_ext = ~(pcb_contact_mask | j_contact_mask)
+            if np.any(keep_ext):
+                ext_nodes_parts.append(mesh_s.ext_cell_ids[keep_ext].astype(np.int32) + s_off)
+                ext_area_parts.append(mesh_s.ext_area_m2[keep_ext])
+                ext_orient_parts.append(mesh_s.ext_orient[keep_ext])
+                ext_rhalf_parts.append(mesh_s.ext_r_half_m2k_per_w[keep_ext])
+                ext_eps_parts.append(mesh_s.ext_emissivity[keep_ext])
+                ext_hov_parts.append(mesh_s.ext_h_override[keep_ext])
+                ext_sidx_parts.append(
+                    np.full(int(np.count_nonzero(keep_ext)), s_idx, dtype=np.int32)
+                )
+
+            if mesh_s.fixed_cell_ids.size:
+                fix_nodes_parts.append(mesh_s.fixed_cell_ids.astype(np.int32) + s_off)
+                fix_g_parts.append(mesh_s.fixed_g_w_per_k)
+                fix_t_parts.append(mesh_s.fixed_temp_c)
+                fix_sidx_parts.append(
+                    np.full(mesh_s.fixed_cell_ids.size, s_idx, dtype=np.int32)
+                )
+
+        if air_gaps:
+            gu_ag, gv_ag, gg_ag = build_air_gap_couplings(
+                air_gaps, meshes_by_name, ambient_temp_c=float(ambient_temp_c)
+            )
+            if gu_ag.size:
+                edge_u_parts.append(gu_ag.astype(np.int64))
+                edge_v_parts.append(gv_ag.astype(np.int64))
+                edge_g_parts.append(gg_ag)
+
+    solid_devices: tuple[Solid3DDeviceRecord, ...] = ()
+    warnings_out: tuple[str, ...] = ()
+    if clustered_net is not None:
+        solid_devices = clustered_net.devices
+        warnings_out = tuple(clustered_net.warnings)
+        if clustered_net.n_voxels > 0:
+            if clustered_net.edge_u.size > 0:
+                edge_u_parts.append(clustered_net.edge_u)
+                edge_v_parts.append(clustered_net.edge_v)
+                edge_g_parts.append(clustered_net.edge_g)
+            assert heat_cap_j_per_k is not None
+            c0 = clustered_net.start_node_idx
+            c1 = c0 + clustered_net.n_voxels
+            heat_cap_j_per_k[c0:c1] = clustered_net.voxel_cap_j_per_k
+            top_covered_m2 += clustered_net.top_covered_area_m2
+            bot_covered_m2 += clustered_net.bot_covered_area_m2
+
+            if clustered_net.ext_nodes.size > 0:
+                n_meshes = len(solid_meshes_list)
+                spec_to_unified = {
+                    dev.spec_idx: n_meshes + d_idx
+                    for d_idx, dev in enumerate(solid_devices)
+                }
+                mapped_sidx = np.array(
+                    [spec_to_unified[int(sid)] for sid in clustered_net.ext_spec_idx],
+                    dtype=np.int32,
+                )
+                ext_nodes_parts.append(clustered_net.ext_nodes.astype(np.int32))
+                ext_area_parts.append(clustered_net.ext_area_m2)
+                ext_orient_parts.append(clustered_net.ext_orient)
+                ext_rhalf_parts.append(clustered_net.ext_half_res_m2k_per_w)
+                ext_eps_parts.append(clustered_net.ext_emissivity)
+                ext_hov_parts.append(
+                    np.full(clustered_net.ext_nodes.size, math.nan, dtype=np.float64)
+                )
+                ext_sidx_parts.append(mapped_sidx)
+
+    return Unified3DSolidAssembly(
+        start_node_idx=int(start_node_idx),
+        n_voxels=n_voxels,
+        solid_meshes=tuple(solid_meshes_list),
+        solid_node_offsets=tuple(solid_node_offsets_list),
+        solid_devices=solid_devices,
+        edge_u=np.concatenate(edge_u_parts) if edge_u_parts else np.zeros(0, dtype=np.int64),
+        edge_v=np.concatenate(edge_v_parts) if edge_v_parts else np.zeros(0, dtype=np.int64),
+        edge_g=np.concatenate(edge_g_parts) if edge_g_parts else np.zeros(0, dtype=np.float64),
+        ext_nodes=np.concatenate(ext_nodes_parts) if ext_nodes_parts else np.zeros(0, dtype=np.int32),
+        ext_area_m2=np.concatenate(ext_area_parts) if ext_area_parts else np.zeros(0, dtype=np.float64),
+        ext_orient=np.concatenate(ext_orient_parts) if ext_orient_parts else np.zeros(0, dtype=np.int8),
+        ext_r_half=np.concatenate(ext_rhalf_parts) if ext_rhalf_parts else np.zeros(0, dtype=np.float64),
+        ext_emissivity=np.concatenate(ext_eps_parts) if ext_eps_parts else np.zeros(0, dtype=np.float64),
+        ext_h_override=np.concatenate(ext_hov_parts) if ext_hov_parts else np.zeros(0, dtype=np.float64),
+        ext_solid_idx=np.concatenate(ext_sidx_parts) if ext_sidx_parts else np.zeros(0, dtype=np.int32),
+        fixed_nodes=np.concatenate(fix_nodes_parts) if fix_nodes_parts else np.zeros(0, dtype=np.int32),
+        fixed_g=np.concatenate(fix_g_parts) if fix_g_parts else np.zeros(0, dtype=np.float64),
+        fixed_temp_c=np.concatenate(fix_t_parts) if fix_t_parts else np.zeros(0, dtype=np.float64),
+        fixed_solid_idx=np.concatenate(fix_sidx_parts) if fix_sidx_parts else np.zeros(0, dtype=np.int32),
+        patch_rhs_w=patch_rhs_w,
+        heat_cap_j_per_k=heat_cap_j_per_k,
+        junction_solid_branches=junction_solid_branches,
+        top_covered_area_m2=top_covered_m2,
+        bot_covered_area_m2=bot_covered_m2,
+        warnings=warnings_out,
+    )
+
+
 __all__ = [
     "AirGapSpec",
+    "Assembled3DVoxelNetwork",
+    "DEFAULT_CONTACT_TOL_MM",
     "DEFAULT_MAX_SOLID_VOXELS",
+    "DEFAULT_MAX_TOTAL_VOXELS",
+    "DEFAULT_MAX_VOXELS_PER_SOLID",
     "FACE_ORIENT_DOWN",
     "FACE_ORIENT_UP",
     "FACE_ORIENT_VERTICAL",
     "K_AIR_300K_W_PER_MK",
     "K_ALUMINUM_W_PER_MK",
     "K_COPPER_W_PER_MK",
+    "MeshSolid3DThermalResult",
     "RHO_CP_ALUMINUM_J_PER_M3K",
     "RHO_CP_COPPER_J_PER_M3K",
     "RHO_CP_PACKAGE_J_PER_M3K",
     "RHO_CP_STEEL_J_PER_M3K",
     "SOLID_MATERIAL_PRESETS",
+    "Solid3DDeviceRecord",
     "Solid3DThermalResult",
+    "Solid3DThermalSpec",
     "SolidHeatPatch",
     "SolidMaterialProps",
     "ThermalInterfaceSpec",
     "ThermalSolid3DSpec",
+    "TimInterfaceSpec",
+    "Unified3DSolidAssembly",
     "VoxelSolidMesh",
+    "assemble_3d_voxel_network",
+    "assemble_unified_3d_solids",
     "build_air_gap_couplings",
     "build_parametric_heatsink_solid",
     "build_solid_junction_couplings",
     "build_solid_pcb_couplings",
+    "coerce_thermal_interface",
     "interface_conductance_w_per_k",
     "resolve_solid_material",
     "voxelize_solid_spec",
