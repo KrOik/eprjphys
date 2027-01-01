@@ -2,18 +2,15 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping
 from typing import Any
 
+from eprjphys.core.payload import quantize_float
 from eprjphys.report.rule_catalog import get_rule
 
 
 def _q(val: float | None, decimals: int = 4) -> float | None:
-    if val is None or not math.isfinite(val):
-        return None
-    rounded = round(float(val), decimals)
-    return 0.0 if rounded == 0.0 else rounded
+    return quantize_float(val, decimals)
 
 
 def _gate_location_fields(finding: dict[str, Any]) -> dict[str, Any]:

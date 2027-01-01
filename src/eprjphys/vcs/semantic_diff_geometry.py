@@ -66,23 +66,13 @@ _ALPHA_PREFIX_RE = re.compile(r"^[A-Za-z]+")
 _PASSIVE_PREFIXES: frozenset[str] = frozenset(
     {"R", "C", "L", "D", "FB", "TP", "FID", "H", "MH", "RN", "LED", "F"}
 )
-_ZERO_TOL_BY_DECIMALS: dict[int, float] = {d: 0.5 * (10.0 ** (-d)) for d in range(7)}
 _COORD_SCALE: float = float(10**PREC_MM)
 _COORD_LIMIT: float = 1e7 * _COORD_SCALE
 
 
 def _q(val: float | int | None, decimals: int = PREC_MM) -> float:
-    if isinstance(val, (int, float)) and not isinstance(val, bool):
-        fval = float(val)
-        if not math.isfinite(fval):
-            return 0.0
-        tol = _ZERO_TOL_BY_DECIMALS.get(decimals)
-        if tol is None:
-            tol = 0.5 * (10.0 ** (-decimals))
-        if abs(fval) < tol:
-            return 0.0
-        rounded = round(fval, decimals)
-        return 0.0 if rounded == 0.0 else rounded
+    if val is None or isinstance(val, bool):
+        return 0.0
     res = quantize_float(val, decimals)
     return 0.0 if res is None else float(res)
 

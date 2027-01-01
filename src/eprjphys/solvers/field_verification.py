@@ -30,7 +30,6 @@ from eprjphys.solvers.thermal_25d import (
     Thermal25DResult,
     ThermalLayerSpec,
     ThermalMaterialProps,
-    _extract_stackup_layer_thermal_k,
     build_thermal_material_props,
     compute_board_outline_and_edge,
     compute_board_thermal_copper_fill,
@@ -38,6 +37,7 @@ from eprjphys.solvers.thermal_25d import (
     extract_board_end_heat_sinks,
     extract_board_thermal_vias,
     extract_device_heat_sources_from_board,
+    extract_stackup_layer_thermal_k,
     solve_thermal_25d,
 )
 
@@ -286,7 +286,7 @@ def _prepare_thermal_grid_context(
         eff_mats = default_thermal_material_props().with_coatings(board)
     layer_names = tuple(layer.name for layer in cu_layers)
     z_map = copper_layer_z_mm(board, default_board_thickness_mm=default_board_thickness_mm)
-    layer_k = _extract_stackup_layer_thermal_k(board, layer_names, eff_mats)
+    layer_k = extract_stackup_layer_thermal_k(board, layer_names, eff_mats)
     thermal_vias = extract_board_thermal_vias(board) if include_vias else ()
     board_sinks = extract_board_end_heat_sinks(board) if include_connector_sinks else ()
 
