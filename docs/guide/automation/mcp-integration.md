@@ -4,7 +4,7 @@
 
 ## 33.2.1 功能概述 {#功能简介}
 
-**MCP 服务接入** 将 EprjPhys 的物理场求解、板级拓扑、硬件预检、受控改板能力以官方 **MCP v2** 协议暴露给 Claude Code、Codex、Cursor 等兼容客户端。全量目录与统一命令词表对齐，包含 **92 个 MCP 工具**（覆盖 **14 个业务域**）。
+**MCP 服务接入** 将 EprjPhys 的物理场求解、板级拓扑、硬件预检、受控改板能力以官方 **MCP v2** 协议暴露给 Claude Code、Codex、Cursor 等兼容客户端。全量目录与统一命令词表对齐，包含 **102 个 MCP 工具**（覆盖 **14 个业务域**）。
 
 - **配置生成**：通过 `eprjphys kit info` 向标准输出打印纯净的通用 JSON 或 Codex TOML 配置片段。默认通过轻量 `stdio` 隧道复用本机常驻守护进程。
 - **动态发现**：默认会话首次列出 **8 个入口**（`6` 个基础工具加 `2` 个分发入口），完整目录可通过 `/mcp/static` 获取。另有离线三探针配置 `/mcp/pcb-probes` 与无守护进程独立模式 `standalone`。
@@ -46,7 +46,7 @@ eprjphys kit info --codex-config http
 
 ### 33.2.3.2 检索与按需调用工具 {#发现与按需启用动态工具集}
 
-**HTTP 默认使用 8 个入口。** `server.json`、扩展、配置生成器均指向 `http://127.0.0.1:49620/mcp`。默认无需私有会话头、启用工具集或刷新清单。需要全量 `92` 个工具目录时使用 `/mcp/static`，或运行 `eprjphys kit info --mcp-config http --dynamic-toolsets false`。`mcp serve-http --dynamic-toolsets false` 也可把 `/mcp` 切换为全量模式。
+**HTTP 默认使用 8 个入口。** `server.json`、扩展、配置生成器均指向 `http://127.0.0.1:49620/mcp`。默认无需私有会话头、启用工具集或刷新清单。需要全量 `102` 个工具目录时使用 `/mcp/static`，或运行 `eprjphys kit info --mcp-config http --dynamic-toolsets false`。`mcp serve-http --dynamic-toolsets false` 也可把 `/mcp` 切换为全量模式。
 
 **HTTP 与 stdio 共用按需调用方式。** `8` 个默认入口包含：
 
