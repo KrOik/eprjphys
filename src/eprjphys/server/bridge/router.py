@@ -810,7 +810,7 @@ def build_bridge_route_table() -> RouteTable:
         ),
         _get(
             "/api/v1/ci/progress",
-            lambda ctx, req: RouteResult(obs_result=ctx.vcs._handle_ci_progress_get(req.query)),
+            lambda ctx, req: RouteResult(obs_result=ctx.ci._handle_ci_progress_get(req.query)),
             host_exempt=True,
         ),
         _get(
@@ -1326,25 +1326,25 @@ def build_bridge_route_table() -> RouteTable:
             ),
             _post(
                 "/api/v1/ci/run",
-                _make_vcs_ci_handler(lambda ctx, body: ctx.vcs._handle_ci_run(body)),
+                _make_vcs_ci_handler(lambda ctx, body: ctx.ci._handle_ci_run(body)),
                 host_exempt=True,
                 error_profile="vcs",
             ),
             _post(
                 "/api/v1/ci/templates",
-                _make_vcs_ci_handler(lambda ctx, body: ctx.vcs._handle_ci_templates(body)),
+                _make_vcs_ci_handler(lambda ctx, body: ctx.ci._handle_ci_templates(body)),
                 host_exempt=True,
                 error_profile="vcs",
             ),
             _post(
                 "/api/v1/ci/manifest/read",
-                _make_vcs_ci_handler(lambda ctx, body: ctx.vcs._handle_ci_manifest_read(body)),
+                _make_vcs_ci_handler(lambda ctx, body: ctx.ci._handle_ci_manifest_read(body)),
                 host_exempt=True,
                 error_profile="vcs",
             ),
             _post(
                 "/api/v1/ci/manifest/save",
-                _make_vcs_ci_handler(lambda ctx, body: ctx.vcs._handle_ci_manifest_save(body)),
+                _make_vcs_ci_handler(lambda ctx, body: ctx.ci._handle_ci_manifest_save(body)),
                 host_exempt=True,
                 error_profile="vcs",
             ),

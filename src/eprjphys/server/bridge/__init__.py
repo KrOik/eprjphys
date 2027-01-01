@@ -22,6 +22,7 @@ BRIDGE_SUBMODULES: tuple[str, ...] = (
     "handlers_whatif",
     "handlers_gates",
     "handlers_vcs",
+    "handlers_ci",
     "router",
     "handler",
     "server",

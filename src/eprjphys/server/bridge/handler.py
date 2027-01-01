@@ -56,6 +56,7 @@ from .router import BRIDGE_ROUTE_TABLE, HttpMethod, RouteSpec
 
 def _controller_factories() -> dict[str, Any]:
     from .handlers_board import BoardController
+    from .handlers_ci import CiController
     from .handlers_control import ControlController
     from .handlers_gates import GateController
     from .handlers_system import SystemController
@@ -64,6 +65,7 @@ def _controller_factories() -> dict[str, Any]:
 
     return {
         "board": BoardController,
+        "ci": CiController,
         "control": ControlController,
         "gates": GateController,
         "system": SystemController,
