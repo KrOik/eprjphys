@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import time
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ import pytest
 from eprjphys.adapters.kicad_pcb import load_kicad_board, transform_kicad_model_vertices
 from eprjphys.adapters.step_mesh_loader import (
     StepCadExtraRequiredError,
+    _triangulate_planar_polygon,
     load_step_solids,
 )
 from eprjphys.core.ir import BoardGeometry, BoardOutline, Component, Pad, StackupLayer
@@ -995,3 +997,213 @@ def test_obj_bridge_and_transient_and_baseline_invariance() -> None:
     assert np.array_equal(base1.temperature_c, base2.temperature_c)
     assert base1.peak_temp_c == base2.peak_temp_c
     assert base1.solid_3d_results == []
+
+
+# ---------------------------------------------------------------------------
+# 6. Planar polygon ear-clipping correctness, STEP manifold & performance
+# ---------------------------------------------------------------------------
+
+
+def _polygon_area_3d(pts_3d: np.ndarray, normal: np.ndarray) -> float:
+    """Compute unsigned area of a planar 3D polygon via Newell's method."""
+    n_hat = normal / np.linalg.norm(normal)
+    nxt = np.roll(pts_3d, -1, axis=0)
+    return abs(0.5 * float(np.dot(np.cross(pts_3d, nxt).sum(axis=0), n_hat)))
+
+
+def _make_convex_polygon_3d(n: int) -> np.ndarray:
+    angles = np.linspace(0.0, 2.0 * math.pi, n, endpoint=False)
+    return np.column_stack((15.0 * np.cos(angles), 15.0 * np.sin(angles), np.zeros(n)))
+
+
+def _make_concave_filleted_polygon_3d(n: int) -> np.ndarray:
+    angles = np.linspace(0.0, 2.0 * math.pi, n, endpoint=False)
+    radii = np.full(n, 20.0)
+    for center in (n // 8, 3 * n // 8, 5 * n // 8, 7 * n // 8):
+        radii[center % n] = 13.0
+    return np.column_stack((radii * np.cos(angles), radii * np.sin(angles), np.zeros(n)))
+
+
+def _make_thin_c_bracket_polygon_3d(n: int) -> np.ndarray:
+    half = n // 2
+    theta_out = np.linspace(-5.0 * math.pi / 6.0, 5.0 * math.pi / 6.0, half)
+    theta_in = np.linspace(5.0 * math.pi / 6.0, -5.0 * math.pi / 6.0, n - half)
+    r_out = 20.0
+    r_in = 19.2
+    xs = np.concatenate([r_out * np.cos(theta_out), r_in * np.cos(theta_in)])
+    ys = np.concatenate([r_out * np.sin(theta_out), r_in * np.sin(theta_in)])
+    return np.column_stack((xs, ys, np.zeros(n)))
+
+
+def _make_concave_flange_polygon_3d(n: int) -> np.ndarray:
+    angles = np.linspace(0.0, 2.0 * math.pi, n, endpoint=False)
+    radii = np.where(np.arange(n) % 2 == 0, 20.0, 16.0)
+    return np.column_stack((radii * np.cos(angles), radii * np.sin(angles), np.zeros(n)))
+
+
+def _make_collinear_edge_polygon_3d() -> np.ndarray:
+    # L-shaped concave polygon with multiple collinear points along edges
+    pts = [
+        (0.0, 0.0, 0.0),
+        (5.0, 0.0, 0.0),
+        (10.0, 0.0, 0.0),
+        (15.0, 0.0, 0.0),
+        (20.0, 0.0, 0.0),
+        (20.0, 4.0, 0.0),
+        (20.0, 8.0, 0.0),
+        (14.0, 8.0, 0.0),
+        (8.0, 8.0, 0.0),
+        (8.0, 14.0, 0.0),
+        (8.0, 20.0, 0.0),
+        (4.0, 20.0, 0.0),
+        (0.0, 20.0, 0.0),
+        (0.0, 10.0, 0.0),
+    ]
+    return np.asarray(pts, dtype=np.float64)
+
+
+def _assert_valid_triangulation(
+    pts_3d: np.ndarray,
+    expected_normal: np.ndarray,
+    tris: list[tuple[int, int, int]],
+    *,
+    allow_zero_area_tris: bool = False,
+) -> None:
+    n = pts_3d.shape[0]
+    assert len(tris) == n - 2
+    n_hat = expected_normal / np.linalg.norm(expected_normal)
+    signed_area_sum = 0.0
+    for i0, i1, i2 in tris:
+        assert 0 <= i0 < n and 0 <= i1 < n and 0 <= i2 < n
+        assert len({i0, i1, i2}) == 3
+        cross = np.cross(pts_3d[i1] - pts_3d[i0], pts_3d[i2] - pts_3d[i0])
+        signed_area = 0.5 * float(np.dot(cross, n_hat))
+        if allow_zero_area_tris:
+            assert signed_area >= -1e-12
+        else:
+            assert signed_area > 0.0
+        signed_area_sum += signed_area
+    expected_area = _polygon_area_3d(pts_3d, expected_normal)
+    assert math.isclose(signed_area_sum, expected_area, rel_tol=1e-6, abs_tol=1e-9)
+
+
+def _build_step_extruded_prism(pts_2d: np.ndarray, height: float, solid_name: str = "concave_prism") -> bytes:
+    """Build an ISO 10303-21 MANIFOLD_SOLID_BREP prism from a CCW 2D polygon."""
+    n = pts_2d.shape[0]
+    lines = [
+        "ISO-10303-21;",
+        "HEADER;",
+        "FILE_DESCRIPTION(('Concave prism STEP test'),'2;1');",
+        "FILE_NAME('prism.step','2026-01-01T00:00:00',(''),(''),'','','');",
+        "FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF'));",
+        "ENDSEC;",
+        "DATA;",
+    ]
+    cur = 1
+
+    def _add(body: str) -> int:
+        nonlocal cur
+        eid = cur
+        cur += 1
+        lines.append(f"#{eid} = {body};")
+        return eid
+
+    bot_ids = [_add(f"CARTESIAN_POINT('',({float(x)},{float(y)},0.0))") for x, y in pts_2d]
+    top_ids = [_add(f"CARTESIAN_POINT('',({float(x)},{float(y)},{height}))") for x, y in pts_2d]
+
+    face_ids: list[int] = []
+
+    def _add_face(loop_pt_ids: list[int], normal: tuple[float, float, float]) -> None:
+        loop_refs = ",".join(f"#{pid}" for pid in loop_pt_ids)
+        pl_id = _add(f"POLY_LOOP('',({loop_refs}))")
+        fb_id = _add(f"FACE_OUTER_BOUND('',#{pl_id},.T.)")
+        n_dir = _add(f"DIRECTION('',({normal[0]},{normal[1]},{normal[2]}))")
+        ax_id = _add(f"AXIS2_PLACEMENT_3D('',#{loop_pt_ids[0]},#{n_dir},$)")
+        plane_id = _add(f"PLANE('',#{ax_id})")
+        face_ids.append(_add(f"ADVANCED_FACE('',(#{fb_id}),#{plane_id},.T.)"))
+
+    # Bottom face (-z, reversed loop for outward normal) and top face (+z)
+    _add_face(list(reversed(bot_ids)), (0.0, 0.0, -1.0))
+    _add_face(list(top_ids), (0.0, 0.0, 1.0))
+
+    # Side quad faces
+    for k in range(n):
+        k_next = (k + 1) % n
+        dx = float(pts_2d[k_next, 0] - pts_2d[k, 0])
+        dy = float(pts_2d[k_next, 1] - pts_2d[k, 1])
+        length = math.hypot(dx, dy)
+        nx, ny = dy / length, -dx / length
+        _add_face([bot_ids[k], bot_ids[k_next], top_ids[k_next], top_ids[k]], (nx, ny, 0.0))
+
+    shell_id = _add(f"CLOSED_SHELL('',({','.join(f'#{fid}' for fid in face_ids)}))")
+    _add(f"MANIFOLD_SOLID_BREP('{solid_name}',#{shell_id})")
+    lines.extend(["ENDSEC;", "END-ISO-10303-21;"])
+    return "\n".join(lines).encode("utf-8")
+
+
+def test_triangulate_planar_polygon_shapes_winding_and_collinear() -> None:
+    normal_pos = np.array([0.0, 0.0, 1.0])
+    normal_neg = np.array([0.0, 0.0, -1.0])
+
+    # 1. Convex polygon
+    convex_pts = _make_convex_polygon_3d(64)
+    _assert_valid_triangulation(convex_pts, normal_pos, _triangulate_planar_polygon(convex_pts, normal_pos))
+
+    # 2. Concave filleted/notched polygon
+    filleted_pts = _make_concave_filleted_polygon_3d(64)
+    _assert_valid_triangulation(filleted_pts, normal_pos, _triangulate_planar_polygon(filleted_pts, normal_pos))
+
+    # 3. Thin-walled C-bracket
+    c_bracket_pts = _make_thin_c_bracket_polygon_3d(60)
+    _assert_valid_triangulation(c_bracket_pts, normal_pos, _triangulate_planar_polygon(c_bracket_pts, normal_pos))
+
+    # 4. Reversed winding (CW vertices with +Z normal, and CCW vertices with -Z normal)
+    reversed_pts = c_bracket_pts[::-1].copy()
+    _assert_valid_triangulation(reversed_pts, normal_pos, _triangulate_planar_polygon(reversed_pts, normal_pos))
+    _assert_valid_triangulation(c_bracket_pts, normal_neg, _triangulate_planar_polygon(c_bracket_pts, normal_neg))
+
+    # 5. Collinear-edge concave polygon
+    collinear_pts = _make_collinear_edge_polygon_3d()
+    _assert_valid_triangulation(
+        collinear_pts,
+        normal_pos,
+        _triangulate_planar_polygon(collinear_pts, normal_pos),
+        allow_zero_area_tris=True,
+    )
+
+    # 6. Degenerate all-collinear fallback terminates cleanly with n - 2 triangles
+    degen_pts = np.array([[float(i), 0.0, 0.0] for i in range(6)], dtype=np.float64)
+    degen_tris = _triangulate_planar_polygon(degen_pts, normal_pos)
+    assert len(degen_tris) == 4
+
+
+def test_step_loader_concave_c_bracket_prism_is_manifold() -> None:
+    pts_3d = _make_thin_c_bracket_polygon_3d(40)
+    height = 3.5
+    raw = _build_step_extruded_prism(pts_3d[:, :2], height=height, solid_name="c_bracket_al")
+    res = load_step_solids(raw, prefer_ocp=False)
+    assert res.warnings == []
+    assert len(res.solids) == 1
+    solid = res.solids[0]
+    assert solid.is_manifold
+    expected_vol = _polygon_area_3d(pts_3d, np.array([0.0, 0.0, 1.0])) * height
+    assert math.isclose(solid.volume_mm3, expected_vol, rel_tol=1e-5)
+
+
+def test_triangulate_planar_polygon_performance_regression() -> None:
+    normal = np.array([0.0, 0.0, 1.0])
+
+    c_bracket_200 = _make_thin_c_bracket_polygon_3d(200)
+    t0 = time.perf_counter()
+    tris_c = _triangulate_planar_polygon(c_bracket_200, normal)
+    dt_c = time.perf_counter() - t0
+    _assert_valid_triangulation(c_bracket_200, normal, tris_c)
+    assert dt_c < 0.25, f"200-vertex C-bracket triangulation took {dt_c * 1000:.1f} ms"
+
+    flange_1000 = _make_concave_flange_polygon_3d(1000)
+    t1 = time.perf_counter()
+    tris_f = _triangulate_planar_polygon(flange_1000, normal)
+    dt_f = time.perf_counter() - t1
+    _assert_valid_triangulation(flange_1000, normal, tris_f)
+    assert dt_f < 0.25, f"1000-vertex concave flange triangulation took {dt_f * 1000:.1f} ms"
+
