@@ -16,6 +16,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import asdict, replace
 from dataclasses import fields as dataclass_fields
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import eprjphys.pipeline as _pipeline
@@ -1784,6 +1785,7 @@ def _working_revision(
     board_path: str | None,
     *,
     canonical_sha256: str | None = None,
+    allowed_roots: Sequence[Path | str] | None = None,
 ) -> dict[str, Any]:
     """Best-effort `{kind: working, sha: HEAD, dirty}` for a working-copy board.
 
@@ -1793,7 +1795,10 @@ def _working_revision(
     if not repo_root:
         return rev
     with contextlib.suppress(Exception):
-        repo = HardwareRepo(repo_root)
+        from .vcs_helpers import _vcs_validate_repo_root
+
+        validated_root = _vcs_validate_repo_root(repo_root, allowed_roots=allowed_roots)
+        repo = HardwareRepo(validated_root)
         if not repo.is_initialized():
             return rev
         head: dict[str, Any] | None = None
