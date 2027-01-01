@@ -593,3 +593,124 @@ def test_transient_failed_intermediate_step_marks_devices_unverified(
     assert all(row["status"]["verification_status"] == "unverified" for row in res_bal["devices"])
 
 
+def test_handle_power_thermal_solve_excludes_response_detail(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """handle_power_thermal_solve must exclude response_detail from forwarded solver options."""
+    import threading
+
+    from eprjphys.mcp.context import McpRuntimeContext
+    from eprjphys.mcp.middleware import ToolCallContext
+    from eprjphys.mcp.routers import power as power_router
+    from eprjphys.mcp.schemas.power import PowerThermalSolveRequest
+
+    dummy_board_path = tmp_path / "detail_board.eprj"
+    dummy_board_path.write_text("{}", encoding="utf-8")
+
+    forwarded_raws: list[dict] = []
+
+    def fake_run_power_thermal_solve(
+        board_path: Path,
+        data: dict,
+        *,
+        intent_path: Path | None = None,
+        include_fields: bool = False,
+        surface: str = "mcp",
+    ) -> dict:
+        forwarded_raws.append(dict(data))
+        return {"board_name": "DetailBoard", "mode": "steady"}
+
+    monkeypatch.setattr(power_router, "run_power_thermal_solve", fake_run_power_thermal_solve)
+
+    runtime = McpRuntimeContext()
+    for detail in (None, "compact", "standard", "full"):
+        payload: dict = {
+            "board_path": str(dummy_board_path),
+            "dx_mm": 1.0,
+            "ambient_temp_c": 25.0,
+        }
+        if detail is not None:
+            payload["response_detail"] = detail
+        req = PowerThermalSolveRequest.model_validate(payload)
+        call_ctx = ToolCallContext(
+            tool_name="eprjphys_power_thermal_solve",
+            correlation_id=f"corr-{detail or 'default'}",
+            session_id="sess-detail",
+            cancel_event=threading.Event(),
+        )
+        res = power_router.handle_power_thermal_solve(req, runtime, call_ctx)
+        assert res["ok"] is True
+
+    assert len(forwarded_raws) == 4
+    for raw in forwarded_raws:
+        assert "response_detail" not in raw
+        assert raw == {"dx_mm": 1.0, "ambient_temp_c": 25.0}
+
+
+def test_cached_thermal_trial_ignores_response_detail() -> None:
+    """cached_thermal_trial must reuse cached results across omitted, compact, standard, and full response_detail."""
+    from eprjphys.orchestration.thermal_study import cached_thermal_trial
+
+    clear_thermal_study_cache()
+    board = _make_transient_test_board()
+    grid_calls = 0
+
+    def get_grid(dx: float):
+        nonlocal grid_calls
+        grid_calls += 1
+        return BoardDiscretization(board, dx_mm=dx)
+
+    base_req = {
+        "dx_mm": 1.0,
+        "ambient_temp_c": 25.0,
+        "devices": [
+            {
+                "refdes": "U1",
+                "dissipation_w": 1.0,
+                "use_package_model": True,
+                "theta_jb_c_per_w": 15.0,
+                "theta_jc_c_per_w": 10.0,
+                "tj_max_c": 125.0,
+            }
+        ],
+    }
+
+    r_default = cached_thermal_trial(board, base_req, get_grid, geometry_hash="gh-detail-cache")
+    calls_after_first = grid_calls
+    assert calls_after_first >= 1
+
+    r_compact = cached_thermal_trial(
+        board,
+        {**base_req, "response_detail": "compact"},
+        get_grid,
+        geometry_hash="gh-detail-cache",
+    )
+    r_standard = cached_thermal_trial(
+        board,
+        {**base_req, "response_detail": "standard"},
+        get_grid,
+        geometry_hash="gh-detail-cache",
+    )
+    r_full = cached_thermal_trial(
+        board,
+        {**base_req, "response_detail": "full"},
+        get_grid,
+        geometry_hash="gh-detail-cache",
+    )
+
+    assert grid_calls == calls_after_first
+    assert r_compact["peak_temp_c"] == r_default["peak_temp_c"]
+    assert r_standard["peak_temp_c"] == r_default["peak_temp_c"]
+    assert r_full["peak_temp_c"] == r_default["peak_temp_c"]
+
+    # Changing a real thermal parameter must still miss the cache.
+    r_hotter_amb = cached_thermal_trial(
+        board,
+        {**base_req, "ambient_temp_c": 40.0, "response_detail": "full"},
+        get_grid,
+        geometry_hash="gh-detail-cache",
+    )
+    assert grid_calls > calls_after_first
+    assert r_hotter_amb["peak_temp_c"] > r_default["peak_temp_c"]
+
+

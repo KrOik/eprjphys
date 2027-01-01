@@ -467,10 +467,15 @@ def screen_board(
     pulse_ambient_c=25.0,
     pulse_tg_c=135.0,
     pulse_coupled=True,
+    pulse_period_s=None,
+    pulse_count=None,
 ):
     """Infer endpoints from converter topology or accept explicit same-net pad pairs."""
     rise = _positive(rise_c)
-    pulse_enabled = any(v is not None for v in (pulse_current_a, pulse_duration_s, pulse_i2t_a2s))
+    pulse_enabled = any(
+        v is not None
+        for v in (pulse_current_a, pulse_duration_s, pulse_i2t_a2s, pulse_period_s, pulse_count)
+    )
     pulse_wf_global = None
     if pulse_enabled:
         from eprjphys.solvers.pulse_heating import PulseWaveform
@@ -481,10 +486,30 @@ def screen_board(
             pulse_duration_s = _positive(pulse_duration_s)
         if pulse_i2t_a2s is not None:
             pulse_i2t_a2s = _positive(pulse_i2t_a2s)
+        if pulse_period_s is not None:
+            pulse_period_s = _positive(pulse_period_s)
+        if pulse_count is not None:
+            if isinstance(pulse_count, bool):
+                raise ValueError("pulse_count must be an integer >= 1")
+            try:
+                pulse_count = int(pulse_count)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("pulse_count must be an integer >= 1") from exc
+            if pulse_count < 1:
+                raise ValueError("pulse_count must be >= 1")
         if pulse_current_a is not None and pulse_i2t_a2s is not None:
             raise ValueError("specify either pulse_current_a or pulse_i2t_a2s, not both")
         if pulse_current_a is not None and pulse_duration_s is None:
             raise ValueError("pulse_current_a requires pulse_duration_s")
+        if pulse_period_s is not None or pulse_count is not None:
+            if pulse_i2t_a2s is not None:
+                raise ValueError("pulse_period_s / pulse_count cannot be combined with pulse_i2t_a2s")
+            if pulse_duration_s is None:
+                raise ValueError("pulse_period_s / pulse_count require pulse_duration_s")
+            if pulse_count is not None and pulse_count > 1 and pulse_period_s is None:
+                raise ValueError("pulse_count > 1 requires pulse_period_s")
+            if pulse_period_s is not None and pulse_duration_s > pulse_period_s * (1.0 + 1.0e-12):
+                raise ValueError("pulse_duration_s must be <= pulse_period_s")
         pulse_ambient_c = float(pulse_ambient_c)
         pulse_tg_c = float(pulse_tg_c)
         if not math.isfinite(pulse_ambient_c) or not math.isfinite(pulse_tg_c):
@@ -494,7 +519,15 @@ def screen_board(
                 pulse_i2t_a2s, duration_s=pulse_duration_s
             )
         elif pulse_current_a is not None and pulse_duration_s is not None:
-            pulse_wf_global = PulseWaveform.rectangular(pulse_current_a, pulse_duration_s)
+            if pulse_period_s is not None:
+                pulse_wf_global = PulseWaveform.pulse_train(
+                    pulse_current_a,
+                    pulse_duration_s,
+                    period_s=pulse_period_s,
+                    n_pulses=pulse_count or 1,
+                )
+            else:
+                pulse_wf_global = PulseWaveform.rectangular(pulse_current_a, pulse_duration_s)
     if copper_um is not None:
         copper_um = _positive(copper_um)
     thickness = {level.name: copper_um for level in board.copper_layers()} if copper_um else {}
@@ -564,7 +597,15 @@ def screen_board(
 
             wf = pulse_wf_global
             if wf is None and pulse_duration_s is not None and current is not None:
-                wf = PulseWaveform.rectangular(current, pulse_duration_s)
+                if pulse_period_s is not None:
+                    wf = PulseWaveform.pulse_train(
+                        current,
+                        pulse_duration_s,
+                        period_s=pulse_period_s,
+                        n_pulses=pulse_count or 1,
+                    )
+                else:
+                    wf = PulseWaveform.rectangular(current, pulse_duration_s)
             row["pulse_heating"] = _pulse_assess_row(
                 atlas,
                 board,
@@ -972,6 +1013,16 @@ def screen_board(
                 "ambient_temp_c": pulse_ambient_c,
                 "tg_temp_c": pulse_tg_c,
                 "coupled": bool(pulse_coupled),
+                **(
+                    {"pulse_period_s": pulse_period_s}
+                    if pulse_period_s is not None
+                    else {}
+                ),
+                **(
+                    {"pulse_count": pulse_count}
+                    if pulse_count is not None
+                    else {}
+                ),
             },
             "scope": (
                 "Opt-in pulse heating and melting screen. Bypasses steady-state 35 A / 17.5 A / "
