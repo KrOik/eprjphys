@@ -320,6 +320,307 @@ def test_piecewise_uniform_time_grid_structure() -> None:
     assert unique_segments <= 6
 
 
+def _make_closed_box_solid3d(
+    x0: float,
+    y0: float,
+    z0: float,
+    x1: float,
+    y1: float,
+    z1: float,
+    *,
+    name: str = "box",
+    solid_id: int = 0,
+):
+    from eprjphys.solvers.collision_3d import Solid3D, _signed_tetrahedral_volume, check_solid_manifold
+
+    verts = np.array(
+        [
+            [x0, y0, z0],
+            [x1, y0, z0],
+            [x1, y1, z0],
+            [x0, y1, z0],
+            [x0, y0, z1],
+            [x1, y0, z1],
+            [x1, y1, z1],
+            [x0, y1, z1],
+        ],
+        dtype=np.float64,
+    )
+    faces = np.array(
+        [
+            (0, 2, 1), (0, 3, 2),
+            (0, 1, 5), (0, 5, 4),
+            (1, 2, 6), (1, 6, 5),
+            (2, 3, 7), (2, 7, 6),
+            (3, 0, 4), (3, 4, 7),
+            (4, 5, 6), (4, 6, 7),
+        ],
+        dtype=np.int64,
+    )
+    is_mf, _, _ = check_solid_manifold(verts, faces)
+    return Solid3D(
+        solid_id=solid_id,
+        vertices=verts,
+        faces=faces,
+        aabb_min=(x0, y0, z0),
+        aabb_max=(x1, y1, z1),
+        xy_area_mm2=(x1 - x0) * (y1 - y0),
+        signed_volume_mm3=_signed_tetrahedral_volume(verts, faces),
+        name=name,
+        is_manifold=is_mf,
+    )
+
+
+def test_3d_solid_patch_and_voxel_device_waveforms_power_and_margins() -> None:
+    """Transient waveforms & device_power_scale work with solids_3d patches and voxel_network devices."""
+    from eprjphys.solvers.thermal_3d_mesh_voxel import Solid3DThermalSpec, SolidMaterialProps
+    from eprjphys.solvers.thermal_3d_voxel import (
+        RHO_CP_ALUMINUM_J_PER_M3K,
+        SolidHeatPatch,
+        ThermalSolid3DSpec,
+    )
+
+    xs = np.arange(10, dtype=np.float64) * 2.0 + 1.0
+    ys = np.arange(10, dtype=np.float64) * 2.0 + 1.0
+    layers = [ThermalLayerSpec("TopLayer", 35e-6, 0.5, z_mm=0.0)]
+    mats = ThermalMaterialProps(
+        h_conv_top_w_per_m2k=15.0,
+        h_conv_bottom_w_per_m2k=15.0,
+        include_radiation=False,
+        use_temp_dependent_convection=False,
+    )
+    hs = [
+        HeatSourceSpec(
+            "U1",
+            "TopLayer",
+            (4.0, 4.0, 4.0, 4.0),
+            power_w=0.5,
+            theta_jb_c_per_w=10.0,
+            theta_jc_c_per_w=10.0,
+            tj_max_c=100.0,
+        )
+    ]
+    patch_solid = ThermalSolid3DSpec(
+        name="patch_blk",
+        box_mm=(12.0, 2.0, 0.0, 18.0, 8.0, 2.0),
+        k_w_per_mk=150.0,
+        rho_cp_j_per_m3k=RHO_CP_ALUMINUM_J_PER_M3K,
+        heat_patches=(
+            SolidHeatPatch(
+                name="p1",
+                power_w=0.4,
+                box_mm=(13.0, 3.0, 1.5, 17.0, 7.0, 2.0),
+                face="z_max",
+            ),
+        ),
+        voxel_size_mm=(2.0, 2.0, 1.0),
+    )
+    box_v1 = _make_closed_box_solid3d(2.0, 12.0, 0.0, 8.0, 18.0, 2.0, name="v1_body", solid_id=1)
+    box_v2 = _make_closed_box_solid3d(12.0, 12.0, 0.0, 18.0, 18.0, 2.0, name="v2_body", solid_id=2)
+    mat_v = SolidMaterialProps("mold", k_w_per_mk=2.0, rho_cp_j_per_m3k=1.0e6)
+    spec_v1 = Solid3DThermalSpec(
+        solids=(box_v1,),
+        refdes="V1",
+        power_w=2.0,
+        tj_max_c=40.0,
+        material_overrides={"v1_body": mat_v},
+        target_voxel_mm=2.0,
+    )
+    spec_v2 = Solid3DThermalSpec(
+        solids=(box_v2,),
+        refdes="V2",
+        power_w=1.0,
+        tj_max_c=None,
+        material_overrides={"v2_body": mat_v},
+        target_voxel_mm=2.0,
+    )
+
+    model = CachedThermalModel.from_specs(
+        layers,
+        xs,
+        ys,
+        2.0,
+        2.0,
+        heat_sources=hs,
+        materials=mats,
+        solids_3d=(patch_solid,),
+        solid_3d_specs=(spec_v1, spec_v2),
+    )
+
+    waveforms = {
+        "V1": {"type": "step", "t_on_s": 0.2, "on_scale": 2.5, "off_scale": 0.0},
+    }
+    tr = model.solve_transient(
+        duration_s=1.0,
+        n_steps=10,
+        time_grid_mode="uniform",
+        power_scale=0.5,
+        device_waveforms=waveforms,
+        device_power_scale={"V2": 0.2},
+    )
+
+    assert np.all(tr.boundary_converged)
+    # At t=0.1s (step 1): U1=0.25W, V1=0.0W, V2=0.1W, patch=0.2W -> total=0.55W
+    assert tr.device_powers_w["U1"][1] == pytest.approx(0.25)
+    assert tr.device_powers_w["V1"][1] == pytest.approx(0.0)
+    assert tr.device_powers_w["V2"][1] == pytest.approx(0.1)
+    assert tr.total_power_w[1] == pytest.approx(0.55)
+
+    # At t=1.0s (final step): U1=0.25W, V1=2.0*0.5*2.5=2.5W, V2=0.1W, patch=0.2W -> total=3.05W
+    assert tr.device_powers_w["V1"][-1] == pytest.approx(2.5)
+    assert tr.device_powers_w["V2"][-1] == pytest.approx(0.1)
+    assert tr.total_power_w[-1] == pytest.approx(3.05)
+    assert tr.final_result.solid_results["patch_blk"].power_in_w == pytest.approx(0.2)
+    v1_dev_res = next(d for d in tr.final_result.device_results if d.refdes == "V1")
+    assert v1_dev_res.power_w == pytest.approx(2.5)
+
+    # Energy balance on every step
+    for k in range(1, len(tr.times_s)):
+        tol_k = max(1.0e-7, 1.0e-4 * float(tr.total_power_w[k]))
+        assert tr.heat_balance_error_w[k] <= tol_k
+
+    # Margin tracking for voxel_network devices (with and without tj_max_c)
+    assert "V1" in tr.device_worst_margin_c
+    assert tr.device_worst_margin_c["V1"] == pytest.approx(
+        40.0 - tr.device_peak_junction_temp_c["V1"]
+    )
+    assert tr.device_peak_junction_temp_c["V1"] > 40.0
+    assert tr.device_t_reach_tj_max_s["V1"] is not None
+    assert 0.2 <= tr.device_t_reach_tj_max_s["V1"] <= 1.0
+    assert tr.device_worst_margin_c["V2"] is None
+    assert tr.device_t_reach_tj_max_s["V2"] is None
+
+
+def test_default_junction_capacitance_precedence_matches_mapping_branch() -> None:
+    """junction_capacitance_j_per_k=None honors package_capacitance_j_per_k and solid_attached."""
+    from eprjphys.solvers.thermal_3d_voxel import (
+        RHO_CP_ALUMINUM_J_PER_M3K,
+        ThermalSolid3DSpec,
+    )
+    from eprjphys.solvers.thermal_25d import RHO_CP_PACKAGE_J_PER_M3K
+
+    xs = np.arange(10, dtype=np.float64) * 2.0 + 1.0
+    ys = np.arange(10, dtype=np.float64) * 2.0 + 1.0
+    layers = [ThermalLayerSpec("TopLayer", 35e-6, 0.5, z_mm=0.0)]
+    hs = [
+        HeatSourceSpec(
+            "U_EXP",
+            "TopLayer",
+            (4.0, 4.0, 4.0, 4.0),
+            power_w=1.0,
+            theta_jb_c_per_w=10.0,
+            theta_jc_c_per_w=5.0,
+            package_capacitance_j_per_k=0.123,
+        ),
+        HeatSourceSpec(
+            "U_ATT",
+            "TopLayer",
+            (14.0, 4.0, 4.0, 4.0),
+            power_w=1.0,
+            theta_jb_c_per_w=10.0,
+            theta_jc_c_per_w=5.0,
+        ),
+        HeatSourceSpec(
+            "U_DEF",
+            "TopLayer",
+            (10.0, 14.0, 4.0, 4.0),
+            power_w=1.0,
+            theta_jb_c_per_w=10.0,
+            theta_jc_c_per_w=5.0,
+            package_family="QFN",
+        ),
+    ]
+    hs_solid = ThermalSolid3DSpec(
+        name="hs_att",
+        box_mm=(12.0, 2.0, 0.0, 16.0, 6.0, 4.0),
+        k_w_per_mk=200.0,
+        rho_cp_j_per_m3k=RHO_CP_ALUMINUM_J_PER_M3K,
+        attach_junctions=("U_ATT",),
+        voxel_size_mm=(2.0, 2.0, 2.0),
+    )
+    model = CachedThermalModel.from_specs(
+        layers, xs, ys, 2.0, 2.0, heat_sources=hs, solids_3d=(hs_solid,)
+    )
+
+    for use_default in (True, False):
+        cap_none = model._build_node_heat_capacity_j_per_k(
+            junction_capacitance_j_per_k=None,
+            use_default_junction_capacitance=use_default,
+        )
+        cap_map = model._build_node_heat_capacity_j_per_k(
+            junction_capacitance_j_per_k={},
+            use_default_junction_capacitance=use_default,
+        )
+        np.testing.assert_allclose(cap_none, cap_map, rtol=1e-12, atol=1e-15)
+
+        by_ref = {j.refdes: j for j in model.junction_specs}
+        assert cap_none[by_ref["U_EXP"].node_idx] == pytest.approx(0.123)
+        j_att = by_ref["U_ATT"]
+        assert j_att.solid_attached
+        pkg_h_m = min(1.5e-3, 0.35 * math.sqrt(max(j_att.body_area_m2, 1.0e-6)))
+        expected_att = RHO_CP_PACKAGE_J_PER_M3K * j_att.body_area_m2 * pkg_h_m
+        assert cap_none[j_att.node_idx] == pytest.approx(expected_att)
+
+
+def test_array_initial_temp_initializes_solids_3d_and_voxel_network() -> None:
+    """Array initial_temp_c initializes both solids_3d and voxel_network voxels to grid mean."""
+    from eprjphys.solvers.thermal_3d_mesh_voxel import Solid3DThermalSpec, SolidMaterialProps
+    from eprjphys.solvers.thermal_3d_voxel import (
+        RHO_CP_ALUMINUM_J_PER_M3K,
+        ThermalSolid3DSpec,
+    )
+
+    xs = np.arange(8, dtype=np.float64) * 2.0 + 1.0
+    ys = np.arange(8, dtype=np.float64) * 2.0 + 1.0
+    layers = [ThermalLayerSpec("TopLayer", 35e-6, 0.5, z_mm=0.0)]
+    mats = ThermalMaterialProps(
+        h_conv_top_w_per_m2k=10.0,
+        h_conv_bottom_w_per_m2k=10.0,
+        include_radiation=False,
+        use_temp_dependent_convection=False,
+    )
+    solid_blk = ThermalSolid3DSpec(
+        name="blk",
+        box_mm=(2.0, 2.0, 0.0, 6.0, 6.0, 2.0),
+        k_w_per_mk=200.0,
+        rho_cp_j_per_m3k=RHO_CP_ALUMINUM_J_PER_M3K,
+        voxel_size_mm=(2.0, 2.0, 2.0),
+    )
+    box_v1 = _make_closed_box_solid3d(10.0, 10.0, 0.0, 14.0, 14.0, 2.0, name="v1_box", solid_id=1)
+    spec_v1 = Solid3DThermalSpec(
+        solids=(box_v1,),
+        refdes="V1",
+        power_w=0.0,
+        material_overrides={"v1_box": SolidMaterialProps("al", k_w_per_mk=200.0, rho_cp_j_per_m3k=2.4e6)},
+        target_voxel_mm=2.0,
+    )
+    model = CachedThermalModel.from_specs(
+        layers,
+        xs,
+        ys,
+        2.0,
+        2.0,
+        ambient_temp_c=25.0,
+        materials=mats,
+        solids_3d=(solid_blk,),
+        solid_3d_specs=(spec_v1,),
+    )
+
+    t0_arr = np.full((1, 8, 8), 85.0, dtype=np.float64)
+    tr = model.solve_transient(
+        duration_s=0.1,
+        n_steps=2,
+        time_grid_mode="uniform",
+        power_scale=0.0,
+        initial_temp_c=t0_arr,
+    )
+    assert tr.solid_peak_temps_c["blk"][0] == pytest.approx(85.0)
+    assert tr.device_junction_temps_c["V1"][0] == pytest.approx(85.0)
+    # Cooldown from 85 C should remain well above 25 C over 0.1 s
+    assert tr.solid_peak_temps_c["blk"][-1] > 80.0
+    assert tr.device_junction_temps_c["V1"][-1] > 80.0
+
+
 def _make_clamped_test_model(
     *,
     nx: int = 16,
