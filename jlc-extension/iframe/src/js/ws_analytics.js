@@ -815,6 +815,7 @@
     return {
       title: '质量趋势',
       getSubtitle(ctx) {
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return '离线演示模式（只读）';
         if (!ctx.project.connected) return '未连接工程';
         const entries = normalizeLedgerRevisions();
         if (entries.length === 0) return '暂无历史记录';
@@ -825,6 +826,7 @@
         return null;
       },
       renderSecondaryActions(slotEl, ctx) {
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return;
         if (!ctx.project.connected) return;
         /** @type {Partial<typeof state.vcs>} */
         const v = state.vcs || {};
@@ -897,6 +899,15 @@
         }
         /** @type {Partial<typeof state.vcs>} */
         const v = state.vcs || {};
+
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) {
+          panel.innerHTML = EDS.OfflineDemoGuard({
+            workspace: '质量趋势',
+            description: '当前处于离线演示预览模式（只读），质量趋势需要连接本地引擎并关联工程历史记录后才可查看。可返回物理分析继续体验示例板，或连接本地引擎启用完整功能。',
+          });
+          EDS.bindOfflineDemoGuard(panel);
+          return;
+        }
 
         if (!ctx.project.connected) {
           panel.innerHTML = EDS.EmptyState({

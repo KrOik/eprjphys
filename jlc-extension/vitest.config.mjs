@@ -496,6 +496,17 @@ const groups = {
     ],
     mocks: ['downloadTextBlob'],
   },
+  'panel:offline-demo-guard': {
+    files: [
+      'core_utils', 'core_state', 'store', 'core_theme', 'components', 'router',
+      'table_controller', 'vcs_client', 'shell_chrome', 'physics_board',
+      'ws_analytics', 'ws_versions', 'ws_review', 'ws_signoff',
+    ],
+    exports: [
+      'state', 'Bus', 'AppStore', 'EDS', 'Router',
+      'handleOpenBuiltinDemo', 'loadOfflineDemoSnapshot', 'renderContextBar',
+    ],
+  },
 };
 
 function resolveMaxWorkers() {

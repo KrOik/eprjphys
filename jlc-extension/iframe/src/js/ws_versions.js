@@ -1067,6 +1067,9 @@
     }
 
     function hasLoadedBoardOrChanges(ctx) {
+      if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) {
+        return false;
+      }
       /** @type {Partial<typeof state.vcs>} */
       const v = /** @type {any} */ (state.vcs || {});
       return Boolean(
@@ -1123,6 +1126,7 @@
     return {
       title: '版本管理 (Git)',
       getSubtitle(ctx) {
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return '离线演示模式（只读）';
         if (!ctx.project.connected) return '未连接工程';
         if (!ctx.project.initialized) return '尚未初始化版本库';
         const cnt = Array.isArray(state.vcs.commits) ? state.vcs.commits.length : 0;
@@ -1130,11 +1134,13 @@
         return br + ' · ' + cnt + ' 条提交';
       },
       getBadge(ctx) {
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return null;
         if (ctx.lock && ctx.lock.status === 'conflict') return { text: '锁', level: 'fail' };
         if (ctx.revision && ctx.revision.dirty) return { text: '●', level: 'warn', symbolic: true, ariaLabel: '未提交变更' };
         return null;
       },
       getPrimaryAction(ctx) {
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return null;
         /** @type {Partial<typeof state.vcs> & {historyOnly?: boolean}} */
         const v = /** @type {any} */ (state.vcs || {});
         const pcbReady = hasLoadedBoardOrChanges(ctx);
@@ -1171,6 +1177,7 @@
         };
       },
       renderSecondaryActions(slotEl, ctx) {
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return;
         if (!ctx.project.connected && !hasLoadedBoardOrChanges(ctx)) return;
         /** @type {Partial<typeof state.vcs>} */
         const v = /** @type {any} */ (state.vcs || {});
@@ -1200,6 +1207,14 @@
       },
       render(panel, ctx) {
         initBusOnce();
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) {
+          panel.innerHTML = EDS.OfflineDemoGuard({
+            workspace: '版本管理 (Git)',
+            description: '当前处于离线演示预览模式（只读），版本管理与 Git 提交需要连接本地引擎并关联本地工程目录。可返回物理分析继续体验示例板，或连接本地引擎启用完整功能。',
+          });
+          EDS.bindOfflineDemoGuard(panel);
+          return;
+        }
         /** @type {Partial<typeof state.vcs>} */
         const v = /** @type {any} */ (state.vcs || {});
         const pcbReady = hasLoadedBoardOrChanges(ctx);
