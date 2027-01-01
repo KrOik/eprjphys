@@ -95,6 +95,7 @@ def solve_feedback(
             rad_tol_c=5.0e-4,
             rad_max_iter=32,
         )
+        result.joule_power_map_w = np.asarray(watts, dtype=np.float64).copy()
         if include_ground:
             result.ground_joule_power_w = ground_ir.joule_power_w
             result.return_net = ground_net

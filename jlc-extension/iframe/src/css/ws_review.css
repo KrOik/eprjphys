@@ -126,6 +126,12 @@
   width: 56px;
   accent-color: var(--accent);
 }
+.ws-rev-blink-hz {
+  font-size: var(--fs-meta);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
 
 /* Compact Layer Filter & Legend Strip (26px) */
 .ws-rev-filters {

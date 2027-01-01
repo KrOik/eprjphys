@@ -215,6 +215,7 @@ def run_signal_coverage(
 def run_remedy_stitch(
     board_or_path,
     *,
+    pcb_index=None,
     steps=("pad", "power", "return", "ground"),
     with_physics=False,
     power_scope="all",
@@ -250,7 +251,7 @@ def run_remedy_stitch(
 
     started = perf_counter()
     _stitch_outputs(board_or_path, out_json, out_html)
-    board = _ensure_board(board_or_path)
+    board = _ensure_board(board_or_path, pcb_index=pcb_index)
     if intent_path:
         intent = load_power_intent(Path(intent_path))
     stitch_advance("init", "读取铺铜和过孔")
@@ -451,11 +452,34 @@ def run_remedy_stitch(
                 if root.name.lower() == "pcb":
                     root = root.parent
             elif source.is_dir() or source.suffix.lower() == ".eprj3":
-                targets = sorted(root.rglob("*.epcb2"))
-                if len(targets) != 1:
-                    raise ValueError("Select one .epcb2 when applying in a multi-board project")
-                target = targets[0]
+                from eprjphys.adapters.jlc_eprj3 import _is_jlc_zip_file
+                from eprjphys.adapters.pcb_documents import pcb_documents
+
+                if source.is_file() and _is_jlc_zip_file(source):
+                    if len(pcb_documents(source)) > 1:
+                        raise ValueError("Select one .epcb2 when applying in a multi-board project")
+                    target = source
+                elif pcb_index is not None:
+                    docs = pcb_documents(root)
+                    selected = docs[pcb_index - 1]
+                    candidate = (root / selected.member).resolve() if selected.member else None
+                    if (
+                        candidate is None
+                        or candidate.suffix.lower() != ".epcb2"
+                        or not candidate.is_file()
+                    ):
+                        raise ValueError("Select one .epcb2 when applying in a multi-board project")
+                    target = candidate
+                else:
+                    targets = sorted(root.rglob("*.epcb2"))
+                    if len(targets) != 1:
+                        raise ValueError("Select one .epcb2 when applying in a multi-board project")
+                    target = targets[0]
             else:
+                from eprjphys.adapters.pcb_documents import pcb_documents
+
+                if len(pcb_documents(source)) > 1:
+                    raise ValueError("Select one .epcb2 when applying in a multi-board project")
                 target = source
             if target.suffix.lower() == ".epcb2" and (
                 source.is_dir() or source.suffix.lower() != ".eprj3"

@@ -5,6 +5,8 @@ from __future__ import annotations
 import errno
 import hashlib
 import json
+import os
+import stat
 import threading
 from collections import Counter, OrderedDict
 from collections.abc import Callable
@@ -50,13 +52,71 @@ _MAX_REPLY_BYTES = 512 * 1024
 _MAX_SAVED_BYTES = 1536 * 1024
 _MAX_DC_PORTS = 256
 _MAX_PORT_BYTES = 256 * 1024
+_MAX_FILE_STAMPS = 128
 _COUNTERS = Counter()
 _STATS_LOCK = threading.Lock()
+_FILE_STAMP_LOCK = threading.Lock()
+_FILE_STAMPS: OrderedDict[tuple[str, str], tuple[tuple, bytes]] = OrderedDict()
 
 
 def _count(key):
     with _STATS_LOCK:
         _COUNTERS[key] += 1
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _file_stamp_meta(path: Path) -> tuple | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    if _is_windows():
+        from eprjphys.core.vault_crypto import MAGIC_EPV1, NONCE_LEN, TAG_LEN
+
+        header_len = len(MAGIC_EPV1) + NONCE_LEN + TAG_LEN
+        if st.st_size < header_len:
+            return None
+        try:
+            with path.open("rb") as stream:
+                header = stream.read(header_len)
+        except OSError:
+            return None
+        if len(header) != header_len or not header.startswith(MAGIC_EPV1):
+            return None
+        return (st.st_size, st.st_mtime_ns, header)
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _file_digest(path: Path, key_fingerprint: str) -> bytes:
+    from eprjphys.vcs.archive import compute_file_sha256
+
+    cache_key = (os.path.realpath(path), key_fingerprint)
+    meta = _file_stamp_meta(path)
+    if meta is not None:
+        with _FILE_STAMP_LOCK:
+            cached = _FILE_STAMPS.get(cache_key)
+            if cached is not None and cached[0] == meta:
+                _FILE_STAMPS.move_to_end(cache_key)
+                return cached[1]
+    try:
+        # Authenticate EPV1 and monitor its content, never its randomized envelope.
+        digest = bytes.fromhex(compute_file_sha256(path))
+    except Exception:
+        with _FILE_STAMP_LOCK:
+            _FILE_STAMPS.pop(cache_key, None)
+        raise
+    if meta is not None and _file_stamp_meta(path) == meta:
+        with _FILE_STAMP_LOCK:
+            _FILE_STAMPS[cache_key] = (meta, digest)
+            _FILE_STAMPS.move_to_end(cache_key)
+            while len(_FILE_STAMPS) > _MAX_FILE_STAMPS:
+                _FILE_STAMPS.popitem(last=False)
+    return digest
 
 
 def _source_stamp(path: Path) -> bytes:
@@ -73,14 +133,13 @@ def _source_stamp(path: Path) -> bytes:
     else:
         sources = [path]
     from eprjphys.core.vault_crypto import vault_key_fingerprint
-    from eprjphys.vcs.archive import compute_file_sha256
 
-    stamp = hashlib.sha256(vault_key_fingerprint().encode())
+    fingerprint = vault_key_fingerprint()
+    stamp = hashlib.sha256(fingerprint.encode())
     for part in sources:
         stamp.update(str(part).encode("utf8"))
         stamp.update(b"\x00")
-        # Authenticate EPV1 and monitor its content, never its randomized envelope.
-        stamp.update(bytes.fromhex(compute_file_sha256(part)))
+        stamp.update(_file_digest(part, fingerprint))
     return stamp.digest()
 
 
@@ -452,5 +511,7 @@ def cache_info() -> dict:
 def clear_projects() -> None:
     _snapshot.cache_clear()
     _documents.cache_clear()
+    with _FILE_STAMP_LOCK:
+        _FILE_STAMPS.clear()
     with _STATS_LOCK:
         _COUNTERS.clear()
