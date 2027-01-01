@@ -20,6 +20,8 @@ import pytest
 
 from eprjphys.server.http_bridge import BridgeServer
 
+pytestmark = pytest.mark.integration
+
 _CMOS_IBS = """
 [IBIS Ver] 7.2
 [File Name] w43_cmos.ibs

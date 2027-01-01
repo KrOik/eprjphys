@@ -453,11 +453,29 @@ body.wb-standard .ws-rev-adv-only {
   top: var(--sp-2);
   left: var(--sp-2);
   right: var(--sp-2);
+  align-items: center;
   justify-content: space-between;
+  gap: var(--sp-2);
   pointer-events: none;
-  z-index: 5;
+  z-index: 9;
 }
 .ws-rev-swipe-tags.show { display: flex; }
+
+.ws-rev-swipe-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius);
+  background: var(--bg-header);
+  border: 1px solid var(--border-control);
+  box-shadow: var(--shadow-pop);
+  pointer-events: auto;
+}
+.ws-rev-swipe-controls .btn {
+  min-width: 24px;
+  padding: 2px 6px;
+}
 
 .ws-rev-pane-tag {
   display: inline-flex;
@@ -484,6 +502,15 @@ body.wb-standard .ws-rev-adv-only {
   cursor: ew-resize;
 }
 .ws-rev-swipe-handle.show { display: block; }
+.ws-rev-swipe-handle:focus-visible {
+  outline: none;
+  background: var(--int-focus);
+}
+.ws-rev-swipe-handle:focus-visible .ws-rev-swipe-knob {
+  outline: 2px solid var(--int-focus);
+  outline-offset: 2px;
+  box-shadow: var(--int-focus-ring);
+}
 
 .ws-rev-swipe-knob {
   position: absolute;
@@ -926,9 +953,40 @@ body.wb-standard .ws-rev-adv-only {
 .ws-rev-pin-card {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius);
-  background: var(--bg-recessed);
+  background: var(--bg-dialog);
   padding: var(--sp-2);
   margin-bottom: var(--sp-1);
+}
+.ws-rev-pin-card.is-editing {
+  border-color: var(--accent);
+  background: var(--bg-recessed);
+}
+.ws-rev-pin-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  padding-bottom: var(--sp-1);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.ws-rev-hide-resolved-toggle {
+  width: fit-content;
+  margin-bottom: 2px;
+}
+.ws-rev-pin-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-1);
+  margin-top: 6px;
+}
+.ws-rev-btn-danger {
+  color: var(--change-removed);
+}
+.ws-rev-btn-danger:hover {
+  border-color: var(--change-removed);
+  background: color-mix(in srgb, var(--change-removed) 12%, transparent);
 }
 .ws-rev-pin-meta {
   display: flex;
@@ -973,13 +1031,48 @@ body.wb-standard .ws-rev-adv-only {
   font-size: var(--fs-meta);
   color: var(--text-secondary);
 }
+.ws-rev-checklist-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ws-rev-checklist-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-1);
+  padding: 2px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.ws-rev-checklist-row:last-child {
+  border-bottom: none;
+}
 .ws-rev-checklist-item {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: var(--fs-meta);
   color: var(--text-primary);
   cursor: pointer;
+}
+.ws-rev-checklist-item.is-checked span {
+  color: var(--text-secondary);
+  text-decoration: line-through;
+}
+.ws-rev-checklist-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.ws-rev-icon-btn {
+  min-width: 22px;
+  padding: 0 4px;
+}
+.ws-rev-chk-add-row {
+  margin-top: 4px;
 }
 
 /* ===== Schematic Diff Tab & Cross-Probing ===== */

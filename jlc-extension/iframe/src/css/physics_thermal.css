@@ -26,7 +26,7 @@
 #thEmissivity { width:52px; }
 #thermalStudy input[type=checkbox] { margin:0; accent-color:var(--accent); }
 #thermalStudy label { display:inline-flex; align-items:center; gap:5px; white-space:nowrap; }
-#thermalStudy button:not(.btn) { background:transparent; border:0; cursor:pointer; padding:4px 6px; border-radius:var(--radius); }
+#thermalStudy button:not(.btn) { background:transparent; border:0; cursor:pointer; padding:4px 6px; border-radius:var(--radius); min-width:var(--target-min); min-height:var(--target-min); }
 #thermalStudy button:not(.btn):hover { background:var(--bg-control-hover); }
 #thermalStudy button:disabled { opacity:.5; cursor:default; }
 #thermalStudy small { font-size:var(--fs-meta); color:var(--text-secondary); line-height:1.5; }
@@ -89,8 +89,14 @@
 .th-transient-legend .th-lg-dot {
   width:8px; height:8px; border-radius:50%; display:inline-block;
 }
+.th-lg-swatch {
+  display:inline-block; vertical-align:middle; flex:none;
+}
 .th-transient-svg {
   width:100%; flex:1; min-height:96px; max-height:140px; display:block; cursor:crosshair;
+}
+.th-transient-svg:focus-visible {
+  outline:none; box-shadow:var(--int-focus-ring); border-radius:var(--radius);
 }
 .th-hs-box {
   display:flex; flex-direction:column; gap:6px;
@@ -245,9 +251,63 @@
 #thDevice summary { cursor:pointer; font-size:var(--fs-meta); color:var(--text-secondary); font-weight:var(--fw-strong); }
 #thDevice details[open] summary { margin-bottom:var(--sp-2); }
 #thDevice details .th-line { margin:4px 0; font-size:var(--fs-meta); }
-#thDC label { width:100%; margin:2px 0 6px; }
-#thPorts { display:block; overflow-wrap:anywhere; }
-#thNet { flex:1; overflow:hidden; text-overflow:ellipsis; font-family:var(--font-mono); }
+#thDC.th-rail-box {
+  margin-top:var(--sp-2); padding:var(--sp-2);
+  background:var(--bg-recessed); border:1px solid var(--border-seam); border-radius:var(--radius);
+  display:flex; flex-direction:column; gap:var(--sp-1);
+}
+#thDC.th-rail-box[hidden] { display:none; }
+.th-rail-head {
+  display:flex; align-items:center; justify-content:space-between; gap:var(--sp-1);
+  padding-bottom:var(--sp-1); border-bottom:1px solid var(--border-seam);
+}
+#thDC .th-rail-all {
+  width:auto; margin:0; display:inline-flex; align-items:center; gap:5px;
+  font-size:var(--fs-meta); color:var(--text-primary);
+}
+#thRailsCount { color:var(--text-secondary); font-variant-numeric:tabular-nums; }
+.th-rail-list {
+  display:flex; flex-direction:column; gap:3px;
+  max-height:148px; overflow-y:auto;
+}
+.th-rail-row {
+  display:flex; align-items:center; justify-content:space-between; gap:var(--sp-1);
+  min-height:24px; font-size:var(--fs-meta);
+}
+.th-rail-row.is-off { opacity:.72; }
+#thDC .th-rail-name {
+  width:auto; margin:0; flex:1 1 auto; min-width:0;
+  display:flex; align-items:center; gap:5px; cursor:pointer;
+}
+.th-rail-net {
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  font-family:var(--font-mono); color:var(--text-primary);
+}
+.th-rail-row.is-off .th-rail-net { color:var(--text-secondary); }
+.th-rail-controls { display:flex; align-items:center; gap:var(--sp-1); flex:none; }
+.th-rail-curr-wrap {
+  display:inline-flex; align-items:center; gap:3px; height:22px; padding:0 5px;
+  background:var(--bg-control); border:1px solid var(--border-control); border-radius:var(--radius);
+}
+.th-rail-curr-wrap:focus-within { border-color:var(--accent); }
+#thermalStudy .th-rail-curr {
+  width:44px; min-width:0; height:18px; padding:0; margin:0; border:0; background:transparent;
+  text-align:right; font-family:var(--font-mono); font-size:var(--fs-meta);
+  font-variant-numeric:tabular-nums; color:var(--text-primary);
+}
+#thermalStudy .th-rail-curr:focus { outline:none; }
+.th-rail-curr-wrap > span { font-family:var(--font-mono); font-size:var(--fs-meta); color:var(--text-secondary); }
+#thDC .th-rail-gnd {
+  width:auto; margin:0; display:inline-flex; align-items:center; gap:3px;
+  font-size:var(--fs-meta); color:var(--text-secondary); white-space:nowrap; cursor:pointer;
+}
+.th-rail-summary {
+  padding-top:var(--sp-1); margin-top:2px; border-top:1px solid var(--border-seam);
+  display:flex; flex-direction:column; gap:2px; font-size:var(--fs-meta);
+}
+.th-rail-loss { font-family:var(--font-mono); font-variant-numeric:tabular-nums; color:var(--text-primary); line-height:1.4; }
+.th-rail-loss-val { color:var(--accent); font-weight:var(--fw-strong); }
+.th-rail-note { color:var(--text-secondary); line-height:1.35; }
 
 /* Unified PCB Canvas Stage (matches ws_physics.css & gnd_workbench.css) */
 .th-map { color:var(--text-primary); background:var(--bg-recessed); }
@@ -321,6 +381,21 @@
 }
 #thermalStudy .th-pin-del {
   padding:0 3px; line-height:1.2; color:var(--text-secondary);
+  min-width:var(--target-min); min-height:var(--target-min);
+  display:inline-flex; align-items:center; justify-content:center;
+}
+.th-section-legend {
+  display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp-2);
+  padding:4px var(--sp-2);
+  border-bottom:1px solid var(--border-subtle);
+  background:var(--bg-header);
+  font-size:var(--fs-meta); color:var(--text-secondary);
+}
+.th-section-legend .th-lg-item {
+  display:inline-flex; align-items:center; gap:4px; white-space:nowrap;
+}
+.th-section-legend .th-lg-item.is-active {
+  color:var(--text-primary); font-weight:var(--fw-strong);
 }
 .th-section-body {
   position:relative; height:148px; width:100%; background:var(--bg-recessed);

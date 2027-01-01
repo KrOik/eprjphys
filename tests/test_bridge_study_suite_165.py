@@ -12,6 +12,8 @@ import pytest
 
 from eprjphys.server.http_bridge import BridgeServer
 
+pytestmark = pytest.mark.integration
+
 
 def _post_json(base: str, path: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     data = json.dumps(payload).encode("utf-8")
@@ -33,7 +35,7 @@ def _post_json(base: str, path: str, payload: dict[str, Any]) -> tuple[int, dict
 def test_wave165_study_routes_roundtrip() -> None:
     srv = BridgeServer(("127.0.0.1", 0))
     base = f"http://127.0.0.1:{srv.server_address[1]}"
-    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     th.start()
     try:
         code, r1 = _post_json(base, "/api/v1/study/fdtd-1d-tdr", {"z_disc_ohm": 35.0})

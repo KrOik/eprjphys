@@ -106,12 +106,17 @@ def test_initialize_declares_fixed_catalog_and_updated_instructions() -> None:
                         assert init.capabilities.tools.list_changed is False
                         assert init.capabilities.resources is not None
                         assert init.capabilities.resources.list_changed is True
+                        from eprjphys.report.provenance_copy import NON_CERTIFICATION_DISCLAIMER_EN
+
                         instr = init.instructions or ""
                         assert "eprjphys://artifacts/" in instr
                         assert "read-only" in instr and "authorized writer" in instr
                         assert "BEFORE DC" not in instr
                         assert "eprjphys_workbench_peers" not in instr
-                        assert len(instr) < 500
+                        assert NON_CERTIFICATION_DISCLAIMER_EN in instr
+                        core_instr = instr.replace(NON_CERTIFICATION_DISCLAIMER_EN, "").strip()
+                        assert len(core_instr) < 500
+                        assert len(instr) < 620
                 finally:
                     await c_write.aclose()
                     await s_write.aclose()
@@ -163,7 +168,7 @@ def test_fixed_catalog_rejects_obsolete_actions_on_stdio() -> None:
 def test_stdio_tunnel_relays_compact_calls_to_bridge() -> None:
     srv = BridgeServer(("127.0.0.1", 0), quiet=True, dynamic_toolsets=True)
     port = int(srv.server_address[1])
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         requests: list[dict[str, Any]] = [
@@ -220,7 +225,7 @@ def test_stdio_tunnel_relays_compact_calls_to_bridge() -> None:
 def test_http_bridge_streamable_http_profiles_resources_and_peers_empty_hint() -> None:
     srv = BridgeServer(("127.0.0.1", 0), quiet=True)
     port = int(srv.server_address[1])
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
 

@@ -462,11 +462,46 @@
 .eds-trend-line.dir-improved { stroke: var(--quality-improved); }
 .eds-trend-line.dir-degraded { stroke: var(--quality-degraded); }
 .eds-trend-line.dir-neutral { stroke: var(--text-secondary); }
-.eds-trend-dot { stroke: var(--bg-recessed); stroke-width: 1.5; }
+.eds-trend-dot {
+  stroke: var(--bg-recessed);
+  stroke-width: 1.5;
+  cursor: pointer;
+  transition: stroke-width var(--dur-fast), stroke var(--dur-fast), fill var(--dur-fast);
+}
 .eds-trend-dot.dir-improved { fill: var(--quality-improved); }
 .eds-trend-dot.dir-degraded { fill: var(--quality-degraded); }
 .eds-trend-dot.dir-neutral { fill: var(--text-secondary); }
 .eds-trend-dot.is-head { fill: var(--int-selected); stroke: var(--bg-recessed); stroke-width: 2; }
+.eds-trend-dot:hover {
+  stroke: var(--accent-fg);
+  stroke-width: 2.5;
+}
+.eds-trend-dot:focus-visible {
+  outline: none;
+  stroke: var(--int-focus);
+  stroke-width: 3;
+}
+.eds-trend-dot.is-active {
+  fill: var(--int-selected);
+  stroke: var(--accent-fg);
+  stroke-width: 2.5;
+}
+.eds-trend-dot-halo {
+  fill: var(--int-selected);
+  opacity: 0.24;
+  pointer-events: none;
+}
+.eds-trend-crosshair {
+  stroke: var(--chart-cursor);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  opacity: 0.78;
+  pointer-events: none;
+}
+.eds-trend-tick.is-active {
+  fill: var(--accent-fg);
+  font-weight: var(--fw-strong);
+}
 .eds-trend-head-lbl { fill: var(--accent-fg); font-family: var(--font-mono); font-size: var(--fs-meta); font-weight: var(--fw-strong); }
 
 /* --- 8. Inspector Sections & Tech Details --- */
@@ -576,6 +611,23 @@
   justify-content: center;
   gap: var(--sp-2);
   margin-top: var(--sp-1);
+}
+
+.eds-offline-demo-guard {
+  min-height: 220px;
+}
+
+.eds-offline-demo-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: 2px var(--sp-2);
+  border-radius: 999px;
+  border: 1px solid var(--verdict-warn-border);
+  background: var(--verdict-warn-bg);
+  color: var(--verdict-warn-fg);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
 }
 
 .eds-board-load-actions {

@@ -220,3 +220,17 @@ def test_check_test_tiers_scans_nested_physics_subdirectories(tmp_path: Path) ->
     assert len(report["violations"]) == 1
     assert report["violations"][0]["path"] == "tests/physics/sub/test_nested_bridge.py"
     assert report["violations"][0]["required_tier"] == "integration"
+
+
+def test_check_test_tiers_passes_across_repo_including_nested_physics() -> None:
+    tier_guard = conftest._load_tier_guard()
+    report = tier_guard.check_test_tiers(REPO_ROOT)
+
+    tests_dir = REPO_ROOT / "tests"
+    top_level_count = len(list(tests_dir.glob("test_*.py")))
+    nested_physics_files = list((tests_dir / "physics").rglob("test_*.py"))
+
+    assert nested_physics_files, "Expected nested test files under tests/physics/"
+    assert report["filesScanned"] >= top_level_count + len(nested_physics_files)
+    assert report["ok"] is True, report["violations"]
+    assert report["violations"] == []

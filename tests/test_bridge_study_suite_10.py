@@ -15,6 +15,8 @@ import pytest
 from eprjphys.demo import demo_board_bytes
 from eprjphys.server.http_bridge import BridgeServer
 
+pytestmark = pytest.mark.integration
+
 
 @contextmanager
 def _serve(server: BridgeServer) -> Iterator[tuple[BridgeServer, str]]:

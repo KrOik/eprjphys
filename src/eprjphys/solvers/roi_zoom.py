@@ -824,6 +824,58 @@ def _solve_single_roi(
     )
 
 
+def _attach_3d_fem_postpass(
+    *,
+    board: BoardGeometry,
+    net: str,
+    ref_result: DcIr25DResult,
+    roi_refinement: RoiRefinedIrResult,
+    resolved_sources: Sequence[TerminalSpec],
+    resolved_sinks: Sequence[TerminalSpec],
+    temp_c: float | np.ndarray = 25.0,
+    subtract_foreign_via_antipads: bool = True,
+    antipad_clearance_mm: float = 0.1,
+    default_board_thickness_mm: float = 1.6,
+    dx_fine_mm: float | None = None,
+    dy_fine_mm: float | None = None,
+    roi_3d_config: Roi3DConfig | None = None,
+) -> None:
+    """Run 3D volumetric FEM post-pass on existing ROI windows using *ref_result* as boundary reference."""
+    if not roi_refinement.rois:
+        return
+    from eprjphys.solvers.dc_fem_3d import solve_dc_fem_3d_roi as _solve_3d_roi
+
+    cfg_3d = roi_3d_config or Roi3DConfig(
+        dx_mm=dx_fine_mm,
+        dy_mm=dy_fine_mm,
+        bc_mode="flux_matched",
+    )
+    for sub in roi_refinement.rois:
+        fem_3d = _solve_3d_roi(
+            board=board,
+            net=net,
+            coarse_result=ref_result,
+            roi_box=sub.roi_box,
+            resolved_sources=resolved_sources,
+            resolved_sinks=resolved_sinks,
+            temp_c=temp_c,
+            subtract_foreign_via_antipads=subtract_foreign_via_antipads,
+            antipad_clearance_mm=antipad_clearance_mm,
+            default_board_thickness_mm=default_board_thickness_mm,
+            config=cfg_3d,
+            bc_mode=cfg_3d.bc_mode,
+        )
+        if fem_3d is not None:
+            sub.fem_3d_result = fem_3d
+            sub.fine_peak_j_a_per_mm2 = max(
+                sub.fine_peak_j_a_per_mm2, fem_3d.peak_current_density_3d_a_per_mm2
+            )
+            roi_refinement.refined_peak_j_a_per_mm2 = max(
+                roi_refinement.refined_peak_j_a_per_mm2,
+                fem_3d.peak_current_density_3d_a_per_mm2,
+            )
+
+
 def solve_roi_refined_ir(
     board: BoardGeometry,
     net: str,
@@ -883,9 +935,41 @@ def solve_roi_refined_ir(
             model.dx_mm, model.dy_mm, dx_fine_mm, dy_fine_mm, max_rois=max_rois,
             rois=None if rois is None else tuple(rois), halo_cells=halo,
         )
-        return model.solve_with_temperature(
+        coupled_res = model.solve_with_temperature(
             temp_c, coupled_roi=cfg, contact_calibration=contact_calibration
-        ).roi_refinement
+        )
+        refinement = coupled_res.roi_refinement
+        if (use_3d_fem or roi_3d_config is not None) and refinement is not None and refinement.rois:
+            layer_names = tuple(layer.name for layer in board.copper_layers())
+            resolved_sources, resolved_sinks, _ = resolve_board_terminals(
+                board,
+                net,
+                sources=sources,
+                sinks=sinks,
+                source_refs=source_refs,
+                sink_refs=sink_refs,
+                v_source=v_source,
+                total_current_a=total_current_a,
+                sink_currents=sink_currents,
+                sink_weights=sink_weights,
+                layer_names=layer_names,
+            )
+            _attach_3d_fem_postpass(
+                board=board,
+                net=net,
+                ref_result=coupled_res,
+                roi_refinement=refinement,
+                resolved_sources=resolved_sources,
+                resolved_sinks=resolved_sinks,
+                temp_c=temp_c,
+                subtract_foreign_via_antipads=subtract_foreign_via_antipads,
+                antipad_clearance_mm=antipad_clearance_mm,
+                default_board_thickness_mm=default_board_thickness_mm,
+                dx_fine_mm=dx_fine_mm,
+                dy_fine_mm=dy_fine_mm,
+                roi_3d_config=roi_3d_config,
+            )
+        return refinement
     if contact_calibration:
         raise ValueError("Calibrated ROI requires bc_mode='schur'.")
     if bc_mode not in {"flux_matched", "dirichlet"}:

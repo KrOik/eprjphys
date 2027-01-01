@@ -213,7 +213,7 @@ def test_integrity_http_preview_and_cancellation(tmp_path, monkeypatch):
         host="127.0.0.1", port=0, quiet=True, cache_dir=tmp_path / "cache"
     )
     server.solve_semaphore = SolveSemaphore(1)
-    loop = threading.Thread(target=server.serve_forever, daemon=True)
+    loop = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     loop.start()
     started = threading.Event()
 

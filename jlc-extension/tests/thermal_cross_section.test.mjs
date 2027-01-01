@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import {
+  Bus,
+  PcbCanvasEngine,
   getPcbCanvasEngine,
   createThermalCanvas,
 } from 'panel:thermal-canvas';
@@ -85,11 +87,14 @@ function makeMock2dContext() {
     rotate: noop,
     setTransform: noop,
     setLineDash: noop,
-    drawImage: noop,
+    drawImage: () => { ops.push('drawImage'); },
     createImageData: (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
     putImageData: noop,
     getImageData: (x, y, w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
-    createLinearGradient: () => ({ addColorStop: noop }),
+    createLinearGradient: () => {
+      ops.push('createLinearGradient');
+      return { addColorStop: noop };
+    },
     measureText: (t) => ({ width: String(t).length * 6.5 }),
     fillText: (text) => { ops.push('fillText:' + String(text)); },
     fillStyle: '',
@@ -273,5 +278,145 @@ describe('Thermal multilayer Z-stack hover, cross-layer probes, persistent pins,
     expect(downloads).toHaveLength(2);
     expect(downloads[1].filename).toBe('thermal_profile.csv');
     expect(downloads[1].text.split('\n')[0]).toBe('s_mm,x_mm,y_mm,TopLayer_z0.0175mm_C');
+  });
+
+  test('unchanged pan/zoom redraws trigger 0 sampleScalar, 0 replaceChildren, and 0 section canvas draws while closed or open', () => {
+    const mockCtx = makeMock2dContext();
+    const secCanvas = document.getElementById('thSectionCanvas');
+    secCanvas.getContext = vi.fn(() => mockCtx);
+
+    const view = createThermalCanvas(() => {}, {});
+    const scene = make4LayerScene();
+    const res = make4LayerThermalResult(0);
+    view.update(scene, res, 0, [], null);
+
+    const engine = getPcbCanvasEngine();
+    engine.setProbePoint(5, 10, { layer: 'TopLayer', layerIndex: 0 });
+    engine.setProbePoint(35, 10, { layer: 'TopLayer', layerIndex: 0 });
+    engine.addProbePin(10, 10, { name: 'P1', layer: 'TopLayer', layerIndex: 0 });
+    engine.addProbePin(25, 20, { name: 'P2', layer: 'BottomLayer', layerIndex: 3 });
+    view.update(scene, res, 0, [], null);
+
+    const pinsBar = document.getElementById('thSectionPins');
+    const replaceSpy = vi.spyOn(pinsBar, 'replaceChildren');
+    const sampleSpy = vi.spyOn(PcbCanvasEngine, 'sampleScalar');
+    const canvas = document.getElementById('thCanvas');
+
+    // Closed state: pan/zoom wheel events and fit() redraws do no slice sampling, pin DOM churn, or canvas draws
+    mockCtx.ops.length = 0;
+    for (let i = 0; i < 5; i += 1) {
+      canvas.dispatchEvent(new window.WheelEvent('wheel', { deltaY: -60, clientX: 200, clientY: 150, bubbles: true, cancelable: true }));
+    }
+    view.fit();
+    expect(sampleSpy).not.toHaveBeenCalled();
+    expect(replaceSpy).not.toHaveBeenCalled();
+    expect(mockCtx.ops.filter(op => op === 'fillRect' || op === 'drawImage')).toHaveLength(0);
+
+    // Lazy CSV export and getLastSlice() still work while closed
+    const downloads = [];
+    vi.stubGlobal('downloadTextBlob', (text, filename) => { downloads.push({ text, filename }); });
+    const csvWhileClosed = view.sectionDrawer.exportCsv();
+    expect(csvWhileClosed).toContain('TopLayer_z0.0175mm_C');
+    expect(downloads).toHaveLength(1);
+    expect(view.sectionDrawer.getLastSlice()).not.toBeNull();
+
+    // Open the drawer (2D mode): should paint once using batched drawImage + gradient colorbar
+    sampleSpy.mockClear();
+    replaceSpy.mockClear();
+    mockCtx.ops.length = 0;
+    document.getElementById('thSectionToggle').click();
+    expect(mockCtx.ops.filter(op => op === 'drawImage')).toHaveLength(1);
+    expect(mockCtx.ops.filter(op => op === 'createLinearGradient')).toHaveLength(1);
+    expect(mockCtx.ops.filter(op => op === 'fillRect')).toHaveLength(2);
+
+    // Open state: unchanged pan/zoom redraws and identical update() calls trigger 0 sampling, 0 DOM churn, 0 canvas draws
+    sampleSpy.mockClear();
+    replaceSpy.mockClear();
+    mockCtx.ops.length = 0;
+    for (let i = 0; i < 5; i += 1) {
+      canvas.dispatchEvent(new window.WheelEvent('wheel', { deltaY: 60, clientX: 200, clientY: 150, bubbles: true, cancelable: true }));
+    }
+    view.fit();
+    expect(sampleSpy).not.toHaveBeenCalled();
+    expect(replaceSpy).not.toHaveBeenCalled();
+    expect(mockCtx.ops.filter(op => op === 'fillRect' || op === 'drawImage')).toHaveLength(0);
+
+    // Redundant sectionDrawer.draw() with unchanged state also skips all work
+    view.sectionDrawer.draw();
+    expect(sampleSpy).not.toHaveBeenCalled();
+    expect(replaceSpy).not.toHaveBeenCalled();
+    expect(mockCtx.ops.filter(op => op === 'fillRect' || op === 'drawImage')).toHaveLength(0);
+    view.dispose();
+  });
+
+  test('changed layer, scale, resize, theme, and btnThPinProbe invalidate caches and paint once per change', () => {
+    const mockCtx = makeMock2dContext();
+    const secCanvas = document.getElementById('thSectionCanvas');
+    secCanvas.getContext = vi.fn(() => mockCtx);
+
+    const view = createThermalCanvas(() => {}, {});
+    const scene = make4LayerScene();
+    const res = make4LayerThermalResult(0);
+    view.update(scene, res, 0, [], null);
+
+    const engine = getPcbCanvasEngine();
+    engine.setProbePoint(5, 10, { layer: 'TopLayer', layerIndex: 0 });
+    engine.setProbePoint(35, 10, { layer: 'TopLayer', layerIndex: 0 });
+
+    // Clicking btnThPinProbe adds pins, opens drawer, and paints once (not 3x)
+    const pinsBar = document.getElementById('thSectionPins');
+    const replaceSpy = vi.spyOn(pinsBar, 'replaceChildren');
+    const csSpy = vi.spyOn(window, 'getComputedStyle');
+    mockCtx.ops.length = 0;
+    document.getElementById('btnThPinProbe').click();
+    expect(view.sectionDrawer.isOpen()).toBe(true);
+    expect(replaceSpy).toHaveBeenCalledTimes(1);
+    expect(mockCtx.ops.filter(op => op === 'drawImage')).toHaveLength(1);
+    expect(mockCtx.ops.filter(op => op === 'fillRect')).toHaveLength(2);
+    expect(csSpy).toHaveBeenCalledTimes(1);
+
+    // Active layer switch repaints once and reuses cached theme colors
+    mockCtx.ops.length = 0;
+    csSpy.mockClear();
+    view.update(scene, res, 3, [], null);
+    expect(mockCtx.ops.filter(op => op === 'drawImage')).toHaveLength(1);
+    expect(csSpy).not.toHaveBeenCalled();
+
+    // Scale bounds change repaints once
+    mockCtx.ops.length = 0;
+    view.sectionDrawer.update({ scaleLow: 20, scaleHigh: 95 });
+    expect(mockCtx.ops.filter(op => op === 'drawImage')).toHaveLength(1);
+    expect(csSpy).not.toHaveBeenCalled();
+
+    // Panel resize invalidates paint key and repaints once
+    mockCtx.ops.length = 0;
+    Object.defineProperty(secCanvas, 'clientWidth', { value: 640, configurable: true });
+    window.dispatchEvent(new window.Event('resize'));
+    expect(mockCtx.ops.filter(op => op === 'drawImage')).toHaveLength(1);
+    expect(csSpy).not.toHaveBeenCalled();
+
+    // Theme change invalidates theme cache, re-reads getComputedStyle, and repaints once
+    mockCtx.ops.length = 0;
+    csSpy.mockClear();
+    Bus.emit('theme', 'light');
+    expect(csSpy).toHaveBeenCalled();
+    expect(mockCtx.ops.filter(op => op === 'drawImage')).toHaveLength(1);
+
+    // Subsequent layer switch reuses the newly cached theme colors (0 getComputedStyle calls)
+    mockCtx.ops.length = 0;
+    csSpy.mockClear();
+    view.update(scene, res, 0, [], null);
+    expect(csSpy).not.toHaveBeenCalled();
+    expect(mockCtx.ops.filter(op => op === 'drawImage')).toHaveLength(1);
+
+    // Direct invalidateTheme() invalidates sectionDrawer cache so next draw() re-reads getComputedStyle once
+    mockCtx.ops.length = 0;
+    csSpy.mockClear();
+    view.sectionDrawer.invalidateTheme();
+    view.sectionDrawer.draw();
+    expect(csSpy).toHaveBeenCalledTimes(1);
+    expect(mockCtx.ops.filter(op => op === 'drawImage')).toHaveLength(1);
+
+    view.dispose();
   });
 });

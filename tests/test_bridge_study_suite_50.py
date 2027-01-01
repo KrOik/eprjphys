@@ -14,6 +14,8 @@ import pytest
 
 from eprjphys.server.http_bridge import BridgeServer
 
+pytestmark = pytest.mark.integration
+
 _SSN_IBS = """
 [IBIS Ver] 7.2
 [File Name] w50_ssn.ibs

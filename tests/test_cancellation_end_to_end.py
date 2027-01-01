@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from eprjphys.server import jobs
-from eprjphys.server.bridge import handlers_gates, handlers_vcs
+from eprjphys.server.bridge import handlers_ci, handlers_gates, handlers_vcs
 from eprjphys.server.http_bridge import create_bridge_server
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.worker_runner import SolverWorkerError, current_cancel
@@ -27,7 +27,7 @@ def _make_bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     server = create_bridge_server(
         host="127.0.0.1", port=0, quiet=True, cache_dir=tmp_path / "cache"
     )
-    loop = threading.Thread(target=server.serve_forever, daemon=True)
+    loop = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     loop.start()
     return server, loop
 
@@ -131,7 +131,7 @@ def test_async_ci_run_cancel_stops_pipeline_and_releases_semaphore(tmp_path, mon
             current_cancel.reset(token)
             finished.set()
 
-    monkeypatch.setattr(handlers_vcs, "run_ci_pipeline", fake_run_ci_pipeline)
+    monkeypatch.setattr(handlers_ci, "run_ci_pipeline", fake_run_ci_pipeline)
     server, loop = _make_bridge(tmp_path, monkeypatch)
     try:
         status, init_resp = _http_post(

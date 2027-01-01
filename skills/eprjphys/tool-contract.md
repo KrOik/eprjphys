@@ -160,7 +160,7 @@ yaml_lifecycle: restore
 | `eprjphys board ampacity` | `eprjphys_board_ampacity` | Screen continuous copper paths and conditional load scenarios. 载流校核、连续铜宽 | 只读 |
 | `eprjphys board diff` | `eprjphys_board_diff` | Compare two saved boards for power, return-path and impedance regressions. MCP out_markdown exports require a new file. compare boards、物理回归、板卡对比、两块板 | 可选导出到新文件 |
 | `eprjphys board hazards` | `eprjphys_board_hazards` | Find copper necks, thin remnants, isolated pours and same-net bridges. 孤岛、铜皮、咽喉 | 只读 |
-| `eprjphys board inspect` | `eprjphys_board_inspect` | Inspect a PCB image (view=layout) or directory (e.g. view=pads). Omit view for local refs, pad distances (pairs) or virtual component moves. 图片、图像、截图、看板、测距、焊盘、尺寸、预移 | 只读 |
+| `eprjphys board inspect` | `eprjphys_board_inspect` | Inspect a PCB image (view=layout) or directory (e.g. view=pads). Omit view for local refs, pad distances (pairs) or virtual component moves. pcb image、图片、图像、截图、看板、测距、焊盘、尺寸、预移 | 只读 |
 | `eprjphys board layout-audit` | `eprjphys_board_layout_audit` | Review functional placement, body overlap and candidate regressions. 功能布局、实体投影、布局回归、修复停滞、回退建议 | 只读 |
 | `eprjphys board layout-copy` | `eprjphys_board_layout_copy` | Write a new single-PCB .epro2 from a source-pinned layout plan. Never overwrites. 离线绘板、摆件写入、布线副本 | 写入 |
 | `eprjphys board patterns` | `eprjphys_board_patterns` | Find and measure connection patterns. Preview local traces without writing. 连接模式、去耦、串阻、翻转接口、复用走线 | 只读 |
@@ -178,15 +178,15 @@ yaml_lifecycle: restore
 | `eprjphys ci findings` | `eprjphys_ci_findings` | Read archived or active CI findings including DRC violations, severity and coordinates. stored、archived、saved drc、存储、保存的、已保存、归档、历史、上次、上一版、违规、问题清单 | 只读 |
 | `eprjphys ci init` | — | Create the CI manifest and workflow files. 初始化签核 | — |
 | `eprjphys ci pads` | `eprjphys_ci_pads` | Check pad, solder-mask, cutout and component clearances. 焊盘间距、阻焊 | 只读 |
-| `eprjphys ci run` | `eprjphys_ci_run` | Run configured hardware pre-checks, including optional host DRC, and produce CI reports. 预检、运行预检、签核 | 写入，可能覆盖或删除 |
-| `eprjphys ci status` | `eprjphys_ci_status` | Read signoff status by commit, target, report_id or active job_id. 签核状态、任务状态、门禁状态 | 只读 |
+| `eprjphys ci run` | `eprjphys_ci_run` | Run configured hardware pre-checks, including optional host DRC, and produce CI reports. gate、signoff、预检、运行预检、签核 | 写入，可能覆盖或删除 |
+| `eprjphys ci status` | `eprjphys_ci_status` | Read signoff status by commit, target, report_id or active job_id. gate、signoff gate、签核状态、任务状态、门禁状态 | 只读 |
 | `eprjphys engine metrics` | `eprjphys_engine_metrics` | Read execution history, latency metrics, caches and engine build information. 引擎指标、运行统计 | 只读 |
 | `eprjphys intent draft` | `eprjphys_intent_draft` | Draft a power-intent YAML file from a board or netlist. 草拟、生成工况 | 写入，可能覆盖或删除 |
 | `eprjphys intent import` | `eprjphys_intent_import` | Import power trees and passive part models into a power intent. 导入、供电树 | 写入，可能覆盖或删除 |
 | — | `eprjphys_intent_read` | Read saved power rails and operating conditions. 查看工况、读取意图 | 只读 |
 | — | `eprjphys_intent_update` | Update power rail definitions and operating conditions. 更新工况、修改意图 | 写入，可能覆盖或删除 |
 | — | `eprjphys_kit_artifact` | Read only the needed JSON by artifact_id and optional pointer. Resume with next_offset and the same pointer. Join text chunks before parsing. 续读、分段读取、大结果 | 只读 |
-| `eprjphys kit benchmark` | `eprjphys_kit_benchmark` | Benchmark the solvers against analytical and reference results. 基准、校准 | 只读 |
+| `eprjphys kit benchmark` | `eprjphys_kit_benchmark` | Benchmark the solvers against analytical and reference results. fvm、基准、校准 | 只读 |
 | `eprjphys kit doctor` | `eprjphys_kit_doctor` | Diagnose solver dependencies and lceda-pro availability. 环境、自检、诊断 | 只读 |
 | `eprjphys kit info` | — | Print version, demo and skill paths or MCP client configuration. 版本、配置 | — |
 | `eprjphys kit timing` | — | Aggregate or compare timing JSONL files. 耗时 | — |
@@ -201,33 +201,33 @@ yaml_lifecycle: restore
 | `eprjphys patch stitch` | `eprjphys_patch_stitch` | Preview fanout and stitching vias without changing the board. 缝合、接地过孔、扇出 | 只读 |
 | `eprjphys plan resume` | `eprjphys_plan_resume` | Resume a journaled design plan without replaying uncertain writes. 恢复计划、续跑 | 写入，可能覆盖或删除 |
 | `eprjphys plan run` | `eprjphys_plan_run` | Run a multi-step design plan and record a JSONL journal. 运行计划、批量 | 写入，可能覆盖或删除 |
-| `eprjphys power ac-loss` | `eprjphys_power_ac_loss` | Solve 2D cross-section AC copper resistance, internal inductance and proximity factor F_R(f). ac loss、skin effect、proximity、趋肤效应、邻近效应、交流损耗、交流铜损 | 只读 |
+| `eprjphys power ac-loss` | `eprjphys_power_ac_loss` | Solve 2D cross-section AC copper resistance, internal inductance and proximity factor F_R(f). ac loss、skin effect、proximity、fem、趋肤效应、邻近效应、交流损耗、交流铜损 | 只读 |
 | — | `eprjphys_power_cross_section` | Sample multi-layer thermal cross-section along a line segment. 截面、层间温度、纵剖面 | 只读 |
 | `eprjphys power crosstalk` | `eprjphys_power_crosstalk` | Analyze converter noise coupled to signal receivers. 开关噪声、电源串扰 | 只读 |
 | `eprjphys power heatmap` | `eprjphys_power_heatmap` | Write an offline HTML heatmap report. 热力图、热图 | 写入，可能覆盖或删除 |
 | — | `eprjphys_power_line_profile` | Sample thermal profile along a board line segment. 剖线、温度曲线、线分布 | 只读 |
 | `eprjphys power margins` | `eprjphys_power_margins` | Check DC voltage and AC ripple against rail tolerance budgets. 电压裕量、纹波 | 只读 |
-| `eprjphys power multiphysics` | `eprjphys_power_multiphysics` | Run unified 3D voxel steady/transient thermal, DC IR, and electrothermal PCB workflows. 多物理场、三维体素、稳态热、瞬态热、直流压降、电热耦合 | 只读 |
+| `eprjphys power multiphysics` | `eprjphys_power_multiphysics` | Run unified 3D voxel steady/transient thermal, DC IR, and electrothermal PCB workflows. fvm、fem、多物理场、三维体素、稳态热、瞬态热、直流压降、电热耦合 | 只读 |
 | `eprjphys power pdn-impedance` | `eprjphys_power_pdn_impedance` | Sweep PDN impedance Z(f) and transient load-step droop. 电源阻抗、负载阶跃、瞬态 | 只读 |
 | `eprjphys power pdn-target` | `eprjphys_power_pdn_target` | Check PDN impedance against each load's frequency mask. 目标阻抗、掩模 | 只读 |
 | — | `eprjphys_power_probe_point` | Probe temperature and power density at a board coordinate. 探针、点温度、热流 | 只读 |
 | `eprjphys power resistance` | `eprjphys_power_resistance` | Measure DC resistance and voltage drop between explicit pads on saved copper. 电阻、焊盘压降、固定端点 | 只读 |
 | `eprjphys power scan` | `eprjphys_power_scan` | Scan all power rails and rank worst voltage drops and thermal risks. 全板压降、全部电源轨、扫描 | 只读 |
-| `eprjphys power solve` | `eprjphys_power_solve` | Solve DC IR drop, current density, via loading, return path and coupled temperature for one rail. ir drop、压降、直流压降、温升、电热、电流密度 | 只读 |
+| `eprjphys power solve` | `eprjphys_power_solve` | Solve DC IR drop, current density, via loading, return path and coupled temperature for one rail. ir drop、fvm、压降、直流压降、温升、电热、电流密度 | 只读 |
 | `eprjphys power step-contact` | `eprjphys_power_step_contact` | Analyze STEP package-to-pad thermal contact conductance and heat splitting. STEP、封装热接触、接触热阻 | 只读 |
 | `eprjphys power thermal-catalog` | `eprjphys_power_thermal_catalog` | List device heat inputs, their sources and missing power values. 热源清单、封装热阻、器件功耗、thermal catalog | 只读 |
-| `eprjphys power thermal-solve` | `eprjphys_power_thermal_solve` | Estimate board hotspots from device watts or operating currents and compare cooling. 结温、散热仿真、热分析、风冷、降额、thermal study | 只读 |
-| `eprjphys power thermal-volume` | `eprjphys_power_thermal_volume` | Solve multilayer 3D steady thermal conduction with thermal vias and 2.5D coupling. 三维热传导、散热过孔、局部子模型 | 只读 |
-| `eprjphys power via-3d` | `eprjphys_power_via_3d` | Solve multilayer 3D via conduction FEM with optional self-heating. 三维过孔、盲埋孔、孔壁自热 | 只读 |
+| `eprjphys power thermal-solve` | `eprjphys_power_thermal_solve` | Estimate board hotspots from device watts or operating currents and compare cooling. hotspot、fvm、结温、散热仿真、热分析、风冷、降额、thermal study | 只读 |
+| `eprjphys power thermal-volume` | `eprjphys_power_thermal_volume` | Solve multilayer 3D steady thermal conduction with thermal vias and 2.5D coupling. fem、三维热传导、散热过孔、局部子模型 | 只读 |
+| `eprjphys power via-3d` | `eprjphys_power_via_3d` | Solve multilayer 3D via conduction FEM with optional self-heating. fem、三维过孔、盲埋孔、孔壁自热 | 只读 |
 | `eprjphys power via-study` | `eprjphys_power_via_study` | Preview via current sharing and DC voltage drop after virtual edits. 过孔分流、过孔研究 | 只读 |
 | `eprjphys signal coverage` | `eprjphys_signal_coverage` | Measure return-path and ground-pour stitching coverage. 回流覆盖率、缝合覆盖 | 只读 |
 | `eprjphys signal crosstalk` | `eprjphys_signal_crosstalk` | Scan edge and broadside NEXT/FEXT crosstalk between traces. 串扰、近端、远端 | 只读 |
 | `eprjphys signal exposure` | `eprjphys_signal_exposure` | Rank EMI and switching interference near clocks and aggressor nets. 辐射、干扰、晶振 | 只读 |
-| `eprjphys signal foil-ac` | `eprjphys_signal_foil_ac` | Solve 2D MQS eddy-current AC copper loss and proximity effect on a routed net. 交流铜损、趋肤效应、邻近效应、涡流 | 只读 |
+| `eprjphys signal foil-ac` | `eprjphys_signal_foil_ac` | Solve 2D MQS eddy-current AC copper loss and proximity effect on a routed net. skin effect、fem、交流铜损、趋肤效应、邻近效应、涡流 | 只读 |
 | `eprjphys signal ground-noise` | `eprjphys_signal_ground_noise` | Analyze ground return current, plane resonance and coupled noise. 地噪声、地弹、回流电流、谐振 | 只读 |
 | `eprjphys signal ibis-boundary` | `eprjphys_signal_ibis_boundary` | Solve non-linear IBIS DC load-line operating points and AC channel boundaries. IBIS、驱动边界、负载线、端接 | 只读 |
 | `eprjphys signal impedance` | `eprjphys_signal_impedance` | Calculate single-ended and differential impedance, discontinuities and skew on a PCB or cross-section. 阻抗、差分阻抗、偏斜 | 只读 |
-| `eprjphys signal impedance-tolerance` | `eprjphys_signal_impedance_tolerance` | Check impedance tolerance and 2D cross-section fields across fabrication variations. 阻抗公差、截面 | 只读 |
+| `eprjphys signal impedance-tolerance` | `eprjphys_signal_impedance_tolerance` | Check impedance tolerance and 2D cross-section fields across fabrication variations. fem、阻抗公差、截面 | 只读 |
 | `eprjphys signal netlist` | `eprjphys_signal_netlist` | Export a ZIP of Touchstone S-parameters and passive SPICE netlists. 网表导出、散射参数 | 只读 |
 | `eprjphys signal return-study` | `eprjphys_signal_return_study` | Preview return-loop impedance after ground via or decoupling changes. 回流阻抗、去耦预演 | 只读 |
 | `eprjphys signal tradeoff` | `eprjphys_signal_tradeoff` | Compare candidate differential trace widths and gaps. 线宽、间距、权衡 | 只读 |

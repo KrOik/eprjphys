@@ -102,6 +102,10 @@
       themeRev: 0,
       selectedEcnId: null,
       selectedPinId: null,
+      pinStatusFilter: 'all', // 'all' | 'open' | 'resolved'
+      hideResolvedPins: false,
+      editingPinId: null,
+      editingChecklistId: null,
       inspectorFingerprint: null,
       disposeCanvasInteraction: null,
       invalidateRects: null,
@@ -887,7 +891,23 @@
         escapeHtml(r.body || '') + '</div>'
       ).join('');
       const st = pin.status === 'resolved' ? 'resolved' : 'open';
-      return '<div class="ws-rev-pin-card" data-pin-card="' + escapeHtml(pin.pin_id) + '">' +
+      const isEditing = revUi.editingPinId === pin.pin_id;
+      const safeId = escapeHtml(pin.pin_id);
+      if (isEditing) {
+        return '<div class="ws-rev-pin-card is-editing" data-pin-card="' + safeId + '">' +
+          '<div class="ws-rev-pin-meta">' +
+            '<span><strong>#' + escapeHtml(String(idx)) + '</strong> ' + escapeHtml(pin.author || 'reviewer') +
+            ' (' + escapeHtml(Number(pin.x_mm || 0).toFixed(2)) + ', ' + escapeHtml(Number(pin.y_mm || 0).toFixed(2)) + ' mm)</span>' +
+            '<span class="ws-rev-status-badge ws-rev-st-' + st + '">' + (st === 'resolved' ? '已解决' : '待处理') + '</span>' +
+          '</div>' +
+          '<div class="ws-rev-inline-row" style="margin-top:4px;">' +
+            '<input type="text" class="ws-rev-input" data-pin-edit-input="' + safeId + '" value="' + escapeHtml(pin.body || '') + '" style="flex:1;">' +
+            '<button type="button" class="btn btn-xs btn-primary" data-pin-edit-save="' + safeId + '">保存</button>' +
+            '<button type="button" class="btn btn-xs" data-pin-edit-cancel="' + safeId + '">取消</button>' +
+          '</div>' +
+        '</div>';
+      }
+      return '<div class="ws-rev-pin-card" data-pin-card="' + safeId + '">' +
         '<div class="ws-rev-pin-meta">' +
           '<span><strong>#' + escapeHtml(String(idx)) + '</strong> ' + escapeHtml(pin.author || 'reviewer') +
           ' (' + escapeHtml(Number(pin.x_mm || 0).toFixed(2)) + ', ' + escapeHtml(Number(pin.y_mm || 0).toFixed(2)) + ' mm)</span>' +
@@ -895,17 +915,79 @@
         '</div>' +
         '<div class="ws-rev-pin-body">' + escapeHtml(pin.body || '') + '</div>' +
         (repliesHtml ? '<div class="ws-rev-reply-list">' + repliesHtml + '</div>' : '') +
-        '<div class="ws-rev-inline-row" style="margin-top:6px;">' +
-          '<button type="button" class="btn btn-xs" data-pin-toggle="' + escapeHtml(pin.pin_id) + '" data-pin-next="' + (st === 'resolved' ? 'open' : 'resolved') + '">' +
-            (st === 'resolved' ? '重新打开' : '标记已解决') +
-          '</button>' +
-          '<button type="button" class="btn btn-xs" data-pin-focus="' + escapeHtml(pin.pin_id) + '">定位</button>' +
+        '<div class="ws-rev-pin-actions">' +
+          '<div class="ws-rev-inline-row">' +
+            '<button type="button" class="btn btn-xs" data-pin-toggle="' + safeId + '" data-pin-next="' + (st === 'resolved' ? 'open' : 'resolved') + '">' +
+              (st === 'resolved' ? '重新打开' : '标记已解决') +
+            '</button>' +
+            '<button type="button" class="btn btn-xs" data-pin-focus="' + safeId + '">定位</button>' +
+            '<button type="button" class="btn btn-xs" data-pin-edit="' + safeId + '">编辑</button>' +
+          '</div>' +
+          '<button type="button" class="btn btn-xs ws-rev-btn-danger" data-pin-delete="' + safeId + '">删除</button>' +
         '</div>' +
         '<div class="ws-rev-inline-row" style="margin-top:4px;">' +
-          '<input type="text" class="ws-rev-input" placeholder="添加回复…" data-pin-reply-input="' + escapeHtml(pin.pin_id) + '" style="flex:1;">' +
-          '<button type="button" class="btn btn-xs" data-pin-reply-save="' + escapeHtml(pin.pin_id) + '">回复</button>' +
+          '<input type="text" class="ws-rev-input" placeholder="输入回复…" data-pin-reply-input="' + safeId + '" style="flex:1;">' +
+          '<button type="button" class="btn btn-xs" data-pin-reply-save="' + safeId + '">回复</button>' +
         '</div>' +
       '</div>';
+    }
+
+    function savePinEdit(pinId, nextBody) {
+      const cleanBody = String(nextBody || '').trim();
+      if (!pinId || !cleanBody) return;
+      const pins = currentReviewData().pins || [];
+      const pin = pins.find((p) => p.pin_id === pinId);
+      if (!pin) return;
+      revUi.editingPinId = null;
+      vcsUpsertReviewPin({
+        pin_id: pin.pin_id,
+        x_mm: pin.x_mm,
+        y_mm: pin.y_mm,
+        body: cleanBody,
+        author: pin.author,
+        ecn_id: pin.ecn_id,
+        refdes: pin.refdes,
+        layer: pin.layer,
+        status: pin.status || 'open',
+      });
+    }
+
+    async function handleDeletePin(pinId) {
+      if (!pinId) return;
+      const wasSelected = revUi.selectedPinId === pinId;
+      if (revUi.editingPinId === pinId) revUi.editingPinId = null;
+      const resp = await vcsDeleteReviewPin(pinId);
+      if (resp && resp.ok) {
+        if (wasSelected) {
+          revUi.selectedPinId = null;
+          const sel = AppStore.selection;
+          if (sel && sel.kind === 'pin' && sel.id === pinId) {
+            AppStore.clearSelection('review');
+          }
+        }
+        Router.refreshActive();
+        scheduleDraw();
+      }
+    }
+
+    function saveChecklistRename(itemId, nextLabel) {
+      const cleanLabel = String(nextLabel || '').trim();
+      if (!itemId || !cleanLabel) return;
+      const cl = currentReviewData().checklist || [];
+      const existing = cl.find((item) => item.item_id === itemId);
+      revUi.editingChecklistId = null;
+      vcsUpdateReviewChecklist([{
+        item_id: itemId,
+        label: cleanLabel,
+        checked: Boolean(existing && existing.checked),
+      }]);
+    }
+
+    function handleAddChecklistItem(label) {
+      const cleanLabel = String(label || '').trim();
+      if (!cleanLabel) return;
+      const itemId = 'chk_custom_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+      vcsUpdateReviewChecklist([{ item_id: itemId, label: cleanLabel, checked: false }]);
     }
 
     function bindPinCardEvents(container) {
@@ -923,6 +1005,52 @@
           ev.stopPropagation();
           const pid = btn.getAttribute('data-pin-focus');
           if (pid) selectPinById(pid, true);
+        });
+      });
+      container.querySelectorAll('[data-pin-edit]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const pid = btn.getAttribute('data-pin-edit');
+          if (!pid) return;
+          revUi.editingPinId = pid;
+          Router.refreshActive();
+          const inp = document.querySelector('[data-pin-edit-input="' + pid + '"]');
+          if (inp) { inp.focus(); inp.select(); }
+        });
+      });
+      container.querySelectorAll('[data-pin-edit-save]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const pid = btn.getAttribute('data-pin-edit-save');
+          const inp = container.querySelector('[data-pin-edit-input="' + pid + '"]');
+          if (pid && inp) savePinEdit(pid, inp.value);
+        });
+      });
+      container.querySelectorAll('[data-pin-edit-cancel]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          revUi.editingPinId = null;
+          Router.refreshActive();
+        });
+      });
+      container.querySelectorAll('[data-pin-edit-input]').forEach((inp) => {
+        inp.addEventListener('keydown', (ev) => {
+          const pid = inp.getAttribute('data-pin-edit-input');
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            if (pid) savePinEdit(pid, inp.value);
+          } else if (ev.key === 'Escape') {
+            ev.preventDefault();
+            revUi.editingPinId = null;
+            Router.refreshActive();
+          }
+        });
+      });
+      container.querySelectorAll('[data-pin-delete]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const pid = btn.getAttribute('data-pin-delete');
+          if (pid) handleDeletePin(pid);
         });
       });
       container.querySelectorAll('[data-pin-reply-save]').forEach((btn) => {
@@ -2191,9 +2319,10 @@
       const t = tok();
       ctx.save();
       pins.forEach((pin, idx) => {
+        const isResolved = pin.status === 'resolved';
+        if (revUi.hideResolvedPins && isResolved) return;
         const [sx, sy] = worldToScreen(Number(pin.x_mm || 0), Number(pin.y_mm || 0), h);
         const isSelected = revUi.selectedPinId === pin.pin_id;
-        const isResolved = pin.status === 'resolved';
         const r = isSelected ? 11 : 9;
         ctx.beginPath();
         ctx.arc(sx, sy, r, 0, Math.PI * 2);
@@ -2316,9 +2445,19 @@
             renderDiffOverlay(ctx, diff, w, h);
           }
         } else if (mode === 'swipe') {
-          const splitX = Math.round(w * (state.vcs.swipeFrac || 0.5));
+          const swipeFrac = state.vcs.swipeFrac || 0.5;
+          const splitX = Math.round(w * swipeFrac);
           const handle = revUi.panel && revUi.panel.querySelector('#wsRevSwipeHandle');
-          if (handle) handle.style.left = splitX + 'px';
+          if (handle) {
+            handle.style.left = splitX + 'px';
+            const swipePct = Math.round(Math.max(5, Math.min(95, swipeFrac * 100)));
+            if (revUi.swipeSlider && typeof revUi.swipeSlider.syncAria === 'function') {
+              revUi.swipeSlider.syncAria(swipePct);
+            } else {
+              handle.setAttribute('aria-valuenow', String(swipePct));
+              handle.setAttribute('aria-valuetext', 'A ' + swipePct + '% / B ' + (100 - swipePct) + '%');
+            }
+          }
           const baseDraw = getCachedLayerDraw('base', diff, w, h, tw, th, dpr);
           const headDraw = getCachedLayerDraw('head', diff, w, h, tw, th, dpr);
           ctx.save();
@@ -2495,6 +2634,7 @@
       const pins = currentReviewData().pins || [];
       for (let i = pins.length - 1; i >= 0; i--) {
         const p = pins[i];
+        if (revUi.hideResolvedPins && p.status === 'resolved') continue;
         if (Math.hypot(wx - Number(p.x_mm || 0), wy - Number(p.y_mm || 0)) <= pinTol) {
           return { kind: 'pin', item: p, index: i + 1 };
         }
@@ -2656,9 +2796,9 @@
         }
       }
       const btnBar = revUi.panel.querySelector('#wsRevIsolateBtn');
-      if (btnBar) btnBar.classList.toggle('active', Boolean(iso.active && target));
+      if (btnBar) EDS.syncToggleButton(btnBar, Boolean(iso.active && target));
       const btnSearch = revUi.panel.querySelector('#wsRevIsolateSearch');
-      if (btnSearch) btnSearch.classList.toggle('active', Boolean(iso.active && iso.source === 'search'));
+      if (btnSearch) EDS.syncToggleButton(btnSearch, Boolean(iso.active && iso.source === 'search'));
     }
 
     function toggleRulerMode(forceState) {
@@ -2671,7 +2811,7 @@
       }
       if (revUi.panel) {
         const btn = revUi.panel.querySelector('#wsRevRuler');
-        if (btn) btn.classList.toggle('active', r.active);
+        if (btn) EDS.syncToggleButton(btn, r.active);
         const stage = revUi.panel.querySelector('#wsRevStage');
         if (stage) stage.classList.toggle('measuring', r.active);
       }
@@ -3175,23 +3315,73 @@
       const rev = currentReviewData();
       const pins = Array.isArray(rev.pins) ? rev.pins : [];
       const openPins = pins.filter((p) => p.status !== 'resolved').length;
+      const pinFilter = revUi.pinStatusFilter || 'all';
+      const filteredPins = pins
+        .map((p, i) => ({ pin: p, idx: i + 1 }))
+        .filter(({ pin }) => {
+          if (pinFilter === 'open') return pin.status !== 'resolved';
+          if (pinFilter === 'resolved') return pin.status === 'resolved';
+          return true;
+        });
       const cl = Array.isArray(rev.checklist) ? rev.checklist : [];
       const clDone = cl.filter((c) => c.checked).length;
       const sigs = Array.isArray(rev.signoffs) ? rev.signoffs : [];
       const authorDefault = String(state.vcs.owner || 'human:engineer').trim() || 'human:engineer';
 
-      const pinsHtml = pins.length > 0
-        ? pins.map((p, i) => renderPinCardHtml(p, i + 1)).join('')
-        : '<div class="ws-rev-ins-desc">尚无空间图钉批注。点击工具栏「图钉批注」并在画布任意坐标点击即可添加。</div>';
+      const pinFilters = [
+        { k: 'all', l: '全部' },
+        { k: 'open', l: '待处理' },
+        { k: 'resolved', l: '已解决' },
+      ];
+      const pinFilterBarHtml =
+        '<div class="ws-rev-pin-header">' +
+          '<h4>空间图钉批注（待处理 ' + openPins + ' / 共 ' + pins.length + '）</h4>' +
+          '<div class="ws-rev-chip-row" role="group" aria-label="图钉状态筛选">' +
+            pinFilters.map((f) =>
+              '<button type="button" class="ws-rev-chip' + (pinFilter === f.k ? ' active' : '') + '" data-pin-filter="' + f.k + '" aria-pressed="' + String(pinFilter === f.k) + '">' + f.l + '</button>'
+            ).join('') +
+          '</div>' +
+        '</div>' +
+        '<label class="ws-rev-chk ws-rev-hide-resolved-toggle">' +
+          '<input type="checkbox" id="wsRevHideResolvedPins"' + (revUi.hideResolvedPins ? ' checked' : '') + '>' +
+          '<span>隐藏画布已解决图钉</span>' +
+        '</label>';
+
+      const pinsHtml = pins.length === 0
+        ? '<div class="ws-rev-ins-desc">尚无空间图钉批注。点击工具栏「图钉批注」并在画布任意坐标点击即可添加。</div>'
+        : (filteredPins.length > 0
+            ? filteredPins.map(({ pin, idx }) => renderPinCardHtml(pin, idx)).join('')
+            : '<div class="ws-rev-ins-desc">当前筛选条件下无图钉批注。</div>');
 
       const clHtml = cl.length > 0
-        ? cl.map((item) =>
-            '<label class="ws-rev-checklist-item">' +
-              '<input type="checkbox" data-rev-chk="' + escapeHtml(item.item_id) + '"' + (item.checked ? ' checked' : '') + '>' +
-              '<span>' + escapeHtml(item.label || item.item_id) + '</span>' +
-            '</label>'
-          ).join('')
-        : '<div class="ws-rev-ins-desc">加载审查数据后将显示审查清单。</div>';
+        ? '<div class="ws-rev-checklist-list">' + cl.map((item) => {
+            const safeItemId = escapeHtml(item.item_id);
+            const itemLabel = item.label || item.item_id;
+            if (revUi.editingChecklistId === item.item_id) {
+              return '<div class="ws-rev-checklist-row is-editing" data-chk-row="' + safeItemId + '">' +
+                '<input type="text" class="ws-rev-input" data-chk-rename-input="' + safeItemId + '" value="' + escapeHtml(itemLabel) + '" style="flex:1;">' +
+                '<button type="button" class="btn btn-xs btn-primary" data-chk-rename-save="' + safeItemId + '">保存</button>' +
+                '<button type="button" class="btn btn-xs" data-chk-rename-cancel="' + safeItemId + '">取消</button>' +
+              '</div>';
+            }
+            return '<div class="ws-rev-checklist-row" data-chk-row="' + safeItemId + '">' +
+              '<label class="ws-rev-checklist-item' + (item.checked ? ' is-checked' : '') + '">' +
+                '<input type="checkbox" data-rev-chk="' + safeItemId + '"' + (item.checked ? ' checked' : '') + '>' +
+                '<span>' + escapeHtml(itemLabel) + '</span>' +
+              '</label>' +
+              '<div class="ws-rev-checklist-actions">' +
+                '<button type="button" class="btn btn-xs ws-rev-icon-btn" data-chk-rename="' + safeItemId + '" title="重命名" aria-label="重命名">✎</button>' +
+                '<button type="button" class="btn btn-xs ws-rev-icon-btn ws-rev-btn-danger" data-chk-delete="' + safeItemId + '" title="删除" aria-label="删除">×</button>' +
+              '</div>' +
+            '</div>';
+          }).join('') + '</div>'
+        : '<div class="ws-rev-ins-desc">暂无审查清单项，可在下方新增自定义检查项。</div>';
+
+      const clAddHtml =
+        '<div class="ws-rev-inline-row ws-rev-chk-add-row">' +
+          '<input type="text" id="wsRevChecklistAddInput" class="ws-rev-input" placeholder="新增检查项…" style="flex:1;">' +
+          '<button type="button" class="btn btn-xs" id="wsRevChecklistAddBtn">添加</button>' +
+        '</div>';
 
       const sigsHtml = sigs.length > 0
         ? sigs.map((s) =>
@@ -3207,18 +3397,20 @@
 
       return '<div class="ws-rev-review-grid">' +
         '<div class="ws-rev-review-box">' +
-          '<h4>空间图钉批注（待处理 ' + openPins + ' / 共 ' + pins.length + '）</h4>' +
+          pinFilterBarHtml +
           pinsHtml +
         '</div>' +
         '<div class="ws-rev-review-box">' +
           '<h4>审查清单（' + clDone + ' / ' + cl.length + '）</h4>' +
           clHtml +
-          '<h4 style="margin-top:8px;">版本签核与离线审查包导入</h4>' +
+          clAddHtml +
+          '<h4 style="margin-top:8px;">版本签核与审查包</h4>' +
           '<input type="text" id="wsRevSignoffAuthor" class="ws-rev-input" placeholder="签核人姓名" value="' + escapeHtml(authorDefault) + '">' +
           '<input type="text" id="wsRevSignoffNote" class="ws-rev-input" placeholder="签核意见（可选）">' +
           '<div class="ws-rev-inline-row">' +
             '<button type="button" class="btn btn-xs btn-primary" id="wsRevSignoffApprove">批准 (Approve)</button>' +
             '<button type="button" class="btn btn-xs" id="wsRevSignoffChanges">退回修改 (Request Changes)</button>' +
+            '<button type="button" class="btn btn-xs" id="wsRevExportBundleBtn">导出审查包</button>' +
             '<label class="btn btn-xs" style="cursor:pointer;">导入离线审查包<input type="file" id="wsRevImportBundleInput" accept=".json,application/json" style="display:none;"></label>' +
           '</div>' +
           '<h4 style="margin-top:6px;">签核历史</h4>' +
@@ -3484,7 +3676,8 @@
         if (pinIdx !== -1) {
           const pin = pins[pinIdx];
           const key = 'pin:' + String(pin.pin_id);
-          const fingerprint = key + '|' + diffSig + '|' + pinIdx + '|' + safeJsonFingerprint(pin);
+          const isEditingPin = revUi.editingPinId === pin.pin_id;
+          const fingerprint = key + '|' + diffSig + '|' + pinIdx + '|' + (isEditingPin ? 'edit' : 'view') + '|' + safeJsonFingerprint(pin);
           return { key, fingerprint, diff, pins, activePin: pin, activePinIdx: pinIdx, ecn: null, allAttrs: [], shownIndices: [], linkedIndices: [], linkedPins: [], curEcnSt: 'pending' };
         }
       }
@@ -3522,10 +3715,12 @@
         ? (diff.placement_diff.find((p) => p.refdes === ecn.refdes) || null)
         : null;
       const shownAttrs = shownIndices.map((idx) => ({ idx, attr: allAttrs[idx] }));
+      const editingLinkedPin = linkedPins.some((x) => x.pin.pin_id === revUi.editingPinId) ? String(revUi.editingPinId) : '';
       const key = 'ecn:' + String(ecn.id);
       const fingerprint = key + '|' + diffSig + '|' + curEcnSt + '|'
         + safeJsonFingerprint(ecn) + '|'
         + safeJsonFingerprint(placementEntry) + '|'
+        + editingLinkedPin + '|'
         + safeJsonFingerprint(linkedPins) + '|'
         + safeJsonFingerprint(shownAttrs) + '|'
         + (shownIndices.length > 0 ? attrCtxFp : '');
@@ -3720,6 +3915,18 @@
       revUi.drawerSplitter = null;
       revUi.panel = panel;
       revUi.tokens = readReviewTokens();
+
+      if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) {
+        stopBlinkLoop();
+        stopDiffProgressTick();
+        invalidateOffscreenCaches(true);
+        panel.innerHTML = EDS.OfflineDemoGuard({
+          workspace: '设计审查',
+          description: '当前处于离线演示预览模式（只读），2D 几何 Diff 与物理归因审查需要连接本地引擎并读取工程版本历史。可返回物理分析继续体验示例板，或连接本地引擎启用完整功能。',
+        });
+        EDS.bindOfflineDemoGuard(panel);
+        return;
+      }
 
       const v = state.vcs;
       const scope = vcsDiffScopeKey();
@@ -3930,11 +4137,11 @@
                 '<input type="number" id="wsRevMoveTol" class="jlc-rules-cell-input" style="width:66px;" step="0.01" min="0" max="5" value="' + escapeHtml(String(state.vcs.moveToleranceMm != null ? state.vcs.moveToleranceMm : 0.05)) + '" />' +
               '</label>' +
               '<button type="button" class="btn btn-xs" id="wsRevFit">适配视图</button>' +
-              '<button type="button" class="btn btn-xs' + (state.vcs.diffOnly ? ' active' : '') + '" id="wsRevDiffOnly">仅变更</button>' +
-              '<button type="button" class="btn btn-xs' + (revUi.showLabels ? ' active' : '') + '" id="wsRevLabels">位号</button>' +
-              '<button type="button" class="btn btn-xs' + (revUi.pinMode ? ' active' : '') + '" id="wsRevPinMode" title="开启后点击画布任意坐标添加空间批注图钉">图钉批注</button>' +
-              '<button type="button" class="btn btn-xs' + (iso.active && isoTarget ? ' active' : '') + '" id="wsRevIsolateBtn" title="隔离当前选中 ECN 的网络/位号（Esc 清除）">隔离</button>' +
-              '<button type="button" class="btn btn-xs' + (ruler.active ? ' active' : '') + '" id="wsRevRuler" title="点对点测距 (快捷键 M)">测距</button>' +
+              '<button type="button" class="btn btn-xs' + (state.vcs.diffOnly ? ' active' : '') + '" id="wsRevDiffOnly" aria-pressed="' + (state.vcs.diffOnly ? 'true' : 'false') + '">仅变更</button>' +
+              '<button type="button" class="btn btn-xs' + (revUi.showLabels ? ' active' : '') + '" id="wsRevLabels" aria-pressed="' + (revUi.showLabels ? 'true' : 'false') + '">位号</button>' +
+              '<button type="button" class="btn btn-xs' + (revUi.pinMode ? ' active' : '') + '" id="wsRevPinMode" aria-pressed="' + (revUi.pinMode ? 'true' : 'false') + '" title="开启后点击画布任意坐标添加空间批注图钉">图钉批注</button>' +
+              '<button type="button" class="btn btn-xs' + (iso.active && isoTarget ? ' active' : '') + '" id="wsRevIsolateBtn" aria-pressed="' + (iso.active && isoTarget ? 'true' : 'false') + '" title="隔离当前选中 ECN 的网络/位号（Esc 清除）">隔离</button>' +
+              '<button type="button" class="btn btn-xs' + (ruler.active ? ' active' : '') + '" id="wsRevRuler" aria-pressed="' + (ruler.active ? 'true' : 'false') + '" title="点对点测距 (快捷键 M)">测距</button>' +
               '<button type="button" class="btn btn-xs ws-rev-adv-only' + (!revUi.filtersCollapsed ? ' active' : '') + '" id="wsRevToggleFilters" aria-controls="wsRevFilters" aria-expanded="' + String(!revUi.filtersCollapsed) + '" title="收起或展开图层筛选条">' + (revUi.filtersCollapsed ? '展开筛选 ▾' : '收起筛选 ▴') + '</button>' +
             '</div>' +
           '</div>' +
@@ -3969,28 +4176,41 @@
           '</div>' +
 
           '<div id="wsRevStage" class="ws-rev-stage' + (revUi.pinMode ? ' pin-mode' : '') + (ruler.active ? ' measuring' : '') + '">' +
-            '<canvas id="wsRevCanvas" class="ws-rev-canvas' + (mode === 'side-by-side' ? ' is-hidden' : '') + '"></canvas>' +
+            '<canvas id="wsRevCanvas" class="ws-rev-canvas' + (mode === 'side-by-side' ? ' is-hidden' : '') + '" role="img" tabindex="0" aria-label="PCB 设计差异对比画布"></canvas>' +
             '<div id="wsRevSplit" class="ws-rev-split' + (mode === 'side-by-side' ? ' show' : '') + '">' +
               '<div class="ws-rev-pane">' +
-                '<canvas id="wsRevCanvasA" class="ws-rev-canvas"></canvas>' +
+                '<canvas id="wsRevCanvasA" class="ws-rev-canvas" role="img" tabindex="0" aria-label="基准版本 A 对比画布"></canvas>' +
                 '<span class="ws-rev-pane-tag">' + EDS.RoleBadge('A') + escapeHtml(shortRef(state.vcs.diffBaseRef)) + '</span>' +
               '</div>' +
               '<div class="ws-rev-pane">' +
-                '<canvas id="wsRevCanvasB" class="ws-rev-canvas"></canvas>' +
+                '<canvas id="wsRevCanvasB" class="ws-rev-canvas" role="img" tabindex="0" aria-label="目标版本 B 对比画布"></canvas>' +
                 '<span class="ws-rev-pane-tag">' + EDS.RoleBadge('B') + escapeHtml(shortRef(state.vcs.diffHeadRef)) + '</span>' +
               '</div>' +
             '</div>' +
             '<div id="wsRevSwipeTags" class="ws-rev-swipe-tags' + (mode === 'swipe' && diff ? ' show' : '') + '">' +
               '<span class="ws-rev-pane-tag">' + EDS.RoleBadge('A') + escapeHtml(shortRef(state.vcs.diffBaseRef)) + '（左）</span>' +
+              '<div class="ws-rev-swipe-controls" role="group" aria-label="对比分割线单点调节">' +
+                '<button type="button" class="btn btn-xs" id="wsRevSwipeLeft" title="分割线向左移动" aria-label="分割线向左移动">◀</button>' +
+                '<button type="button" class="btn btn-xs" id="wsRevSwipeCenter" title="分割线居中 (50%)" aria-label="分割线居中 50%">50%</button>' +
+                '<button type="button" class="btn btn-xs" id="wsRevSwipeRight" title="分割线向右移动" aria-label="分割线向右移动">▶</button>' +
+              '</div>' +
               '<span class="ws-rev-pane-tag">' + EDS.RoleBadge('B') + escapeHtml(shortRef(state.vcs.diffHeadRef)) + '（右）</span>' +
             '</div>' +
-            '<div id="wsRevSwipeHandle" class="ws-rev-swipe-handle' + (mode === 'swipe' && diff ? ' show' : '') + '" title="拖动对比 A 与 B">' +
-              '<div class="ws-rev-swipe-knob">⇄</div>' +
+            '<div id="wsRevSwipeHandle" class="ws-rev-swipe-handle' + (mode === 'swipe' && diff ? ' show' : '') + '" role="slider" tabindex="0" aria-orientation="horizontal" aria-valuemin="5" aria-valuemax="95" aria-valuenow="' + Math.round(Math.max(5, Math.min(95, (state.vcs.swipeFrac || 0.5) * 100))) + '" aria-valuetext="A ' + Math.round(Math.max(5, Math.min(95, (state.vcs.swipeFrac || 0.5) * 100))) + '% / B ' + (100 - Math.round(Math.max(5, Math.min(95, (state.vcs.swipeFrac || 0.5) * 100)))) + '%" aria-label="对比分割线位置" title="拖动或使用方向键对比 A 与 B">' +
+              '<div class="ws-rev-swipe-knob" aria-hidden="true">⇄</div>' +
             '</div>' +
             '<div id="wsRevHud" class="ws-rev-hud"></div>' +
             '<div id="wsRevPinComposer" class="ws-rev-pin-composer">' +
               '<div class="ws-rev-pin-composer-hdr"><span>添加图钉批注</span><span id="wsRevPinCoord"></span></div>' +
-              '<textarea id="wsRevPinInput" class="ws-rev-textarea" rows="3" placeholder="输入审查意见…"></textarea>' +
+              EDS.FormField({
+                id: 'wsRevPinInput',
+                tag: 'textarea',
+                label: '审查意见',
+                srOnly: true,
+                className: 'ws-rev-textarea',
+                placeholder: '输入审查意见…',
+                attrs: { rows: '3' },
+              }) +
               '<div class="ws-rev-inline-row">' +
                 '<button type="button" class="btn btn-xs btn-primary" id="wsRevPinSave">保存图钉</button>' +
                 '<button type="button" class="btn btn-xs" id="wsRevPinCancel">取消</button>' +
@@ -4304,28 +4524,31 @@
       }
       const diffOnlyBtn = panel.querySelector('#wsRevDiffOnly');
       if (diffOnlyBtn) {
+        EDS.syncToggleButton(diffOnlyBtn, Boolean(state.vcs.diffOnly));
         diffOnlyBtn.addEventListener('click', () => {
           const nextDiffOnly = !state.vcs.diffOnly;
           resolveDeps().AppStore.patchVcs({ diffOnly: nextDiffOnly });
-          diffOnlyBtn.classList.toggle('active', nextDiffOnly);
+          EDS.syncToggleButton(diffOnlyBtn, nextDiffOnly);
           invalidateOffscreenCaches(false);
           scheduleDraw();
         });
       }
       const labelsBtn = panel.querySelector('#wsRevLabels');
       if (labelsBtn) {
+        EDS.syncToggleButton(labelsBtn, Boolean(revUi.showLabels));
         labelsBtn.addEventListener('click', () => {
           revUi.showLabels = !revUi.showLabels;
-          labelsBtn.classList.toggle('active', revUi.showLabels);
+          EDS.syncToggleButton(labelsBtn, revUi.showLabels);
           invalidateOffscreenCaches(false);
           scheduleDraw();
         });
       }
       const pinModeBtn = panel.querySelector('#wsRevPinMode');
       if (pinModeBtn) {
+        EDS.syncToggleButton(pinModeBtn, Boolean(revUi.pinMode));
         pinModeBtn.addEventListener('click', () => {
           revUi.pinMode = !revUi.pinMode;
-          pinModeBtn.classList.toggle('active', revUi.pinMode);
+          EDS.syncToggleButton(pinModeBtn, revUi.pinMode);
           const stageEl = panel.querySelector('#wsRevStage');
           if (stageEl) stageEl.classList.toggle('pin-mode', revUi.pinMode);
           if (!revUi.pinMode) {
@@ -4662,6 +4885,10 @@
           if (diff) body.innerHTML = renderSchematicDrawerHtml(diff);
           const nextSel = body.querySelector('#wsRevSchSheet');
           if (nextSel && typeof nextSel.focus === 'function') nextSel.focus();
+        }
+        if (target && target.id === 'wsRevHideResolvedPins') {
+          revUi.hideResolvedPins = Boolean(target.checked);
+          scheduleDraw();
           return;
         }
         if (target && target.hasAttribute && target.hasAttribute('data-rev-chk')) {
@@ -4686,14 +4913,75 @@
           target.value = '';
         }
       });
+      body.addEventListener('keydown', (ev) => {
+        const target = ev.target;
+        if (!target || !target.hasAttribute) return;
+        if (target.hasAttribute('data-pin-edit-input')) {
+          const pid = target.getAttribute('data-pin-edit-input');
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            if (pid) savePinEdit(pid, target.value);
+          } else if (ev.key === 'Escape') {
+            ev.preventDefault();
+            revUi.editingPinId = null;
+            body.innerHTML = renderReviewsDrawerHtml();
+          }
+          return;
+        }
+        if (target.hasAttribute('data-chk-rename-input')) {
+          const itemId = target.getAttribute('data-chk-rename-input');
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            if (itemId) saveChecklistRename(itemId, target.value);
+          } else if (ev.key === 'Escape') {
+            ev.preventDefault();
+            revUi.editingChecklistId = null;
+            body.innerHTML = renderReviewsDrawerHtml();
+          }
+          return;
+        }
+        if (target.id === 'wsRevChecklistAddInput' && ev.key === 'Enter') {
+          ev.preventDefault();
+          const text = target.value.trim();
+          if (text) {
+            target.value = '';
+            handleAddChecklistItem(text);
+          }
+        }
+      });
       body.addEventListener('click', ev => {
-        const pinBtn = ev.target.closest('[data-pin-toggle],[data-pin-focus],[data-pin-reply-save],#wsRevSignoffApprove,#wsRevSignoffChanges');
+        const pinBtn = ev.target.closest(
+          '[data-pin-filter],[data-pin-toggle],[data-pin-focus],[data-pin-edit],[data-pin-edit-save],[data-pin-edit-cancel],[data-pin-delete],[data-pin-reply-save],' +
+          '[data-chk-rename],[data-chk-rename-save],[data-chk-rename-cancel],[data-chk-delete],#wsRevChecklistAddBtn,' +
+          '#wsRevExportBundleBtn,#wsRevSignoffApprove,#wsRevSignoffChanges'
+        );
         if (pinBtn && body.contains(pinBtn)) {
           ev.stopPropagation();
-          if (pinBtn.hasAttribute('data-pin-toggle')) {
+          if (pinBtn.hasAttribute('data-pin-filter')) {
+            revUi.pinStatusFilter = pinBtn.getAttribute('data-pin-filter') || 'all';
+            body.innerHTML = renderReviewsDrawerHtml();
+          } else if (pinBtn.hasAttribute('data-pin-toggle')) {
             vcsSetReviewPinStatus(pinBtn.getAttribute('data-pin-toggle'), pinBtn.getAttribute('data-pin-next') || 'resolved');
           } else if (pinBtn.hasAttribute('data-pin-focus')) {
             selectPinById(pinBtn.getAttribute('data-pin-focus'), true);
+          } else if (pinBtn.hasAttribute('data-pin-edit')) {
+            const pid = pinBtn.getAttribute('data-pin-edit');
+            if (pid) {
+              revUi.editingPinId = pid;
+              body.innerHTML = renderReviewsDrawerHtml();
+              const inp = body.querySelector('[data-pin-edit-input="' + pid + '"]');
+              if (inp) { inp.focus(); inp.select(); }
+            }
+          } else if (pinBtn.hasAttribute('data-pin-edit-save')) {
+            const pid = pinBtn.getAttribute('data-pin-edit-save');
+            const inp = body.querySelector('[data-pin-edit-input="' + pid + '"]');
+            if (pid && inp) savePinEdit(pid, inp.value);
+          } else if (pinBtn.hasAttribute('data-pin-edit-cancel')) {
+            revUi.editingPinId = null;
+            body.innerHTML = renderReviewsDrawerHtml();
+          } else if (pinBtn.hasAttribute('data-pin-delete')) {
+            const pid = pinBtn.getAttribute('data-pin-delete');
+            if (pid) handleDeletePin(pid);
           } else if (pinBtn.hasAttribute('data-pin-reply-save')) {
             const pid = pinBtn.getAttribute('data-pin-reply-save');
             const inp = body.querySelector('[data-pin-reply-input="' + pid + '"]');
@@ -4702,6 +4990,39 @@
               if (inp) inp.value = '';
               vcsReplyReviewPin(pid, text);
             }
+          } else if (pinBtn.hasAttribute('data-chk-rename')) {
+            const itemId = pinBtn.getAttribute('data-chk-rename');
+            if (itemId) {
+              revUi.editingChecklistId = itemId;
+              body.innerHTML = renderReviewsDrawerHtml();
+              const inp = body.querySelector('[data-chk-rename-input="' + itemId + '"]');
+              if (inp) { inp.focus(); inp.select(); }
+            }
+          } else if (pinBtn.hasAttribute('data-chk-rename-save')) {
+            const itemId = pinBtn.getAttribute('data-chk-rename-save');
+            const inp = body.querySelector('[data-chk-rename-input="' + itemId + '"]');
+            if (itemId && inp) saveChecklistRename(itemId, inp.value);
+          } else if (pinBtn.hasAttribute('data-chk-rename-cancel')) {
+            revUi.editingChecklistId = null;
+            body.innerHTML = renderReviewsDrawerHtml();
+          } else if (pinBtn.hasAttribute('data-chk-delete')) {
+            const itemId = pinBtn.getAttribute('data-chk-delete');
+            if (itemId) {
+              if (revUi.editingChecklistId === itemId) revUi.editingChecklistId = null;
+              vcsDeleteReviewChecklistItem(itemId);
+            }
+          } else if (pinBtn.id === 'wsRevChecklistAddBtn') {
+            const inp = body.querySelector('#wsRevChecklistAddInput');
+            const text = inp ? inp.value.trim() : '';
+            if (text) {
+              if (inp) inp.value = '';
+              handleAddChecklistItem(text);
+            }
+          } else if (pinBtn.id === 'wsRevExportBundleBtn') {
+            vcsExportReviewBundle({
+              baseLabel: shortRef(state.vcs.diffBaseRef),
+              headLabel: shortRef(state.vcs.diffHeadRef),
+            });
           } else if (pinBtn.id === 'wsRevSignoffApprove' || pinBtn.id === 'wsRevSignoffChanges') {
             const authorEl = body.querySelector('#wsRevSignoffAuthor');
             const noteEl = body.querySelector('#wsRevSignoffNote');
@@ -4817,6 +5138,11 @@
 
       const cvA = panel.querySelector('#wsRevCanvasA');
       const cvB = panel.querySelector('#wsRevCanvasB');
+      if (typeof EDS !== 'undefined' && EDS && typeof EDS.attachCanvasSemantics === 'function') {
+        EDS.attachCanvasSemantics(cv, { label: 'PCB 设计差异对比画布', focusable: true });
+        if (cvA) EDS.attachCanvasSemantics(cvA, { label: '基准版本 A 对比画布', focusable: true });
+        if (cvB) EDS.attachCanvasSemantics(cvB, { label: '目标版本 B 对比画布', focusable: true });
+      }
       const boundCanvases = [cv, cvA, cvB].filter(Boolean);
       let cachedStageRect = null;
       const cachedCanvasRects = new WeakMap();
@@ -4847,6 +5173,10 @@
         window.addEventListener('scroll', invalidateRects, { passive: true, capture: true });
       }
       revUi.disposeCanvasInteraction = () => {
+        if (revUi.swipeSlider && typeof revUi.swipeSlider.destroy === 'function') {
+          revUi.swipeSlider.destroy();
+        }
+        revUi.swipeSlider = null;
         for (let i = 0; i < cancelPendingMoves.length; i++) {
           cancelPendingMoves[i]();
         }
@@ -5166,43 +5496,119 @@
           if (coordEl) coordEl.textContent = 'X ' + wx.toFixed(2) + ' mm  Y ' + wy.toFixed(2) + ' mm';
           scheduleDraw();
         }, { passive: false });
+
+        targetCv.addEventListener('keydown', (ev) => {
+          if (!state.vcs.diffData) return;
+          if (ev.defaultPrevented || ev.isComposing || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+          const shortcutsApi = (typeof EDS !== 'undefined' && EDS && EDS.Shortcuts)
+            || (typeof globalThis !== 'undefined' && globalThis.__EDS_SHORTCUTS__)
+            || null;
+          if (shortcutsApi && typeof shortcutsApi.isEditableTarget === 'function') {
+            if (shortcutsApi.isEditableTarget(ev.target)) return;
+          }
+          if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight' || ev.key === 'ArrowUp' || ev.key === 'ArrowDown') {
+            ev.preventDefault();
+            const panStep = ev.shiftKey ? 120 : 40;
+            const dx = ev.key === 'ArrowLeft' ? panStep : (ev.key === 'ArrowRight' ? -panStep : 0);
+            const dy = ev.key === 'ArrowUp' ? -panStep : (ev.key === 'ArrowDown' ? panStep : 0);
+            pushRevHist();
+            resolveDeps().AppStore.patchVcs({
+              diffTargetCam: null,
+              diffCam: Object.assign({}, state.vcs.diffCam, {
+                ox: (state.vcs.diffCam.ox || 0) + dx,
+                oy: (state.vcs.diffCam.oy || 0) + dy,
+              }),
+            });
+            pushRevHist();
+            scheduleDraw();
+            return;
+          }
+          if (ev.key === '+' || ev.key === '=' || ev.code === 'NumpadAdd' || ev.key === '-' || ev.code === 'NumpadSubtract') {
+            ev.preventDefault();
+            const zoomIn = ev.key === '+' || ev.key === '=' || ev.code === 'NumpadAdd';
+            const rect = targetCv.getBoundingClientRect();
+            const cw = rect.width || targetCv.clientWidth || targetCv.width || 400;
+            const ch = rect.height || targetCv.clientHeight || targetCv.height || 300;
+            const sx = cw * 0.5;
+            const sy = ch * 0.5;
+            const [wx, wy] = screenToWorld(sx, sy, ch);
+            const factor = zoomIn ? 1.25 : 1 / 1.25;
+            const nextScale = Math.max(0.4, Math.min(240, (state.vcs.diffCam.scale || 1) * factor));
+            pushRevHist();
+            resolveDeps().AppStore.patchVcs({
+              diffTargetCam: null,
+              diffCam: Object.assign({}, state.vcs.diffCam, {
+                scale: nextScale,
+                ox: sx - wx * nextScale,
+                oy: (ch - sy) - wy * nextScale,
+              }),
+            });
+            pushRevHist();
+            scheduleDraw();
+            return;
+          }
+          if (ev.key === '0' || ev.code === 'Digit0' || ev.code === 'Numpad0') {
+            ev.preventDefault();
+            pushRevHist();
+            resolveDeps().AppStore.patchVcs({ diffFocusBox: null }, { silent: true });
+            fitBbox(state.vcs.diffBoardBbox, true);
+            pushRevHist();
+            scheduleDraw();
+          }
+        });
       };
 
       boundCanvases.forEach(bindSingleCanvas);
 
       if (swipeHandle) {
-        swipeHandle.addEventListener('mousedown', (ev) => {
-          ev.stopPropagation();
-          revUi.swipeDragging = true;
-        });
+        if (typeof EDS !== 'undefined' && EDS && typeof EDS.attachSwipeSlider === 'function') {
+          revUi.swipeSlider = EDS.attachSwipeSlider(swipeHandle, {
+            trackEl: stage,
+            min: 5,
+            max: 95,
+            defaultValue: 50,
+            value: Math.round(Math.max(5, Math.min(95, (state.vcs.swipeFrac || 0.5) * 100))),
+            label: '对比分割线位置',
+            stepLeftBtn: panel.querySelector('#wsRevSwipeLeft'),
+            centerBtn: panel.querySelector('#wsRevSwipeCenter'),
+            stepRightBtn: panel.querySelector('#wsRevSwipeRight'),
+            onChange: (_pct, frac) => {
+              resolveDeps().AppStore.patchVcs({ swipeFrac: frac }, { silent: true });
+              scheduleDraw();
+            },
+          });
+        }
       }
     }
 
     // Global mouseup/mousemove & theme/vcs bus hooks (registered once)
-    window.addEventListener('mouseup', () => {
-      const wasPanInteracting = revUi.panInteracting;
-      revUi.dragging = false;
-      revUi.panInteracting = false;
-      revUi.swipeDragging = false;
-      const stage = revUi.panel && revUi.panel.querySelector('#wsRevStage');
-      if (stage) stage.classList.remove('dragging');
-      if (wasPanInteracting && !revUi.wheelInteracting && !state.vcs.diffTargetCam && Router.current() === 'review') {
+    if (typeof window !== 'undefined') {
+      window.addEventListener('mouseup', () => {
+        const wasPanInteracting = revUi.panInteracting;
+        revUi.dragging = false;
+        revUi.panInteracting = false;
+        revUi.swipeDragging = false;
+        const stage = revUi.panel && revUi.panel.querySelector('#wsRevStage');
+        if (stage) stage.classList.remove('dragging');
+        if (wasPanInteracting && !revUi.wheelInteracting && !state.vcs.diffTargetCam && Router.current() === 'review') {
+          scheduleDraw();
+        }
+      });
+      window.addEventListener('mousemove', (ev) => {
+        if (!revUi.swipeDragging || !revUi.panel) return;
+        const stage = revUi.panel.querySelector('#wsRevStage');
+        if (!stage) return;
+        const rect = stage.getBoundingClientRect();
+        resolveDeps().AppStore.patchVcs({
+          swipeFrac: Math.max(0.05, Math.min(0.95, (ev.clientX - rect.left) / Math.max(rect.width, 1))),
+        }, { silent: true });
         scheduleDraw();
-      }
-    });
-    window.addEventListener('mousemove', (ev) => {
-      if (!revUi.swipeDragging || !revUi.panel) return;
-      const stage = revUi.panel.querySelector('#wsRevStage');
-      if (!stage) return;
-      const rect = stage.getBoundingClientRect();
-      resolveDeps().AppStore.patchVcs({
-        swipeFrac: Math.max(0.05, Math.min(0.95, (ev.clientX - rect.left) / Math.max(rect.width, 1))),
-      }, { silent: true });
-      scheduleDraw();
-    });
+      });
+    }
 
     // Review-scoped keyboard shortcuts (ECN step, ruler, Escape clear ruler/isolation)
-    document.addEventListener('keydown', (ev) => {
+    if (typeof document !== 'undefined') {
+      document.addEventListener('keydown', (ev) => {
       if (Router.current() !== 'review') return;
       if (ev.defaultPrevented || ev.isComposing) return;
       const shortcutsApi = (typeof EDS !== 'undefined' && EDS && EDS.Shortcuts)
@@ -5278,7 +5684,8 @@
         ev.preventDefault();
         toggleRulerMode();
       }
-    });
+      });
+    }
 
     Bus.on('theme', () => {
       revUi.tokens = readReviewTokens();
@@ -5297,6 +5704,18 @@
       if (invalidated) {
         revUi.selectedEcnId = null;
         revUi.selectedPinId = null;
+        revUi.editingPinId = null;
+        revUi.editingChecklistId = null;
+      } else if (reason === 'review-updated' && revUi.selectedPinId) {
+        const pins = currentReviewData().pins || [];
+        if (!pins.some((p) => p.pin_id === revUi.selectedPinId)) {
+          const prevPinId = revUi.selectedPinId;
+          revUi.selectedPinId = null;
+          const sel = AppStore.selection;
+          if (sel && sel.kind === 'pin' && sel.id === prevPinId) {
+            AppStore.clearSelection('review');
+          }
+        }
       }
       if (invalidated || reason === 'refresh-end' || reason === 'diff-end' ||
           reason === 'diff-start' || reason === 'review-updated' || reason === 'diff-cancelled') {
@@ -5319,6 +5738,7 @@
     Router.register('review', {
       title: '设计审查',
       getSubtitle(ctx) {
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return '离线演示模式（只读）';
         if (!ctx.project.connected) return '连接工程后进行 2D 几何 Diff 与物理归因审查';
         const diff = vcsCurrentDiff();
         if (diff) {
@@ -5329,6 +5749,7 @@
         return '查看 PCB 设计变更';
       },
       getPrimaryAction(ctx) {
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return null;
         if (!ctx.project.connected) {
           return {
             label: '选择对比基线',
@@ -5366,6 +5787,7 @@
         };
       },
       renderSecondaryActions(slot, ctx) {
+        if (typeof EDS !== 'undefined' && EDS.isOfflineDemoMode && EDS.isOfflineDemoMode()) return;
         if (!ctx.project.connected) return;
         if (isDiffCurrent() && !state.vcs.diffBusy) {
           const btnRerun = document.createElement('button');
