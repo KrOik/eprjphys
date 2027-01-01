@@ -174,6 +174,74 @@ class ThermalTransientOptions(_StrictInputModel):
     )
 
 
+class InterconnectConfigInput(_StrictInputModel):
+    """Strict validated overrides matching `InterconnectConfig` for multi-node interconnect modeling."""
+
+    solder_k_w_per_mk: float | None = Field(
+        default=None, gt=0.0, le=1000.0, description="Solder thermal conductivity (W/m·K)."
+    )
+    solder_standoff_mm: float | None = Field(
+        default=None, gt=0.0, le=10.0, description="Solder joint standoff height (mm)."
+    )
+    stencil_coverage: float | None = Field(
+        default=None, gt=0.0, le=1.0, description="Solder paste stencil coverage fraction (0..1]."
+    )
+    void_fraction: float | None = Field(
+        default=None, ge=0.0, le=1.0, description="Solder void area fraction [0..1]."
+    )
+    via_wick_fraction: float | None = Field(
+        default=None, ge=0.0, le=1.0, description="Uncapped EPAD via solder wicking fraction [0..1]."
+    )
+    min_effective_solder_fraction: float | None = Field(
+        default=None, gt=0.0, le=1.0, description="Minimum effective solder area fraction floor."
+    )
+    leadframe_alloy: Literal["copper", "alloy42"] | None = Field(
+        default=None, description="Leadframe alloy ('copper' or 'alloy42')."
+    )
+    leadframe_k_w_per_mk: float | None = Field(
+        default=None, gt=0.0, le=1000.0, description="Custom leadframe conductivity (W/m·K)."
+    )
+    lead_style: Literal["auto", "gull_wing", "j_lead", "qfn"] | None = Field(
+        default=None, description="Package lead geometry style."
+    )
+    lead_length_mm: float | None = Field(
+        default=None, gt=0.0, le=50.0, description="Effective lead length (mm)."
+    )
+    lead_width_mm: float | None = Field(
+        default=None, gt=0.0, le=50.0, description="Effective lead width (mm)."
+    )
+    lead_thickness_mm: float | None = Field(
+        default=None, gt=0.0, le=10.0, description="Effective lead thickness (mm)."
+    )
+    solder_fillet_rth_c_per_w: float | None = Field(
+        default=None, gt=0.0, le=10000.0, description="Per-pin solder fillet resistance (C/W)."
+    )
+    bga_ball_height_mm: float | None = Field(
+        default=None, gt=0.0, le=10.0, description="BGA collapsed ball height (mm)."
+    )
+    bga_pad_radius_mm: float | None = Field(
+        default=None, gt=0.0, le=10.0, description="BGA pad radius (mm)."
+    )
+    bga_mid_radius_mm: float | None = Field(
+        default=None, gt=0.0, le=10.0, description="BGA ball mid-plane radius (mm)."
+    )
+    bga_die_shadow_ratio: float | None = Field(
+        default=None, gt=0.0, le=1.0, description="BGA die-shadow inner ball ratio (0..1]."
+    )
+    bga_substrate_r_spread_c_per_w: float | None = Field(
+        default=None, ge=0.0, le=10000.0, description="BGA package substrate spreading Rth (C/W)."
+    )
+    r_epad_branch_c_per_w: float | None = Field(
+        default=None, gt=0.0, le=1.0e12, description="Explicit EPAD branch resistance override (C/W)."
+    )
+    r_lead_per_pin_c_per_w: float | None = Field(
+        default=None, gt=0.0, le=1.0e12, description="Explicit per-lead resistance override (C/W)."
+    )
+    r_j_to_leads_internal_c_per_w: float | None = Field(
+        default=None, gt=0.0, le=1.0e12, description="Explicit junction-to-leads internal Rth (C/W)."
+    )
+
+
 class ThermalTrialDeviceSpec(_StrictInputModel):
     """Device heat-source and JEDEC 2R override entry for `eprjphys_power_thermal_solve`."""
 
@@ -206,6 +274,21 @@ class ThermalTrialDeviceSpec(_StrictInputModel):
     )
     theta_jc_c_per_w: float | None = Field(
         default=None, ge=0.001, le=10000.0, description="Rjc (C/W)."
+    )
+    theta_jc_bottom_c_per_w: float | None = Field(
+        default=None, ge=0.001, le=10000.0, description="Rjc bottom (C/W)."
+    )
+    psi_jt_c_per_w: float | None = Field(
+        default=None, ge=0.001, le=10000.0, description="Psi_JT (C/W)."
+    )
+    psi_jb_c_per_w: float | None = Field(
+        default=None, ge=0.001, le=10000.0, description="Psi_JB (C/W)."
+    )
+    interconnect_mode: Literal["auto", "legacy_2r"] | None = Field(
+        default=None, description="Interconnect network mode ('auto' or 'legacy_2r')."
+    )
+    interconnect: InterconnectConfigInput | None = Field(
+        default=None, description="Multi-node solder, leadframe, and BGA interconnect overrides."
     )
     heatsink_rth_c_per_w: float | None = Field(
         default=None, ge=0.001, le=10000.0, description="Heatsink Rth (C/W)."
@@ -301,6 +384,7 @@ class ThermalSolveOptions(_StrictInputModel):
 
 __all__ = [
     "ChassisContactInput",
+    "InterconnectConfigInput",
     "ThermalEdgeClampInput",
     "PowerWaveformSpec",
     "ThermalSolveOptions",

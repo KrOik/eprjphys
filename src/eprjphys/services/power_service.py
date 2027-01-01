@@ -581,11 +581,36 @@ def _resolve_or_solve_thermal_volume(
     intent_path: Path | None = None,
 ) -> tuple[str, dict[str, Any]]:
     from eprjphys.orchestration.board_cache import compute_geometry_hash
-    from eprjphys.orchestration.thermal_study import resolve_cached_thermal_volume
+    from eprjphys.orchestration.thermal_inputs import thermal_options
+    from eprjphys.orchestration.thermal_study import (
+        cached_thermal_catalog,
+        compute_thermal_scenario_key,
+        resolve_cached_thermal_volume,
+        resolve_pinout_for_board,
+    )
 
     board, intent = _thermal_board(board_path, intent_path)
     geom_hash = compute_geometry_hash(board)
-    vol = resolve_cached_thermal_volume(geom_hash)
+    pinout = resolve_pinout_for_board(board, source_path=board_path)
+    trial_data = thermal_options(
+        {},
+        intent,
+        lambda: cached_thermal_catalog(
+            board,
+            geometry_hash=geom_hash,
+            pinout=pinout,
+            intent=intent,
+        ),
+    )
+    scenario_key = compute_thermal_scenario_key(
+        board,
+        trial_data,
+        dc=None,
+        geometry_hash=geom_hash,
+        pinout=pinout,
+        intent=intent,
+    )
+    vol = resolve_cached_thermal_volume(geom_hash, scenario_key=scenario_key)
     if vol is None:
         run_power_thermal_solve(
             board_path,
@@ -594,7 +619,7 @@ def _resolve_or_solve_thermal_volume(
             include_fields=False,
             surface="mcp",
         )
-        vol = resolve_cached_thermal_volume(geom_hash)
+        vol = resolve_cached_thermal_volume(geom_hash, scenario_key=scenario_key)
     if vol is None:
         raise ValueError("未能从缓存中获取多层热分析结果，请先运行 thermal_solve。")
     return board.name, vol

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import threading
-import time
 import zlib
 from types import SimpleNamespace
 
@@ -112,10 +111,19 @@ def test_dc_via_deduplication_and_per_study_eval_lock() -> None:
     t1.start()
     assert build_entered.wait(timeout=5.0)
 
+    t2_waiting = threading.Event()
+    inflight_ev = entry._dc_via_inflight["k1"]
+    orig_wait = inflight_ev.wait
+
+    def _signal_wait(timeout: float | None = None) -> bool:
+        t2_waiting.set()
+        return orig_wait(timeout)
+
+    inflight_ev.wait = _signal_wait  # type: ignore[method-assign]
+
     t2 = threading.Thread(target=worker)
     t2.start()
-    # Give t2 time to enter the inflight wait path.
-    time.sleep(0.05)
+    assert t2_waiting.wait(timeout=5.0), "t2 did not enter inflight wait path"
 
     # While t1 is building, stitch_lock and study_lock must remain free.
     assert entry.study_lock.acquire(blocking=False)
@@ -177,42 +185,51 @@ def test_distinct_study_keys_run_concurrently_and_same_key_preview_is_serialized
     # Now verify two concurrent previews on the same key are serialized by its per-study lock.
     active = 0
     max_active = 0
+    preview_calls = 0
     active_guard = threading.Lock()
     first_in_preview = threading.Event()
     release_preview = threading.Event()
 
     def checked_preview(_study) -> None:
-        nonlocal active, max_active
+        nonlocal active, max_active, preview_calls
         with active_guard:
             active += 1
+            preview_calls += 1
             max_active = max(max_active, active)
-            first = active == 1
-        if first and not first_in_preview.is_set():
+            first = preview_calls == 1
+        if first:
             first_in_preview.set()
             assert release_preview.wait(timeout=5.0)
         with active_guard:
             active -= 1
 
     entry.dc_via_studies["same"] = _FakeDcStudy("same", preview_hook=checked_preview)
-    p_threads = []
-    for _ in range(2):
-        def _eval() -> None:
-            study, eval_lock, hit = entry.get_or_build_dc_via_study(
-                "same", lambda: _FakeDcStudy("unused")
-            )
-            assert hit is True
-            with eval_lock:
-                study.preview([])
+    second_at_lock = threading.Event()
 
-        th = threading.Thread(target=_eval)
-        th.start()
-        p_threads.append(th)
+    def _eval(before_lock: threading.Event | None = None) -> None:
+        study, eval_lock, hit = entry.get_or_build_dc_via_study(
+            "same", lambda: _FakeDcStudy("unused")
+        )
+        assert hit is True
+        if before_lock is not None:
+            before_lock.set()
+        with eval_lock:
+            study.preview([])
 
+    p1 = threading.Thread(target=_eval)
+    p1.start()
     assert first_in_preview.wait(timeout=5.0)
-    time.sleep(0.05)
+
+    p2 = threading.Thread(target=_eval, args=(second_at_lock,))
+    p2.start()
+    assert second_at_lock.wait(timeout=5.0)
+    assert p2.is_alive()
+    assert max_active == 1
+
     release_preview.set()
-    for th in p_threads:
-        th.join(timeout=5.0)
+    p1.join(timeout=5.0)
+    p2.join(timeout=5.0)
+    assert preview_calls == 2
     assert max_active == 1
 
 
@@ -249,9 +266,19 @@ def test_inflight_waiter_honors_cancellation_and_builder_errors_clean_up() -> No
         finally:
             current_cancel.reset(tok)
 
+    waiter_entered = threading.Event()
+    inflight_ev = entry._return_inflight["ret1"]
+    orig_wait = inflight_ev.wait
+
+    def _signal_waiter(timeout: float | None = None) -> bool:
+        waiter_entered.set()
+        return orig_wait(timeout)
+
+    inflight_ev.wait = _signal_waiter  # type: ignore[method-assign]
+
     t_wait = threading.Thread(target=cancelled_waiter)
     t_wait.start()
-    time.sleep(0.03)
+    assert waiter_entered.wait(timeout=5.0), "Waiter did not enter inflight wait path"
     cancel_ev.set()
     t_wait.join(timeout=2.0)
     assert not t_wait.is_alive(), "Waiter failed to honor cancellation"
@@ -301,14 +328,15 @@ def test_mid_build_invalidation_prevents_stale_cache_repopulation(invalidation_k
     assert ret_entered.wait(timeout=5.0)
 
     gen_before = entry._study_generation
-    t0 = time.perf_counter()
     if invalidation_kind == "invalidate_intent_caches":
         entry.invalidate_intent_caches()
     else:
         entry.clear_operators()
-    elapsed_ms = (time.perf_counter() - t0) * 1e3
 
-    assert elapsed_ms < 50.0, f"{invalidation_kind} stalled for {elapsed_ms:.2f} ms"
+    assert not dc_release.is_set()
+    assert not ret_release.is_set()
+    assert t_dc.is_alive()
+    assert t_ret.is_alive()
     assert entry._study_generation == gen_before + 1
 
     dc_release.set()
@@ -487,19 +515,17 @@ def test_http_bridge_stitch_map_and_cache_clear_do_not_stall_behind_active_study
 
         try:
             # 1. Stitch map read over HTTP must return immediately while study build is blocked.
-            t0 = time.perf_counter()
             st_map, map_payload = _post_with_client(
                 f"{base_url}/api/v1/stitch/map",
                 {"board_token": token, "map_id": "map-1", "index": 0},
                 "client-stitch",
             )
-            map_ms = (time.perf_counter() - t0) * 1e3
             assert st_map == 200, map_payload
             assert map_payload["ok"] is True
-            assert map_ms < 200.0, f"stitch/map stalled for {map_ms:.1f} ms"
+            assert not build_release.is_set()
+            assert t_study.is_alive()
 
             # 2. Preview on a different rail over HTTP must run concurrently without waiting.
-            t0 = time.perf_counter()
             st_other, other_payload = _post_with_client(
                 f"{base_url}/api/v1/study/dc-via/preview",
                 {
@@ -513,16 +539,15 @@ def test_http_bridge_stitch_map_and_cache_clear_do_not_stall_behind_active_study
                 },
                 "client-other-rail",
             )
-            other_ms = (time.perf_counter() - t0) * 1e3
             assert st_other == 200, other_payload
             assert other_payload["ok"] is True
-            assert other_ms < 500.0, f"other-rail preview stalled for {other_ms:.1f} ms"
+            assert not build_release.is_set()
+            assert t_study.is_alive()
 
             # 3. Cache clear / intent invalidation must return immediately while study is blocked.
-            t0 = time.perf_counter()
             entry.clear_operators()
-            clr_ms = (time.perf_counter() - t0) * 1e3
-            assert clr_ms < 50.0, f"clear_operators stalled for {clr_ms:.1f} ms"
+            assert not build_release.is_set()
+            assert t_study.is_alive()
         finally:
             build_release.set()
             t_study.join(timeout=5.0)
