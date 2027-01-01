@@ -23,7 +23,11 @@ from eprjphys.orchestration.handle_store import HandleStoreError
 from eprjphys.orchestration.what_if import coerce_additive_patch
 from eprjphys.patching.models import AdditivePatch, widening_disabled
 from eprjphys.report.html_report import PatchStatusEntry
-from eprjphys.services.board_selector import paths_match_board_handle
+from eprjphys.services.board_selector import (
+    paths_match_board_handle,
+    resolve_board_handle_record,
+    resolve_board_token_path,
+)
 from eprjphys.services.board_service import compute_board_snapshot_fingerprint
 from eprjphys.services.intent_service import (
     get_runtime_handle_store,
@@ -63,6 +67,7 @@ def resolve_selected_patch_ref(
     *,
     board_path: str | Path | None = None,
     board_ref: str | None = None,
+    board_token: str | None = None,
     pcb_index: int | None = None,
     net: str | None = None,
 ) -> tuple[AdditivePatch, str | Path | None, str | None, int | None, str | None]:
@@ -160,6 +165,72 @@ def resolve_selected_patch_ref(
     inferred_board_path: str | Path | None = (
         board_path if explicit_board_path is not None else handle_board_path
     )
+
+    clean_board_token = (
+        board_token.strip() if isinstance(board_token, str) and board_token.strip() else None
+    )
+    if clean_board_token is not None:
+        p_meta = p_rec.metadata if isinstance(p_rec.metadata, Mapping) else {}
+        raw_ws_tok = p_meta.get("workspace_token")
+        handle_ws_tok = (
+            raw_ws_tok.strip() if isinstance(raw_ws_tok, str) and raw_ws_tok.strip() else None
+        )
+        bound_board_path = handle_board_path
+        if handle_board_ref is not None and (handle_ws_tok is None or bound_board_path is None):
+            board_rec = resolve_board_handle_record(
+                runtime,
+                handle_board_ref,
+                verify_snapshot=False,
+            )
+            if handle_ws_tok is None:
+                b_meta = board_rec.metadata if isinstance(board_rec.metadata, Mapping) else {}
+                raw_b_ws_tok = b_meta.get("workspace_token")
+                if isinstance(raw_b_ws_tok, str) and raw_b_ws_tok.strip():
+                    handle_ws_tok = raw_b_ws_tok.strip()
+            if bound_board_path is None:
+                raw_b_path = board_rec.payload.get("board_path")
+                if isinstance(raw_b_path, (str, Path)) and str(raw_b_path).strip():
+                    bound_board_path = Path(raw_b_path).resolve()
+
+        if handle_ws_tok is not None and clean_board_token != handle_ws_tok:
+            raise McpToolError(
+                f"Explicit `board_token` {clean_board_token!r} disagrees with `patch_ref` "
+                f"{clean_ref!r}.",
+                error_code="HANDLE_CONFLICT",
+                recovery_hints=[
+                    "Pass `patch_ref` alone or supply the matching `board_token`.",
+                ],
+                retry_safe=False,
+                details={
+                    "handle": clean_ref,
+                    "reason": "board_token_conflict",
+                    "handle_workspace_token": handle_ws_tok,
+                    "provided_board_token": clean_board_token,
+                },
+            )
+
+        tok_path = resolve_board_token_path(runtime, clean_board_token)
+        target_board_path = bound_board_path or explicit_board_path
+        if target_board_path is not None and not (
+            paths_match_board_handle(tok_path, target_board_path)
+            or paths_match_board_handle(target_board_path, tok_path)
+        ):
+            raise McpToolError(
+                f"Explicit `board_token` {clean_board_token!r} disagrees with `patch_ref` "
+                f"{clean_ref!r}.",
+                error_code="HANDLE_CONFLICT",
+                recovery_hints=[
+                    "Pass `patch_ref` alone or supply the matching `board_token`.",
+                ],
+                retry_safe=False,
+                details={
+                    "handle": clean_ref,
+                    "reason": "board_token_conflict",
+                    "handle_board_path": str(target_board_path),
+                    "token_board_path": str(tok_path),
+                    "provided_board_token": clean_board_token,
+                },
+            )
 
     handle_pcb_index_raw = (
         p_rec.payload.get("pcb_index")
@@ -308,6 +379,7 @@ def run_remedy_propose(
             clean_patch_ref,
             board_path=board_path,
             board_ref=board_ref,
+            board_token=board_token,
             pcb_index=pcb_index,
             net=net,
         )
