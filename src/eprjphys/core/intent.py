@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import yaml
 
 from eprjphys.core.component_catalog import (
+    is_capacitor_ref,
     lookup_regulator_spec,
     lookup_thermal_spec,
     make_provenance,
@@ -27,6 +28,12 @@ from eprjphys.core.component_models import (
 )
 from eprjphys.core.component_models import (
     normalize_capacitor_model_dict,
+)
+from eprjphys.core.net_classification import (
+    POWER_CONTROL_SIGNAL_RE as _POWER_CONTROL_SIGNAL_RE,
+)
+from eprjphys.core.net_classification import (
+    POWER_NET_RE as _POWER_NET_RE,
 )
 from eprjphys.core.net_classification import (
     guess_voltage_from_net_name as _guess_voltage_from_net_name,  # noqa: F401
@@ -63,13 +70,6 @@ if TYPE_CHECKING:
     from eprjphys.core.ir import BoardGeometry
     from eprjphys.core.pinout import ProjectPinNetlist
 
-_POWER_NET_RE = re.compile(
-    r"^(?:[+-]?\d+(?:[._V]\d*)?V\d*(?:_|\b|$)"
-    r"|(?:A|D|P|IO|SYS|CORE)?V(?:CC|DD|BUS|BAT|IN|OUT|SYS|CORE|REF|PP|TT|MEM|IO|REG)\w*"
-    r"|P\d+V\d*\w*"
-    r"|SYS_\d+V\w*)",
-    re.I,
-)
 _CONNECTOR_REF_PREFIX = r"(?:J|CN|CON|P|USB|FPC|DC|PWR|BAT|BT|XT)"
 _INDUCTOR_FET_REF_PREFIX = r"(?:L|FB|Q)"
 _REGULATOR_IC_REF_PREFIX = r"(?:U|VR|REG|VREG|LDO|BUCK|BOOST|DCDC|PMU|PMIC|IC)"
@@ -77,7 +77,6 @@ _SOURCE_REF_RE = re.compile(
     rf"^(?:{_CONNECTOR_REF_PREFIX}|{_INDUCTOR_FET_REF_PREFIX}|{_REGULATOR_IC_REF_PREFIX})\d+",
     re.I,
 )
-_CAP_REF_RE = re.compile(r"^C\d+", re.I)
 ACTIVE_DEVICE_REF_RE = re.compile(
     r"^(?:U|VR|REG|VREG|LDO|BUCK|BOOST|DCDC|PMU|PMIC|IC|Q|MOS|VT)\d+",
     re.I,
@@ -1007,14 +1006,6 @@ class PowerIntent:
         return out
 
 
-_POWER_CONTROL_SIGNAL_RE = re.compile(
-    r"(?:^|[_/-])(?:EN|ENABLE|ENB|PWREN|DET|SENSE|SEN|PG|PGOOD|POK|FAULT|NFAULT|"
-    r"OC|OCB|OVCUR|FLAG|RST|RESET|STAT|CHRG|STDBY|BOOT|BST|SW|LX|PH|FB|ADJ|COMP|"
-    r"SS|ILIM|UVLO|OVLO|ISET|TRIM)\d*#?$",
-    re.I,
-)
-
-
 def is_ground_net_name(net: str) -> bool:
     """Return True if a net name matches common ground rail conventions."""
     return _is_ground_net(net)
@@ -1040,7 +1031,7 @@ def is_power_net_name(net: str) -> bool:
 
 def _is_passive_or_mechanical_ref(ref: str) -> bool:
     """Return True for capacitors and mechanical/test pads that never act as DC loads."""
-    return bool(_CAP_REF_RE.match(ref) or _MECHANICAL_OR_TEST_REF_RE.match(ref))
+    return bool(is_capacitor_ref(ref) or _MECHANICAL_OR_TEST_REF_RE.match(ref))
 
 
 def _source_sort_key(ref: str) -> tuple[int, str]:
@@ -1081,7 +1072,7 @@ def draft_power_intent_from_netlist(
             continue
 
         refs = sorted(set(net_to_refs[net]))
-        decoupling_caps = [r for r in refs if _CAP_REF_RE.match(r) and r in ground_refs]
+        decoupling_caps = [r for r in refs if is_capacitor_ref(r) and r in ground_refs]
         decoupling_set = set(decoupling_caps)
         non_cap_refs = [r for r in refs if r not in decoupling_set]
 

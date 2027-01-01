@@ -39,7 +39,12 @@ from eprjphys.core.thermal_packages import (
     match_package_template,
     resolve_component_thermal_spec,
 )
-from eprjphys.core.units import mm_to_m
+from eprjphys.core.units import (
+    STEFAN_BOLTZMANN as STEFAN_BOLTZMANN,
+)
+from eprjphys.core.units import (
+    mm_to_m,
+)
 from eprjphys.solvers.collision_3d import (
     BoardSurface3D,
     Solid3D,
@@ -121,7 +126,6 @@ from eprjphys.solvers.via_check import ViaCheckReport, check_via_currents, via_b
 _polygon_cell_areas = polygon_cell_areas
 _rasterize_board_copper_fill = rasterize_board_copper_fill
 
-STEFAN_BOLTZMANN: float = 5.670374419e-8  # W / (m^2 * K^4)
 CELSIUS_TO_KELVIN: float = 273.15
 GRAVITY_M_PER_S2: float = 9.80665
 RHO_CP_CU_J_PER_M3K: float = 3.45e6  # J / (m^3 * K)

@@ -15,7 +15,13 @@ from typing import Any
 
 import numpy as np
 
-from eprjphys.core.units import MM_TO_METERS, mm_to_m
+from eprjphys.core.units import (
+    MM_TO_METERS,
+    mm_to_m,
+)
+from eprjphys.core.units import (
+    STEFAN_BOLTZMANN as STEFAN_BOLTZMANN,
+)
 from eprjphys.solvers.collision_3d import (
     BoardSurface3D,
     Solid3D,
@@ -23,7 +29,6 @@ from eprjphys.solvers.collision_3d import (
     point_inside_bvh,
 )
 
-STEFAN_BOLTZMANN: float = 5.670374419e-8  # W / (m^2 * K^4)
 CELSIUS_TO_KELVIN: float = 273.15
 
 # Common volumetric thermal properties: (k [W/(m*K)], rho*cp [J/(m^3*K)], emissivity)
