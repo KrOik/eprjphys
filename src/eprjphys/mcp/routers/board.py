@@ -845,6 +845,27 @@ def handle_board_ampacity(
         supports_pcb_index=True,
         invalidate_fresh_path=(req.board_ref is None),
     )
+    pulse_kwargs: dict[str, Any] = {}
+    if any(
+        v is not None
+        for v in (
+            req.pulse_current_a,
+            req.pulse_duration_s,
+            req.pulse_i2t_a2s,
+            req.pulse_period_s,
+            req.pulse_count,
+        )
+    ):
+        pulse_kwargs.update(
+            pulse_current_a=req.pulse_current_a,
+            pulse_duration_s=req.pulse_duration_s,
+            pulse_i2t_a2s=req.pulse_i2t_a2s,
+            pulse_ambient_c=25.0 if req.pulse_ambient_c is None else req.pulse_ambient_c,
+            pulse_tg_c=135.0 if req.pulse_tg_c is None else req.pulse_tg_c,
+            pulse_coupled=True if req.pulse_coupled is None else req.pulse_coupled,
+            pulse_period_s=req.pulse_period_s,
+            pulse_count=req.pulse_count,
+        )
     result = run_ampacity_screen(
         source.board_path,
         pcb_index=source.pcb_index,
@@ -857,6 +878,7 @@ def handle_board_ampacity(
         layer_um=req.layer_um,
         plating_um=req.plating_um,
         local_heating=req.local_heating,
+        **pulse_kwargs,
         strict=req.strict,
         use_cache=True,
     )

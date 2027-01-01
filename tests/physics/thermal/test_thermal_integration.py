@@ -1193,8 +1193,16 @@ def test_pipeline_run_bench_includes_jlc_and_2r_calibration() -> None:
     assert res["straight_trace_refinement_calibration"]["passed"] is True
     assert res["lcorner_conduction_calibration"]["passed"] is True
     assert res["electro_thermal_fixed_point_calibration"]["passed"] is True
-    if res.get("skfem_lshape_busbar_calibration") is not None:
-        assert res["skfem_lshape_busbar_calibration"]["passed"] is True
+    for optional_key in (
+        "skfem_lshape_busbar_calibration",
+        "dowell_multilayer_ac_loss_calibration",
+        "proximity_2d_pair_ac_loss_calibration",
+        "skfem_3d_thick_copper_calibration",
+        "skfem_3d_filled_via_calibration",
+    ):
+        assert optional_key in res
+        if res[optional_key] is not None:
+            assert res[optional_key]["passed"] is True
     assert "reference_calibration" not in res
 
 
