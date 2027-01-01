@@ -4,7 +4,7 @@ IMPORTANT CYTHON RULE: Do NOT use postponed annotations (__future__.annotations)
 so runtime type annotations stay concrete classes after Cython `.pyd` compilation.
 """
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import (
     AliasChoices,
@@ -101,6 +101,22 @@ class PowerWaveformSpec(_StrictInputModel):
     points: list[list[float]] | None = Field(
         default=None, description="[t_s,scale] knots."
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_frontend_keys(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        out = dict(data)
+        if "type" not in out and "kind" in out:
+            out["type"] = out.pop("kind")
+        if "off_scale" not in out and "idle_scale" in out:
+            out["off_scale"] = out.pop("idle_scale")
+        if "duty" not in out and "duty_cycle" in out:
+            out["duty"] = out.pop("duty_cycle")
+        if out.get("type") == "step" and "t_on_s" not in out and "t_start_s" in out:
+            out["t_on_s"] = out.pop("t_start_s")
+        return out
 
     @model_validator(mode="after")
     def _validate_waveform(self) -> "PowerWaveformSpec":
