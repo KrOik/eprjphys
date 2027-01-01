@@ -4,9 +4,9 @@
 
 ## 33.1.1 功能概述 {#功能简介}
 
-**命令行工具** 提供 **15 个顶层 CLI 命令域**（共 **96 个子命令**）。语法统一为 `eprjphys <域> <动作>`，支持离线读取本地 `.eprj3` / `.epro2` / `.epcb2` 及外部开源 PCB 工程文件，也可联动在线嘉立创 EDA 专业版工作台。
+**命令行工具** 提供 **15 个顶层 CLI 命令域**（共 **105 个子命令**）。语法统一为 `eprjphys <域> <动作>`，支持离线读取本地 `.eprj3` / `.epro2` / `.epcb2` 及外部开源 PCB 工程文件，也可联动在线嘉立创 EDA 专业版工作台。
 
-- **业务命令域覆盖**：`13` 个 CLI 业务命令域提供 `88` 个业务命令。另含 `2` 个传输命令域（`daemon` 5 项、`mcp` 3 项）。纯 MCP 域 `unsafe`（2 项）不在 CLI 暴露。统一命令词表共计 `98` 条命令定义、`92` 个 MCP 工具。
+- **业务命令域覆盖**：`13` 个 CLI 业务命令域提供 `97` 个业务命令。另含 `2` 个传输命令域（`daemon` 5 项、`mcp` 3 项）。纯 MCP 域 `unsafe`（2 项）不在 CLI 暴露。统一命令词表共计 `110` 条命令定义、`102` 个 MCP 工具。
 - **探针测算**：支持按区域包围盒、网络或铜层查询局部图元计数（`board inspect`）。支持对指定引脚对测算网格化直流电阻与压降（`power resistance`）。
 - **规划与写入分离**：受控布线、蛇形等长、补孔提案默认采用只读规划模式。经复核确认后再显式调用应用命令写入目标板卡。
 
@@ -117,12 +117,12 @@ eprjphys ci dfm trial.epro2
 
 ### 33.1.4.1 全量命令域清单 {#全量-15-大命令域速查表}
 
-以下清单严格对齐内置命令定义（`13` 个 CLI 业务命令域共 `88` 个业务命令，叠加 `2` 个传输命令域共 `8` 个子命令）。括号内为子命令数量。
+以下清单严格对齐内置命令定义（`13` 个 CLI 业务命令域共 `97` 个业务命令，叠加 `2` 个传输命令域共 `8` 个子命令）。括号内为子命令数量。
 
 - **`eprjphys workbench`（12）**：`peers` · `current` · `sync` · `workspace` · `zoom` · `focus` · `rules` · `history` · `drc` · `transaction` · `apply-route` · `apply-length-match`。负责列出在线 EDA 会话、识别当前板卡、同步工作区、画布缩放聚焦、读写规则、查询历史、运行原生 DRC、带回滚保护的事务写入、应用已复核布线与蛇形等长补丁。
 - **`eprjphys board`（13）**：`validate` · `topology` · `pinout` · `readiness` · `hazards` · `inspect` · `patterns` · `placement-options` · `layout-copy` · `route-style` · `layout-audit` · `ampacity` · `diff`。负责工程结构校验、拓扑提取、引脚提取、准备度审计、隐患检查、局部探针、连接模式复用、摆位评估、离线副本生成、走线风格对照、布局审计、载流评估、版本回归对比。
-- **`eprjphys power`（11）**：`solve` · `scan` · `via-study` · `pdn-impedance` · `margins` · `crosstalk` · `pdn-target` · `resistance` · `heatmap` · `thermal-catalog` · `thermal-solve`。负责直流压降/电热/过孔求解、全板电源轨扫描、过孔分流试算、PDN 阻抗扫频、电压容差、电源串扰、目标阻抗、固定端点电阻测量、离线 HTML 热图导出、热源清单列举、整板多热源求解。
-- **`eprjphys signal`（10）**：`coverage` · `impedance` · `return-study` · `impedance-tolerance` · `waveform` · `crosstalk` · `exposure` · `tradeoff` · `netlist` · `ground-noise`。负责回流缝合覆盖率、单端/差分阻抗检查、地孔去耦试算、制程公差带、TDR 与统计眼图、邻线串扰、EMI 暴露度、线宽线距权衡、S 参数/SPICE 导出、`DC–300 MHz` 地回流噪声扫描。
+- **`eprjphys power`（16）**：`solve` · `scan` · `via-study` · `via-3d` · `thermal-volume` · `step-contact` · `ac-loss` · `multiphysics` · `pdn-impedance` · `margins` · `crosstalk` · `pdn-target` · `resistance` · `heatmap` · `thermal-catalog` · `thermal-solve`。负责直流压降/电热/过孔求解、全板电源轨扫描、过孔分流试算、三维过孔/局部导热/STEP 热接触/二维截面交流损耗/三维体素多物理场求解、PDN 阻抗扫频、电压容差、电源串扰、目标阻抗、固定端点电阻测量、离线 HTML 热图导出、热源清单列举、整板多热源求解。注：`probe-point`、`line-profile`、`cross-section` 仅在 MCP 暴露。
+- **`eprjphys signal`（12）**：`coverage` · `impedance` · `foil-ac` · `ibis-boundary` · `return-study` · `impedance-tolerance` · `waveform` · `crosstalk` · `exposure` · `tradeoff` · `netlist` · `ground-noise`。负责回流缝合覆盖率、单端/差分阻抗检查、二维涡流交流铜损、IBIS 驱动边界、地孔去耦试算、制程公差带、TDR 与统计眼图、邻线串扰、EMI 暴露度、线宽线距权衡、S 参数/SPICE 导出、`DC–300 MHz` 地回流噪声扫描。
 - **`eprjphys patch`（4）**：`plan-route` · `plan-length-match` · `stitch` · `propose`。负责规划差分与受控走线（支持 DSN / Freerouting SES）、规划蛇形等长补丁、预览扇出与缝合过孔、生成版图修改提案。注：`apply-proposal`、`apply-stitch`、`preview`、`compare` 仅在 MCP 暴露。
 - **`eprjphys ci`（10）**：`init` · `run` · `status` · `findings` · `diff` · `pads` · `dfm` · `collision` · `assertions` · `electrical`。负责生成 `eprjphys.yaml` 与 CI 模板、运行 S0–S5 多阶段签核、查询状态与违例、比对签核报告、独立执行焊盘/DFM（`D001–D014`）/3D 干涉/设计断言/电气一致性检查。
 - **`eprjphys vcs`（13）**：`init` · `status` · `commit` · `log` · `branch` · `tag` · `checkout` · `revert` · `lock` · `unlock` · `locks` · `diff` · `ledger`。负责本地 `.eprjphys/` 硬件版本库初始化、提交、时间线、分支、发布标签、逐字节检出、逆向回退、二进制协作锁租约、语义二维 Diff、QoR 台账查询。
@@ -130,8 +130,8 @@ eprjphys ci dfm trial.epro2
 - **`eprjphys plan`（2）**：`run` · `resume`。负责编译执行声明式 JSON/YAML 拓扑宏计划并记录预写 JSONL 日志，中断后从检查点续跑未完成步骤。
 - **`eprjphys kit`（4）**：`info` · `doctor` · `benchmark` · `timing`。负责输出版本信息与配置、诊断求解器环境、运行基准对标、统计耗时日志。注：`artifact`、`tools` 仅在 MCP 暴露。
 - **`eprjphys engine`（1）**：`metrics`。负责查询本地引擎运行时 RED 性能指标、产物存储统计、ABI 构建元数据。
-- **`eprjphys telemetry`（4）**：`summary` · `privacy` · `flush` · `export`。负责查看零 PII 使用统计摘要、管理匿名遥测偏好、刷新本地队列、导出离线统计。
-- **`eprjphys watermark`（2）**：`embed` · `extract`。负责向图像、报告、文本或归档文件嵌入或盲提取核验 `EPWM v1` 隐式水印。
+- **`eprjphys telemetry`（5）**：`summary` · `privacy` · `flush` · `export` · `purge`。负责查看零 PII 使用统计摘要、管理匿名遥测偏好、刷新本地队列、导出离线统计、清除本地与远端遥测数据。
+- **`eprjphys watermark`（3）**：`embed` · `extract` · `config`。负责向图像、报告、文本或归档文件嵌入或盲提取核验 `EPWM v1` 隐式水印，以及管理自动导出水印配置。
 - **`eprjphys daemon`（5，传输域）**：`run` · `start` · `status` · `stop` · `drain`。负责前台或后台启动单实例本地 HTTP 与 MCP 守护进程、探测实例状态、平滑排空在途任务、停止服务。
 - **`eprjphys mcp`（3，传输域）**：`stdio` · `standalone` · `serve-http`。负责启动共享守护进程的轻量 `stdio` 隧道、无守护进程独立 `stdio` 会话、前台 Streamable HTTP 服务。
 - **纯 MCP 域说明（不在 CLI 暴露）**：`unsafe` 域包含 `eprjphys_unsafe_run_solver`、`eprjphys_unsafe_check_eda_api`，默认隐藏，需服务端显式开启 `--enable-unsafe`。

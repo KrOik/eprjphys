@@ -621,6 +621,11 @@
       const v = /** @type {any} */ (state.vcs || {});
       const tagsByCommit = getTagsByCommit();
       const branchesByCommit = getBranchesByCommit();
+      const resolveRef = typeof resolveRefToCommit === 'function'
+        ? resolveRefToCommit
+        : ((ref) => (ref && ref !== '__WORKDIR__' ? String(ref) : null));
+      const baseCommitId = resolveRef(v.diffBaseRef, v);
+      const headCommitId = resolveRef(v.diffHeadRef, v);
 
       return model.rows.map((r) => {
         if (r.kind === 'workdir') {
@@ -647,8 +652,8 @@
         const cBranches = branchesByCommit[cid] || [];
         const cTags = tagsByCommit[cid] || [];
         const verdict = inferCommitVerdict(c);
-        const isBase = v.diffBaseRef === cid || cTags.some((t) => t.name === v.diffBaseRef);
-        const isHeadRef = v.diffHeadRef === cid;
+        const isBase = Boolean(baseCommitId && baseCommitId === cid);
+        const isHeadRef = Boolean(headCommitId && headCommitId === cid);
 
         const pills = [];
         if (r.isHead) pills.push('<span class="wsv-pill pill-head" title="HEAD：当前分支检出的最新提交版本（工作区基于此提交）">HEAD</span>');
