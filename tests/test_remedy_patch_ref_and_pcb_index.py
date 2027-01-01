@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -11,7 +13,7 @@ from eprjphys import pipeline
 from eprjphys.mcp.context import McpRuntimeContext
 from eprjphys.mcp.middleware import McpToolError
 from eprjphys.mcp.routers import remedy as remedy_router
-from eprjphys.mcp.schemas.remedy import RemedyApplyProposalRequest
+from eprjphys.mcp.schemas.remedy import RemedyApplyProposalRequest, RemedyApplyStitchRequest
 from eprjphys.orchestration import commands as orch_commands
 from eprjphys.orchestration.patch_apply import apply_patches_transactionally
 from eprjphys.patching.models import AdditivePatch, PatchKind
@@ -381,3 +383,173 @@ def test_mcp_apply_proposal_accepts_and_forwards_patch_ref(
     assert res["applied_count"] == 1
     assert res["selected_patch_ref"] == p_ref
     assert adapter.applied_patches == ["mcp-approved-via-1"]
+
+
+def _make_token_bridge(token_paths: dict[str, Path]) -> Mock:
+    bridge = Mock()
+    entries = {
+        tok: SimpleNamespace(board_token=tok, managed_board_path=str(path))
+        for tok, path in token_paths.items()
+    }
+    bridge.board_cache.latest.side_effect = lambda *, board_token=None, **kw: entries.get(
+        board_token or ""
+    )
+    return bridge
+
+
+def test_patch_ref_reconciles_board_token_in_service_and_mcp_router(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`run_remedy_propose` and `handle_apply_proposal` reconcile `board_token` against `patch_ref`."""
+    board_a = _write_minimal_epcb2(tmp_path / "board_a.epcb2")
+    board_b = _write_minimal_epcb2(tmp_path / "board_b.epcb2")
+    board_a_before = board_a.read_bytes()
+    board_b_before = board_b.read_bytes()
+
+    patch_spec = {
+        "patch_id": "tok-approved-via-1",
+        "kind": PatchKind.ADD_STITCHING_VIA.value,
+        "net": "+3V3",
+        "layer": "TopLayer->BottomLayer",
+        "params": {"x_mm": 5.0, "y_mm": 2.5, "drill_mm": 0.3, "pad_mm": 0.6},
+    }
+
+    # 1. Offline bridge with board_token + patch_ref -> BRIDGE_OFFLINE before mutating disk.
+    offline_rt = McpRuntimeContext()
+    offline_ref_a = mint_runtime_board_ref(offline_rt, board_a, board_name="board_a")
+    offline_p_ref = mint_runtime_patch_refs(
+        offline_rt, offline_ref_a, [patch_spec], board_path=board_a, analysis_net="+3V3"
+    )[0]
+
+    with pytest.raises(McpToolError) as off_svc_exc:
+        run_remedy_propose(
+            patch_ref=offline_p_ref,
+            board_token="tok_a",
+            dry_run=False,
+            source_refs=["J1"],
+            sink_refs=["U1"],
+            current_a=2.0,
+            runtime=offline_rt,
+        )
+    assert off_svc_exc.value.error_code == "BRIDGE_OFFLINE"
+
+    off_req = RemedyApplyProposalRequest(
+        patch_ref=offline_p_ref,
+        board_token="tok_a",
+        dry_run=False,
+        source_refs=["J1"],
+        sink_refs=["U1"],
+        current_a=2.0,
+    )
+    with pytest.raises(McpToolError) as off_mcp_exc:
+        remedy_router.handle_apply_proposal(off_req, offline_rt, None)  # type: ignore[arg-type]
+    assert off_mcp_exc.value.error_code == "BRIDGE_OFFLINE"
+
+    # 2. Online bridge with unknown token and conflicting token -> BOARD_NOT_FOUND / HANDLE_CONFLICT.
+    online_rt = McpRuntimeContext()
+    online_rt.bridge_server = _make_token_bridge({"tok_a": board_a, "tok_b": board_b})
+    ref_a = online_rt.mint_board_ref(board_a, metadata={"workspace_token": "tok_a"})
+    p_ref = mint_runtime_patch_refs(
+        online_rt, ref_a, [patch_spec], board_path=board_a, analysis_net="+3V3"
+    )[0]
+
+    no_ws_rt = McpRuntimeContext()
+    no_ws_rt.bridge_server = _make_token_bridge({"tok_a": board_a, "tok_b": board_b})
+    ref_a_no_ws = no_ws_rt.mint_board_ref(board_a)
+    p_ref_no_ws = mint_runtime_patch_refs(
+        no_ws_rt, ref_a_no_ws, [patch_spec], board_path=board_a, analysis_net="+3V3"
+    )[0]
+
+    for bad_token, expected_code, target_p_ref, target_rt in (
+        ("tok_unknown", "BOARD_NOT_FOUND", p_ref_no_ws, no_ws_rt),
+        ("tok_b", "HANDLE_CONFLICT", p_ref_no_ws, no_ws_rt),
+        ("tok_b", "HANDLE_CONFLICT", p_ref, online_rt),
+    ):
+        with pytest.raises(McpToolError) as svc_exc:
+            run_remedy_propose(
+                patch_ref=target_p_ref,
+                board_token=bad_token,
+                dry_run=False,
+                source_refs=["J1"],
+                sink_refs=["U1"],
+                current_a=2.0,
+                runtime=target_rt,
+            )
+        assert svc_exc.value.error_code == expected_code
+        if expected_code == "HANDLE_CONFLICT":
+            assert svc_exc.value.retry_safe is False
+            assert (svc_exc.value.details or {}).get("reason") == "board_token_conflict"
+
+        bad_req = RemedyApplyProposalRequest(
+            patch_ref=target_p_ref,
+            board_token=bad_token,
+            dry_run=False,
+            source_refs=["J1"],
+            sink_refs=["U1"],
+            current_a=2.0,
+        )
+        with pytest.raises(McpToolError) as mcp_exc:
+            remedy_router.handle_apply_proposal(bad_req, target_rt, None)  # type: ignore[arg-type]
+        assert mcp_exc.value.error_code == expected_code
+        if expected_code == "HANDLE_CONFLICT":
+            assert mcp_exc.value.retry_safe is False
+            assert (mcp_exc.value.details or {}).get("reason") == "board_token_conflict"
+
+    assert board_a.read_bytes() == board_a_before
+    assert board_b.read_bytes() == board_b_before
+
+    # 3. Matching board_token succeeds in both run_remedy_propose and handle_apply_proposal.
+    adapter = _MockBoardAdapter(fail_drc=False)
+    real_run_patch = pipeline.run_patch
+
+    def _run_patch_with_adapter(path: Path, **kwargs: Any) -> dict[str, Any]:
+        return real_run_patch(path, adapter=adapter, **kwargs)
+
+    monkeypatch.setattr(pipeline, "run_patch", _run_patch_with_adapter)
+
+    ok_req = RemedyApplyProposalRequest(
+        patch_ref=p_ref,
+        board_token="tok_a",
+        dry_run=False,
+        source_refs=["J1"],
+        sink_refs=["U1"],
+        current_a=2.0,
+    )
+    res = remedy_router.handle_apply_proposal(ok_req, online_rt, None)  # type: ignore[arg-type]
+    assert res["ok"] is True
+    assert res["applied"] is True
+    assert res["selected_patch_ref"] == p_ref
+    assert adapter.applied_patches == ["tok-approved-via-1"]
+
+
+def test_mcp_apply_stitch_rejects_conflicting_or_unknown_board_token_before_writing(
+    tmp_path: Path,
+) -> None:
+    """`_write_source` rejects conflicting/unknown `board_token` before clearing it."""
+    board_a = _write_minimal_epcb2(tmp_path / "stitch_a.epcb2")
+    board_b = _write_minimal_epcb2(tmp_path / "stitch_b.epcb2")
+    board_a_before = board_a.read_bytes()
+
+    runtime = McpRuntimeContext()
+    runtime.bridge_server = _make_token_bridge({"tok_a": board_a, "tok_b": board_b})
+
+    conflict_req = RemedyApplyStitchRequest(
+        board_path=str(board_a),
+        board_token="tok_b",
+        apply=True,
+    )
+    with pytest.raises(McpToolError) as conflict_exc:
+        remedy_router.handle_apply_stitch(conflict_req, runtime)
+    assert conflict_exc.value.error_code == "HANDLE_CONFLICT"
+    assert conflict_exc.value.retry_safe is False
+    assert (conflict_exc.value.details or {}).get("reason") == "board_token_conflict"
+
+    unknown_req = RemedyApplyStitchRequest(
+        board_path=str(board_a),
+        board_token="tok_unknown",
+        apply=True,
+    )
+    with pytest.raises(McpToolError) as unknown_exc:
+        remedy_router.handle_apply_stitch(unknown_req, runtime)
+    assert unknown_exc.value.error_code == "BOARD_NOT_FOUND"
+    assert board_a.read_bytes() == board_a_before
