@@ -353,7 +353,7 @@ const groups = {
       'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
       'vcs_client', 'ws_review',
     ],
-    exports: ['state', 'Router', 'AppStore', 'Bus', 'PcbCanvasRender'],
+    exports: ['state', 'Router', 'AppStore', 'Bus', 'PcbCanvasRender', 'BlinkUtils'],
     mocks: ['vcsCurrentDiff'],
     private: ['findSnapPoint', 'hitTestCanvas'],
   },
@@ -412,7 +412,7 @@ const groups = {
     ],
     host: ['task_module.js'],
     exports: [
-      'LayerUtils', 'UnitUtils', 'EscapeUtils',
+      'LayerUtils', 'UnitUtils', 'EscapeUtils', 'BlinkUtils',
       'MIL_PER_MM', 'escapeHtml', 'formatLayerDisplay',
       'PcbCanvasPalette', 'PhysicsHeatmapOverlays',
       'AboutGeometryUtils', 'AboutPanelDrawingCutouts', 'AboutScalePreviewScene',
