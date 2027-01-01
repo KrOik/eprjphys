@@ -330,6 +330,61 @@ def test_d001_spacing_and_intra_footprint_short() -> None:
     assert spacing["metrics"]["gap_mm"] == pytest.approx(_m(5), abs=1e-4)
 
 
+def test_d001_unnetted_copper_overlap_and_crossing_tracks() -> None:
+    board = _board()
+    board.pads = [
+        # Cross-part unnetted pads overlapping -> D001 short
+        _pad("1", 200, 500, 40, 40, net="", ref="J1"),
+        _pad("1", 220, 500, 40, 40, net="", ref="J2"),
+        # Cross-part unnetted pads close (5 mil) but non-overlapping -> silent
+        _pad("1", 500, 500, 20, 40, net="", ref="J3"),
+        _pad("1", 525, 500, 20, 40, net="", ref="J4"),
+    ]
+    board.traces = [
+        # Crossing unnetted tracks -> D001 short
+        _track(200, 200, 300, 200, net="", width=10),
+        _track(250, 150, 250, 250, net="", width=10),
+        # End-to-end connected unnetted tracks sharing a vertex -> silent
+        _track(600, 200, 700, 200, net="", width=10),
+        _track(700, 200, 700, 300, net="", width=10),
+    ]
+    rep = run_copper_dfm(board, placed_only=True)
+    d001 = _for(rep, "D001")
+    assert len(d001) == 2
+    pad_short = next(f for f in d001 if f["metrics"].get("pair_kind") == "pad_pad")
+    assert pad_short["refdes"] == ["J1", "J2"]
+    assert pad_short.get("nets", []) == []
+    assert "no net" in pad_short["message"]
+    assert pad_short["metrics"]["gap_mm"] == pytest.approx(0.0, abs=1e-9)
+    track_short = next(f for f in d001 if f["metrics"].get("pair_kind") == "track_track")
+    assert track_short.get("nets", []) == []
+    assert "no net" in track_short["message"]
+    assert track_short["metrics"]["gap_mm"] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_d001_intra_footprint_mixed_net_short_and_same_pin_exempt() -> None:
+    board = _board()
+    board.pads = [
+        # Same footprint, netted + unnetted overlapping -> intra-footprint D001 short
+        _pad("1", 200, 500, 40, 40, net="VCC_3V3", ref="U1"),
+        _pad("2", 220, 500, 40, 40, net="", ref="U1"),
+        # Same footprint, same pin split copper primitives overlapping -> silent
+        _pad("1", 500, 500, 40, 40, net="", ref="U2"),
+        _pad("1", 510, 500, 40, 40, net="", ref="U2"),
+        # Same footprint, non-overlapping unnetted mechanical pads -> silent
+        _pad("1", 700, 500, 20, 40, net="", ref="U3"),
+        _pad("2", 730, 500, 20, 40, net="", ref="U3"),
+    ]
+    rep = run_copper_dfm(board, placed_only=True)
+    d001 = _for(rep, "D001")
+    assert len(d001) == 1
+    short = d001[0]
+    assert short["metrics"].get("intra_footprint_short") is True
+    assert short["refdes"] == ["U1"]
+    assert short["nets"] == ["VCC_3V3"]
+    assert "VCC_3V3" in short["message"] and "no net" in short["message"]
+
+
 def test_d001_ignores_different_layers() -> None:
     board = _board()
     board.traces = [
@@ -621,6 +676,50 @@ def test_d010_annular_ring() -> None:
     board.pads = [_pad("1", 500, 500, 14, 14, hole=12, net="SIG")]
     d = _for(run_copper_dfm(board, placed_only=True), "D010")
     assert d and d[0]["metrics"]["annular_ring_mm"] == pytest.approx(_m(1), abs=1e-4)
+
+
+def test_d010_standard_plated_slot_pad_annular_ring() -> None:
+    board = _board()
+    cx, cy = 12.0, 12.0
+    slot_outline = _rect(cx - 1.3, cy - 0.4, cx + 1.3, cy + 0.4)  # 2.6 mm x 0.8 mm slot
+    # 2.0 mm x 2.0 mm standard plated pad (no copper_polygons) pierced by 2.6 mm slot -> D010
+    board.pads = [
+        Pad(
+            "J1",
+            "1",
+            "GND",
+            "Multi-Layer",
+            cx,
+            cy,
+            2.0,
+            2.0,
+            drill_mm=0.8,
+            plated=True,
+            drill_outline_mm=slot_outline,
+        )
+    ]
+    d = _for(run_copper_dfm(board, placed_only=True), "D010")
+    assert len(d) == 1
+    assert d[0]["refdes"] == ["J1"]
+    assert d[0]["metrics"]["annular_ring_mm"] == pytest.approx(0.0, abs=1e-9)
+
+    # 4.0 mm x 2.0 mm standard plated pad safely encloses 2.6 mm x 0.8 mm slot (0.6 mm min ring)
+    board.pads = [
+        Pad(
+            "J1",
+            "1",
+            "GND",
+            "Multi-Layer",
+            cx,
+            cy,
+            4.0,
+            2.0,
+            drill_mm=0.8,
+            plated=True,
+            drill_outline_mm=slot_outline,
+        )
+    ]
+    assert "D010" not in _codes(run_copper_dfm(board, placed_only=True))
 
 
 # ---------------------------------------------------------------------------

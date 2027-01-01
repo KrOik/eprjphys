@@ -209,10 +209,12 @@ class GateCollisionRequest(IndexedBoardSourceMixin):
     manifest_path: str | None = Field(
         default=None,
         description="Manifest YAML.",
+        json_schema_extra=path_extra(),
     )
     repo_root: str | None = Field(
         default=None,
         description="Repo root.",
+        json_schema_extra=path_extra(),
     )
 
 

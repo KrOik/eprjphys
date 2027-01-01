@@ -804,14 +804,16 @@ def test_joule_only_scales_the_selected_rail_and_preserves_device_budget(demo_bo
 # ===========================================================================
 
 
-@pytest.fixture
-def thermal_bridge(tmp_path, monkeypatch):
-    monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
-    monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspace"))
-    monkeypatch.setenv("EPRJPHYS_TELEMETRY", "0")
-    server = create_bridge_server(port=0, quiet=True, cache_dir=tmp_path / "cache")
-    with _serve(server) as (_, url):
-        yield server, url
+@pytest.fixture(scope="module")
+def thermal_bridge(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp("thermal_bridge")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("EPRJPHYS_HOME", str(tmp_path))
+        mp.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspace"))
+        mp.setenv("EPRJPHYS_TELEMETRY", "0")
+        server = create_bridge_server(port=0, quiet=True, cache_dir=tmp_path / "cache")
+        with _serve(server) as (_, url):
+            yield server, url
 
 
 @pytest.mark.parametrize(
@@ -1181,7 +1183,7 @@ def _write_reference_json(path: Path, *, actual_ir_mv: float, actual_z0_ohm: flo
 
 
 def test_pipeline_run_bench_includes_jlc_and_2r_calibration() -> None:
-    res = run_bench()
+    res = run_bench(force_refresh=True)
     # Backward-compatible keys
     assert res["benchmark"] == "1oz_straight_trace_50mm_x_2mm_3A"
     assert res["relative_error_pct"] <= 1.0
@@ -1199,8 +1201,16 @@ def test_pipeline_run_bench_includes_jlc_and_2r_calibration() -> None:
     assert res["straight_trace_refinement_calibration"]["passed"] is True
     assert res["lcorner_conduction_calibration"]["passed"] is True
     assert res["electro_thermal_fixed_point_calibration"]["passed"] is True
-    if res.get("skfem_lshape_busbar_calibration") is not None:
-        assert res["skfem_lshape_busbar_calibration"]["passed"] is True
+    for optional_key in (
+        "skfem_lshape_busbar_calibration",
+        "dowell_multilayer_ac_loss_calibration",
+        "proximity_2d_pair_ac_loss_calibration",
+        "skfem_3d_thick_copper_calibration",
+        "skfem_3d_filled_via_calibration",
+    ):
+        assert optional_key in res
+        if res[optional_key] is not None:
+            assert res[optional_key]["passed"] is True
     assert "reference_calibration" not in res
 
 

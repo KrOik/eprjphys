@@ -7,7 +7,6 @@ import json
 import shutil
 import subprocess
 import threading
-import time
 import urllib.request
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -132,6 +131,42 @@ def rpc(server, tool, *, dynamic=False, **args):
     return anyio.run(_call)
 
 
+def _wait_for_unsent_command(server, client_id, future, *, timeout=5.0):
+    mailbox = server.panel_mailbox
+
+    def _wake(_fut):
+        with mailbox._state_cond:
+            mailbox._state_cond.notify_all()
+
+    future.add_done_callback(_wake)
+    with mailbox._state_cond:
+        return mailbox._state_cond.wait_for(
+            lambda: future.done()
+            or any(
+                key[1] == client_id and not req.sent and req.result is None
+                for key, req in mailbox._pending.items()
+            ),
+            timeout=timeout,
+        )
+
+
+def _wait_for_panel_heartbeat(server, client_id, proc, *, timeout=5.0):
+    mailbox = server.panel_mailbox
+
+    def _watch_exit():
+        proc.wait()
+        with mailbox._state_cond:
+            mailbox._state_cond.notify_all()
+
+    threading.Thread(target=_watch_exit, daemon=True).start()
+    with mailbox._state_cond:
+        return mailbox._state_cond.wait_for(
+            lambda: proc.poll() is not None
+            or any(key[1] == client_id for key in mailbox._panels),
+            timeout=timeout,
+        )
+
+
 def saved(server):
     data = rpc(
         server, "workbench_sync", gateway_export=str(BOARD), response_detail="full", **IDENTITY
@@ -243,11 +278,8 @@ def test_routed_panel(bridge):
     with ThreadPoolExecutor(1) as pool:
         for name, action in [("workbench_current", "current"), ("workbench_sync", "mirror")]:
             future = pool.submit(rpc, bridge, name, response_detail="full", **target)
-            for _ in range(40):
-                command = post(bridge, beat, session)["workbench_command"]
-                if command or future.done():
-                    break
-                time.sleep(0.025)
+            assert _wait_for_unsent_command(bridge, "panel1", future)
+            command = post(bridge, beat, session)["workbench_command"]
             assert command and command["action"] == action
             assert not post(bridge, beat, session)["workbench_command"]
             result = {
@@ -450,13 +482,10 @@ def test_panel_heartbeat_to_shared_engine(bridge):
         try:
             proc.stdin.write(source + harness)
             proc.stdin.close()
-            for _ in range(90):
-                if rpc(bridge, "workbench_peers")["peers"]:
-                    break
-                assert proc.poll() is None
-                time.sleep(0.05)
-            else:
+            if not _wait_for_panel_heartbeat(bridge, "testPanel", proc, timeout=5.0):
                 pytest.fail("No panel heartbeat")
+            assert proc.poll() is None
+            assert rpc(bridge, "workbench_peers")["peers"]
             current = rpc(
                 bridge,
                 "workbench_current",
@@ -679,12 +708,8 @@ def test_remedy_anchors_and_workbench_orchestrate_drc_retry(bridge, monkeypatch)
             **target,
         )
         for attempt_idx in range(2):
-            command = None
-            for _ in range(60):
-                command = post(bridge, beat, session)["workbench_command"]
-                if command or future.done():
-                    break
-                time.sleep(0.025)
+            assert _wait_for_unsent_command(bridge, "panel_orch", future)
+            command = post(bridge, beat, session)["workbench_command"]
             assert command and command["action"] == "orchestrate"
             assert command["board_token"] == data["board_token"]
             assert command["waive_esd_unrouted"] is False
@@ -962,13 +987,23 @@ process.stdin.once('data',async () => {
 
 
 @pytest.mark.integration
-def test_review_waits_for_heartbeat_without_replaying_commands(bridge):
+def test_review_waits_for_heartbeat_without_replaying_commands(bridge, monkeypatch):
     session = dict(
         IDENTITY, client_id="warming", document_type="pcb", is_ready=False, workbench_protocol=1
     )
     post(bridge, "/api/v1/sessions/register", session)
     beat = "/api/v1/sessions/heartbeat"
     post(bridge, beat, session)
+    saw_warming = threading.Event()
+    orig_peers = bridge.panel_mailbox.peers
+
+    def _tracked_peers(manager):
+        rows = orig_peers(manager)
+        if any(row.get("client_id") == "warming" and not row.get("is_ready") for row in rows):
+            saw_warming.set()
+        return rows
+
+    monkeypatch.setattr(bridge.panel_mailbox, "peers", _tracked_peers)
     with ThreadPoolExecutor(1) as pool:
         task = pool.submit(
             rpc,
@@ -977,13 +1012,12 @@ def test_review_waits_for_heartbeat_without_replaying_commands(bridge):
             target_client_id="warming",
             target_document_uuid=IDENTITY["document_uuid"],
         )
-        time.sleep(0.4)
+        assert saw_warming.wait(timeout=5.0)
+        assert not task.done()
         session["is_ready"] = True
-        for _ in range(50):
-            command = post(bridge, beat, session)["workbench_command"]
-            if command or task.done():
-                break
-            time.sleep(0.05)
+        post(bridge, beat, session)
+        assert _wait_for_unsent_command(bridge, "warming", task)
+        command = post(bridge, beat, session)["workbench_command"]
         assert command and command["action"] == "current"
         assert not post(bridge, beat, session)["workbench_command"]
         reply = dict(IDENTITY, id=command["id"], ok=True)
