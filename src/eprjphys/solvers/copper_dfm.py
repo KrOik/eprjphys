@@ -686,6 +686,16 @@ def _layers_compatible(a: Collection[str], b: Collection[str]) -> bool:
     return not set(a).isdisjoint(b)
 
 
+def _tracks_share_endpoint(a: _Copper, b: _Copper) -> bool:
+    if a.endpoints_mm is None or b.endpoints_mm is None:
+        return False
+    return any(
+        math.hypot(pa[0] - pb[0], pa[1] - pb[1]) <= _TOUCH_MM
+        for pa in a.endpoints_mm
+        for pb in b.endpoints_mm
+    )
+
+
 # ---------------------------------------------------------------------------
 # Rule passes
 # ---------------------------------------------------------------------------
@@ -721,14 +731,12 @@ def _check_d001(report: GateReport, copper: list[_Copper], cfg: ResolvedDfmRules
                     if pair in seen:
                         continue
                     seen.add(pair)
-                if not a.has_net and not b.has_net:
-                    continue
                 if a.has_net and a.net == b.net:
                     continue
                 if a.kind == b.kind == "pad" and a.refdes and a.refdes == b.refdes:
                     # Internal land-pattern spacing is the footprint's business,
-                    # but diff-net pads of one footprint overlapping is a short.
-                    if not (a.has_net and b.has_net):
+                    # but distinct pads of one footprint overlapping is a short.
+                    if a.pin == b.pin:
                         continue
                     overlap = float(a.geom.intersection(b.geom).area)
                     if overlap <= _EPS:
@@ -739,7 +747,8 @@ def _check_d001(report: GateReport, copper: list[_Copper], cfg: ResolvedDfmRules
                     obj_id = f"{a.refdes}.{a.pin} ↔ {b.refdes}.{b.pin}"
                     report.error(
                         "D001",
-                        f"Pads {a.refdes}.{a.pin} ({a.net}) and {b.refdes}.{b.pin} ({b.net}) "
+                        f"Pads {a.refdes}.{a.pin} ({a.net or 'no net'}) and "
+                        f"{b.refdes}.{b.pin} ({b.net or 'no net'}) "
                         "overlap; the land pattern shorts the two nets.",
                         fix=f"Fix the land pattern of {a.refdes}: its own pads must not "
                         "touch across nets.",
@@ -759,6 +768,11 @@ def _check_d001(report: GateReport, copper: list[_Copper], cfg: ResolvedDfmRules
                         ),
                     )
                     continue
+                if not a.has_net and not b.has_net:
+                    if a.kind == b.kind == "track" and _tracks_share_endpoint(a, b):
+                        continue
+                    if float(a.geom.intersection(b.geom).area) <= _EPS:
+                        continue
                 gap = float(a.geom.distance(b.geom))
                 threshold = track_gap if a.kind == b.kind == "track" else cfg.clearance_mm
                 if gap >= threshold - _TOL_MM:
@@ -1198,8 +1212,12 @@ def _check_pad_holes(report: GateReport, pads: list[Pad], cfg: ResolvedDfmRules)
             continue  # an unplated hole has no ring
         copper = pad_copper_polygon(pad)
         drill = pad_drill_polygon(pad)
-        if pad.copper_polygons and copper is not None and drill is not None:
-            ring = float(drill.distance(copper.exterior)) if copper.covers(drill) else 0.0
+        if (
+            (pad.copper_polygons or len(pad.drill_outline_mm) >= 3)
+            and copper is not None
+            and drill is not None
+        ):
+            ring = float(drill.distance(copper.boundary)) if copper.covers(drill) else 0.0
         else:
             ring = (min(pad.width_mm, pad.height_mm) - pad.drill_mm) / 2.0
         if ring < cfg.min_ring_mm - _TOL_MM:

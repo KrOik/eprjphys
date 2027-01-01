@@ -2167,7 +2167,9 @@ def extract_zip_watermarks(
             ),
         )
         for info in png_infos:
-            member_bytes = read_guarded_zip_member(zf, info, budget)
+            member_bytes = read_guarded_zip_member(
+                zf, info, budget, max_member_bytes=16 * 1024 * 1024
+            )
             if not member_bytes.startswith(PNG_SIGNATURE):
                 continue
             try:
