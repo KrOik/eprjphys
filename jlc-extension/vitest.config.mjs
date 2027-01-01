@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -555,10 +555,24 @@ export default defineConfig({
         this.addWatchFile(filePath);
         return read(path).replaceAll('__EPRJPHYS_VERSION__', version);
       };
+      const watchDir = relDir => {
+        const dirUrl = new URL(relDir, import.meta.url);
+        for (const name of readdirSync(dirUrl)) {
+          if (name.endsWith('.js')) {
+            const fp = resolve(fileURLToPath(new URL(name, dirUrl)));
+            watchedFiles.add(fp);
+            this.addWatchFile(fp);
+          }
+        }
+      };
       let output;
       if (id === '\0panel:host') {
+        watchDir('src/host/');
+        watchDir('src/shared/');
         output = source('dist/index.js') + '\nexport default edaEsbuildExportName;';
       } else if (id === '\0panel:host-encoding') {
+        watchDir('src/host/');
+        watchDir('src/shared/');
         output = instrument(source('dist/index.js'), { private: ['sanitizeHostExportBaseName'] }) +
           '\nexport default edaEsbuildExportName;';
       } else {
@@ -591,6 +605,7 @@ export default defineConfig({
           .map(line => /^@@include js\/(\w+)\.js$/.exec(line)?.[1])
           .filter(name => wanted.includes(name));
         if (files.length !== wanted.length) throw Error('Missing panel scripts for ' + id);
+        if ((group.host || []).includes('task_module.js')) watchDir('src/task/');
         const privateByFile = group.privateByFile || null;
         const scripts = [
           ...(group.host || []).map(path => ({ key: path, path })),
