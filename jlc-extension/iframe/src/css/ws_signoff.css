@@ -182,16 +182,63 @@ body:not(.wb-standard) #edsWsToolbar:has(#soTargetSelect) #edsWsPrimarySlot {
 .so-waiver-item {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
   gap: var(--sp-2);
+  padding: 4px var(--sp-2);
+  border-radius: var(--radius);
+  border: 1px solid transparent;
   font-size: var(--fs-meta);
   color: var(--text-primary);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.so-waiver-item:hover {
+  background: var(--int-hover-bg);
+  border-color: var(--verdict-waived-border);
+}
+
+.so-waiver-item:focus-visible {
+  outline: 2px solid var(--int-focus);
+  outline-offset: 1px;
+}
+
+.so-waiver-item-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.so-waiver-reason {
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.so-waiver-item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex-shrink: 0;
 }
 
 .so-waiver-exp {
   color: var(--verdict-waived-fg);
   font-family: var(--font-mono);
   font-variant-numeric: var(--num-variant);
+}
+
+.so-waiver-revoke-btn {
+  color: var(--verdict-fail-fg);
+}
+
+.so-waiver-revoke-btn:hover:not(:disabled) {
+  background: var(--verdict-fail-bg);
+  border-color: var(--verdict-fail-border);
+  color: var(--verdict-fail-fg);
 }
 
 /* --- Section Headers --- */

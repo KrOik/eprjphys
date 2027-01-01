@@ -17,6 +17,8 @@
     let cachedCanvasRect = null, cachedBadgeRects = [];
     let lastTipSig = '', tipWidth = 0, tipHeight = 0, lastTipLeft = null, lastTipTop = null;
     let lastCursor = '';
+    /** @type {{ kind: string, name: string } | null} */
+    let searchHighlight = null;
 
     function invalidateCanvasRect() {
       cachedCanvasRect = null;
@@ -38,6 +40,35 @@
             syncScaleRange();
             paintPointer(externalHoverTemp !== null && Number.isFinite(externalHoverTemp) ? externalHoverTemp : NaN);
             draw();
+          },
+        })
+      : null;
+
+    const searchApi = (typeof EDS !== 'undefined' && EDS && EDS.CanvasSearch)
+      || (typeof globalThis !== 'undefined' && globalThis.__EDS_CANVAS_SEARCH__)
+      || null;
+    const searchCtrl = searchApi && typeof searchApi.create === 'function'
+      ? searchApi.create({
+          id: 'thCanvasSearch',
+          getTrigger: () => $('thSearch'),
+          getEngine: () => engine,
+          onSelect: (item) => {
+            if (!item || !engine) return;
+            searchHighlight = { kind: item.kind, name: item.name };
+            if (item.kind === 'component' && typeof select === 'function' && devices.some((d) => d && d.ref === item.name)) {
+              select(item.name);
+            }
+            if (typeof engine.focusPoint === 'function') {
+              engine.focusPoint(item.xMm, item.yMm, item.spanMm);
+            }
+            if (typeof engine.setHighlights === 'function') {
+              engine.setHighlights(
+                item.kind === 'net'
+                  ? { copperNets: [item.name] }
+                  : { components: [{ ref: item.name, label: item.name, active: true, priority: 10 }] },
+              );
+            }
+            redraw();
           },
         })
       : null;
@@ -482,7 +513,36 @@
       if (scene) {
         const built = buildComponentHighlightsAndMeta(layer, theme);
         metaByRef = built.metaByRef;
-        highlights = { components: built.compHighlights };
+        const compHighlights = built.compHighlights.slice();
+        const copperNets = [];
+        if (searchHighlight) {
+          if (searchHighlight.kind === 'component') {
+            const ref = String(searchHighlight.name || '').trim();
+            if (ref) {
+              const idx = compHighlights.findIndex((c) => c && c.ref === ref);
+              if (idx >= 0) {
+                compHighlights[idx] = Object.assign({}, compHighlights[idx], { active: true });
+              } else {
+                compHighlights.push({
+                  ref,
+                  label: ref,
+                  color: null,
+                  fillColor: '',
+                  textColor: null,
+                  active: true,
+                  priority: 10,
+                  wMm: null,
+                  hMm: null,
+                  heatsink: null,
+                });
+              }
+            }
+          } else if (searchHighlight.kind === 'net') {
+            const net = String(searchHighlight.name || '').trim();
+            if (net) copperNets.push(net);
+          }
+        }
+        highlights = { components: compHighlights, copperNets };
         if (field && result) {
           if (!cachedHm || cachedHmField !== field || cachedHmLayer !== (layer || '')) {
             cachedHmField = field;
@@ -730,7 +790,12 @@
         redraw();
         return;
       }
+      if (action === 'open_search') {
+        if (searchCtrl) searchCtrl.open();
+        return;
+      }
       if (action === 'clear_selection') {
+        searchHighlight = null;
         if ($('thTip')) $('thTip').hidden = true;
         if (engine && typeof engine.hasProbe === 'function' && engine.hasProbe()) {
           engine.clearProbe();
@@ -796,6 +861,7 @@
         offTheme = null;
       }
       if (typeof disposeViewport === 'function') disposeViewport();
+      if (searchCtrl && typeof searchCtrl.destroy === 'function') searchCtrl.destroy();
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener('resize', invalidateCanvasRect);
         window.removeEventListener('scroll', invalidateCanvasRect, { capture: true });
@@ -987,6 +1053,11 @@
     });
 
     if ($('thFit')) $('thFit').onclick = fit;
+    if ($('thSearch')) {
+      $('thSearch').onclick = () => {
+        if (searchCtrl) searchCtrl.toggle();
+      };
+    }
     if ($('thProbe')) {
       $('thProbe').onclick = () => {
         if (!engine || typeof engine.toggleProbeMode !== 'function') return;

@@ -897,6 +897,15 @@ def _extract_snapshot(
         "netlist": netlist,
         "geometry": geometry,
     }
+    has_sch_sections = (
+        section_inventory.get("SCH", 0) > 0 or section_inventory.get("SCH_PAGE", 0) > 0
+    )
+    if _is_jlc_source(target, board) and has_sch_sections:
+        from eprjphys.vcs.semantic_diff_snapshot import load_optional_schematic_snapshot
+
+        sch_dict = load_optional_schematic_snapshot(target, board=board)
+        if sch_dict is not None:
+            snapshot["schematic"] = sch_dict
     canonical_bytes = canonicalize_snapshot_bytes(snapshot)
     snapshot["canonical_sha256"] = hashlib.sha256(canonical_bytes).hexdigest()
     return snapshot

@@ -1605,6 +1605,50 @@
         btnSvg.disabled = (table !== 'derating' && table !== 'transient') || !hasRows;
       }
     }
+    let reportExporting = false;
+    function exportThermalHtmlReport(mode = 'html') {
+      if (!result || !state.boardToken) {
+        message('完成热检后可导出完整报告。', 'th-warn');
+        if (typeof showBanner === 'function') showBanner('完成热检后可导出完整报告。', 'warn');
+        return Promise.resolve(null);
+      }
+      if (typeof PhysicsExport === 'undefined' || !PhysicsExport || typeof PhysicsExport.exportHtmlReport !== 'function') {
+        return Promise.resolve(null);
+      }
+      if (reportExporting) return Promise.resolve(null);
+      const amb = Number.isFinite(result.solved_ambient_c)
+        ? result.solved_ambient_c
+        : ($('thAmbient')?.valueAsNumber ?? 25);
+      const dxMm = Number($('thPitch')?.value) || 0.5;
+      const targetNet = net || state.analysis?.summary?.net || $('railSelect')?.value || '';
+      const devicePowersW = {};
+      for (const d of enabled()) {
+        if (d && d.ref && !d.spec?.pad_heat_only && Number.isFinite(Number(d.spec?.dissipation_w)) && Number(d.spec.dissipation_w) > 0) {
+          devicePowersW[d.ref] = Number(d.spec.dissipation_w);
+        }
+      }
+      const payload = {
+        board_token: state.boardToken,
+        ...(targetNet ? { net: targetNet } : {}),
+        dx_mm: dxMm,
+        coupled: true,
+        ...(Number.isFinite(amb) ? { ambient_temp_c: amb } : {}),
+        ...(Object.keys(devicePowersW).length ? { device_powers_w: devicePowersW } : {}),
+      };
+      const triggerBtn = /** @type {HTMLButtonElement | null} */ ($('thExportReport'));
+      return PhysicsExport.exportHtmlReport({
+        mode,
+        payload,
+        boardName: state.filename || 'board',
+        net: targetNet || 'thermal',
+        triggerButton: triggerBtn,
+        onStatus: (msg, level) => message(msg, level === 'err' ? 'th-bad' : level === 'warn' ? 'th-warn' : 'th-good'),
+        onBusyChange: (isBusy) => {
+          reportExporting = Boolean(isBusy);
+        },
+        shouldKeepDisabled: () => !result || !state.boardToken || busy || reportExporting,
+      });
+    }
     function exportThermalHeatmapPng() {
       const ctx = view && typeof view.getExportContext === 'function' ? view.getExportContext() : null;
       if (!ctx || !ctx.canvas || !ctx.hasField || !result) {
@@ -1648,6 +1692,69 @@
         onStatus: (msg, level) => message(msg, level === 'warn' ? 'th-warn' : 'th-good'),
       });
     }
+    function projectThermalRankDevices() {
+      const fine = result?.mesh_history?.length > 1;
+      const allDevs = (result?.devices || []).map((r) => {
+        const d = get(r.refdes);
+        if (!d) return null;
+        const [label, cls] = status(r);
+        const sideLabel = side(d);
+        const waiver = typeof WaiverPopover !== 'undefined' && WaiverPopover
+          ? WaiverPopover.matchWaiver(WaiverPopover.resolveWaiverTarget(r, 'device_thermal', { ruleId: 'PHY_DEVICE_TJ', refdes: d.ref }))
+          : null;
+        const sevKey = cls === 'th-error' ? 'error' : cls === 'th-warn' ? 'warn' : 'ok';
+        const deltaTemp = Number.isFinite(r.board_temp_c) && Number.isFinite(result?.solved_ambient_c)
+          ? r.board_temp_c - result.solved_ambient_c
+          : null;
+        return { r, d, label, cls, sevKey, sideLabel, deltaTemp, waiver };
+      }).filter(Boolean);
+
+      const tblCtrl = typeof PhysicsTableController !== 'undefined' ? PhysicsTableController : null;
+      const rankColumns = [
+        { key: 'refdes', label: '器件', type: 'string', defaultDir: 'asc', sortValue: (e) => e.d.ref },
+        { key: 'side', label: '板面', type: 'string', defaultDir: 'asc', sortValue: (e) => e.sideLabel },
+        { key: 'package', label: '封装', type: 'string', defaultDir: 'asc', sortValue: (e) => e.d.spec?.package_family || '' },
+        { key: 'power_w', label: '功耗 (W)', type: 'number', defaultDir: 'desc', sortValue: (e) => e.r.power_w },
+        { key: 'board_temp_c', label: '附近板温 Tb', type: 'number', defaultDir: 'desc', sortValue: (e) => e.r.board_temp_c },
+        { key: 'delta_temp_c', label: '相对环境温升', type: 'number', defaultDir: 'desc', sortValue: (e) => e.deltaTemp },
+        { key: 'junction_temp_c', label: fine ? '最细结温 (估算)' : '估算结温 Tj', type: 'number', defaultDir: 'desc', sortValue: (e) => e.r.junction_temp_c },
+        { key: 'margin_c', label: fine ? '最细裕量' : '裕量', type: 'number', defaultDir: 'asc', sortValue: (e) => e.r.margin_c },
+        { key: 'status', label: '状态', type: 'severity', defaultDir: 'desc', sortValue: (e) => e.sevKey },
+        { key: 'theta_ja_self_c_per_w', label: '自身热阻 (K/W)', type: 'number', defaultDir: 'desc', sortValue: (e) => e.r.theta_ja_self_c_per_w },
+        { key: 'cross_heating_rise_c', label: '交叉温升 (°C)', type: 'number', defaultDir: 'desc', sortValue: (e) => e.r.cross_heating_rise_c },
+        { key: 'actions', label: '操作', sortable: false },
+      ];
+      if (!allDevs.length) {
+        return {
+          allDevs,
+          filtered: [],
+          tblCtrl,
+          tabState: { sort: { key: 'board_temp_c', dir: 'desc' }, q: '', side: '', severity: '', hideWaived: false },
+          rankColumns,
+        };
+      }
+
+      const tabState = tblCtrl
+        ? tblCtrl.getState('thermal_rank', { defaultSort: { key: 'board_temp_c', dir: 'desc' } })
+        : { sort: { key: 'board_temp_c', dir: 'desc' }, q: '', side: '', severity: '', hideWaived: false };
+
+      let filtered = allDevs.filter((entry) => {
+        if (tabState.hideWaived && entry.waiver) return false;
+        if (tabState.side && entry.sideLabel !== tabState.side) return false;
+        if (tabState.severity && entry.sevKey !== tabState.severity) return false;
+        if (tabState.q && tblCtrl && !tblCtrl.matchesQuery(tabState.q, [
+          entry.d.ref, entry.d.name, entry.d.spec?.package_family, entry.sideLabel, entry.label,
+        ])) return false;
+        return true;
+      });
+
+      if (tblCtrl) {
+        filtered = tblCtrl.sortRows(filtered, rankColumns, tabState.sort);
+      } else {
+        filtered.sort((a, b) => (b.r.board_temp_c ?? -Infinity) - (a.r.board_temp_c ?? -Infinity));
+      }
+      return { allDevs, filtered, tblCtrl, tabState, rankColumns };
+    }
     function exportThermalTableOrChart(format) {
       if (typeof PhysicsExport === 'undefined' || !PhysicsExport) return null;
       const boardSlug = PhysicsExport.sanitizeFilenameSegment(state.filename || 'board', 'board');
@@ -1663,26 +1770,24 @@
         }
         const focusRef = PhysicsExport.sanitizeFilenameSegment(selected || 'device', 'device');
         const prefix = table === 'transient' ? '_transient_' : '_derating_';
+        const svgOptions = table === 'transient'
+          ? { chartLabel: '瞬态温度曲线', svgLabel: '瞬态温度曲线矢量图', pngLabel: '瞬态温度曲线图表' }
+          : { chartLabel: '热降额曲线', svgLabel: '热降额矢量图', pngLabel: '热降额图表' };
         if (format === 'svg') {
-          return PhysicsExport.exportSvgAsSvg(svgEl, 'eprjphys_' + boardSlug + prefix + focusRef + '.svg', onStatus);
+          return PhysicsExport.exportSvgAsSvg(svgEl, 'eprjphys_' + boardSlug + prefix + focusRef + '.svg', onStatus, svgOptions);
         }
-        return PhysicsExport.exportSvgAsPng(svgEl, 'eprjphys_' + boardSlug + prefix + focusRef + '.png', onStatus);
+        return PhysicsExport.exportSvgAsPng(svgEl, 'eprjphys_' + boardSlug + prefix + focusRef + '.png', onStatus, svgOptions);
       }
       if (table === 'rank') {
-        const sorted = [...(result?.devices || [])].sort((a, b) => (b.board_temp_c ?? -Infinity) - (a.board_temp_c ?? -Infinity));
-        const csvRows = [];
-        sorted.forEach((r, i) => {
-          const d = get(r.refdes);
-          if (!d) return;
-          const [label] = status(r);
-          const tbRise = Number.isFinite(r.board_temp_c) && Number.isFinite(result?.solved_ambient_c)
-            ? Number((r.board_temp_c - result.solved_ambient_c).toFixed(3))
-            : '';
-          csvRows.push([
+        const { allDevs, filtered } = projectThermalRankDevices();
+        const csvRows = filtered.map((entry, i) => {
+          const { r, d, label, sideLabel, deltaTemp } = entry;
+          const tbRise = deltaTemp != null ? Number(deltaTemp.toFixed(3)) : '';
+          return [
             i + 1,
             d.ref,
             d.name || '',
-            side(d),
+            sideLabel,
             d.spec?.package_family || '',
             numOrEmpty(r.power_w),
             numOrEmpty(r.board_temp_c),
@@ -1692,8 +1797,11 @@
             label,
             numOrEmpty(r.theta_ja_self_c_per_w),
             numOrEmpty(r.cross_heating_rise_c),
-          ]);
+          ];
         });
+        const filterNote = filtered.length < allDevs.length
+          ? ('已按当前筛选导出 ' + filtered.length + ' / ' + allDevs.length + ' 个器件')
+          : '';
         return PhysicsExport.exportCsv({
           headers: [
             'rank', 'refdes', 'name', 'side', 'package_family', 'power_w',
@@ -1702,6 +1810,7 @@
           ],
           rows: csvRows,
           filename: 'eprjphys_' + boardSlug + '_thermal_ranking.csv',
+          statusNote: filterNote,
           onStatus,
         });
       }
@@ -1757,60 +1866,12 @@
         return;
       }
       if (table==='rank') {
-        const fine=result?.mesh_history?.length>1;
-        const allDevs=(result?.devices||[]).map(r=>{
-          const d=get(r.refdes);
-          if (!d) return null;
-          const [label,cls]=status(r);
-          const sideLabel=side(d);
-          const waiver=typeof WaiverPopover!=='undefined' && WaiverPopover
-            ? WaiverPopover.matchWaiver(WaiverPopover.resolveWaiverTarget(r, 'device_thermal', { ruleId: 'PHY_DEVICE_TJ', refdes: d.ref }))
-            : null;
-          const sevKey=cls==='th-error'?'error':cls==='th-warn'?'warn':'ok';
-          const deltaTemp=Number.isFinite(r.board_temp_c) && Number.isFinite(result?.solved_ambient_c)
-            ? r.board_temp_c - result.solved_ambient_c
-            : null;
-          return { r, d, label, cls, sevKey, sideLabel, deltaTemp, waiver };
-        }).filter(Boolean);
+        const { allDevs, filtered, tblCtrl, tabState, rankColumns } = projectThermalRankDevices();
 
         if (!allDevs.length) {
           $('thTable').innerHTML='<p>'+(busy?'正在求解温度场…':result?'本次仅计算直流铜损。':'完成热检后按器件附近板温从高到低排列。')+'</p>';
+          syncTableExportButtons(false);
           return;
-        }
-
-        const tblCtrl=typeof PhysicsTableController!=='undefined' ? PhysicsTableController : null;
-        const tabState=tblCtrl
-          ? tblCtrl.getState('thermal_rank', { defaultSort: { key: 'board_temp_c', dir: 'desc' } })
-          : { sort: { key: 'board_temp_c', dir: 'desc' }, q: '', side: '', severity: '', hideWaived: false };
-
-        let filtered=allDevs.filter(entry=>{
-          if (tabState.hideWaived && entry.waiver) return false;
-          if (tabState.side && entry.sideLabel!==tabState.side) return false;
-          if (tabState.severity && entry.sevKey!==tabState.severity) return false;
-          if (tabState.q && tblCtrl && !tblCtrl.matchesQuery(tabState.q, [
-            entry.d.ref, entry.d.name, entry.d.spec?.package_family, entry.sideLabel, entry.label,
-          ])) return false;
-          return true;
-        });
-
-        const rankColumns=[
-          { key: 'refdes', label: '器件', type: 'string', defaultDir: 'asc', sortValue: e => e.d.ref },
-          { key: 'side', label: '板面', type: 'string', defaultDir: 'asc', sortValue: e => e.sideLabel },
-          { key: 'package', label: '封装', type: 'string', defaultDir: 'asc', sortValue: e => e.d.spec?.package_family || '' },
-          { key: 'power_w', label: '功耗 (W)', type: 'number', defaultDir: 'desc', sortValue: e => e.r.power_w },
-          { key: 'board_temp_c', label: '附近板温 Tb', type: 'number', defaultDir: 'desc', sortValue: e => e.r.board_temp_c },
-          { key: 'delta_temp_c', label: '相对环境温升', type: 'number', defaultDir: 'desc', sortValue: e => e.deltaTemp },
-          { key: 'junction_temp_c', label: fine?'最细结温 (估算)':'估算结温 Tj', type: 'number', defaultDir: 'desc', sortValue: e => e.r.junction_temp_c },
-          { key: 'margin_c', label: fine?'最细裕量':'裕量', type: 'number', defaultDir: 'asc', sortValue: e => e.r.margin_c },
-          { key: 'status', label: '状态', type: 'severity', defaultDir: 'desc', sortValue: e => e.sevKey },
-          { key: 'theta_ja_self_c_per_w', label: '自身热阻 (K/W)', type: 'number', defaultDir: 'desc', sortValue: e => e.r.theta_ja_self_c_per_w },
-          { key: 'cross_heating_rise_c', label: '交叉温升 (°C)', type: 'number', defaultDir: 'desc', sortValue: e => e.r.cross_heating_rise_c },
-          { key: 'actions', label: '操作', sortable: false },
-        ];
-        if (tblCtrl) {
-          filtered=tblCtrl.sortRows(filtered, rankColumns, tabState.sort);
-        } else {
-          filtered.sort((a,b)=>(b.r.board_temp_c??-Infinity)-(a.r.board_temp_c??-Infinity));
         }
 
         const sideOpts=[...new Set(allDevs.map(e=>e.sideLabel))].map(s=>[s,s]);
@@ -2062,6 +2123,10 @@
       if (exportPngBtn) {
         const expCtx = view && typeof view.getExportContext === 'function' ? view.getExportContext() : null;
         exportPngBtn.disabled = !result || !expCtx?.hasField || busy;
+      }
+      const exportReportBtn = /** @type {HTMLButtonElement | null} */ ($('thExportReport'));
+      if (exportReportBtn) {
+        exportReportBtn.disabled = !result || !state.boardToken || busy || reportExporting;
       }
     }
     function requestData() {
@@ -3101,6 +3166,14 @@
       };
       $('thReset').onclick=reset;
       if ($('thExportPng')) $('thExportPng').onclick=()=>exportThermalHeatmapPng();
+      if ($('thExportReport') && $('thReportExportMenu') && typeof PhysicsExport !== 'undefined' && PhysicsExport?.bindReportExportMenu) {
+        PhysicsExport.bindReportExportMenu({
+          triggerBtn: $('thExportReport'),
+          menuEl: $('thReportExportMenu'),
+          onExportHtml: () => exportThermalHtmlReport('html'),
+          onPrintPdf: () => exportThermalHtmlReport('print'),
+        });
+      }
       if ($('thExportTable')) $('thExportTable').onclick=()=>exportThermalTableOrChart('primary');
       if ($('thExportDeratingSvg')) $('thExportDeratingSvg').onclick=()=>exportThermalTableOrChart('svg');
       const redrawThermalLayout = () => {

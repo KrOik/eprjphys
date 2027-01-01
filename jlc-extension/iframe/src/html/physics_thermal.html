@@ -93,12 +93,33 @@
         <label><input id="thTraces" type="checkbox" checked> 布线</label>
         <label><input id="thContours" type="checkbox" checked> 等温线</label>
         <button class="btn btn-xs" type="button" id="thProbe" aria-pressed="false" title="启用/关闭两点差分探针与测距 (快捷键 M)">差分探针 (M)</button>
+        <button class="btn btn-xs canvas-search-btn" type="button" id="thSearch" aria-haspopup="dialog" aria-expanded="false" title="查找元件或网络并缩放定位 (快捷键 Ctrl+F)">查找</button>
         <button class="btn btn-xs" type="button" id="thSectionToggle" aria-expanded="false" title="展开/收起 1D 温度剖线与 2D Z向截面切片抽屉">剖面切片</button>
         <button class="btn btn-xs" type="button" id="thView3dToggle" aria-pressed="false" title="切换 WebGL2 3D 多层与体素切片视图">3D 视图</button>
         <button class="btn btn-xs scale-pop-btn" type="button" id="thScaleBtn" aria-haspopup="dialog" aria-expanded="false" title="色阶范围、对数刻度、不透明度与配色方案">色阶<span class="scale-pop-badge" hidden></span></button>
         <button class="btn btn-xs" type="button" id="thFit" title="重置缩放并适配整板视图 (快捷键 K)">适配视图</button>
         <button class="btn btn-xs" type="button" id="thExportPng" disabled title="导出当前板温分布画布、温度色阶与工况摘要为 PNG 图片">导出 PNG</button>
+        <button class="btn btn-xs btn-primary report-export-btn" type="button" id="thExportReport" disabled aria-haspopup="menu" aria-expanded="false" aria-controls="thReportExportMenu" title="导出完整离线 HTML 报告或打开打印/另存 PDF 预览">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/><path d="M6 8h4M6 10.5h3"/></svg>
+          <span>导出报告 ▾</span>
+        </button>
         <button class="btn btn-xs" type="button" id="thShowInspector" hidden title="展开右侧器件检查器">◂ 检查器</button>
+      </div>
+      <div id="thReportExportMenu" class="report-export-menu" role="menu" aria-label="导出热分析报告" hidden>
+        <button id="thExportReportHtml" class="report-export-item" type="button" role="menuitem" data-report-action="html">
+          <span class="report-export-badge" aria-hidden="true">HTML</span>
+          <span class="report-export-copy">
+            <span class="report-export-title">导出 HTML 报告</span>
+            <span class="report-export-desc">离线交互式单文件，含板温热图与器件结温表</span>
+          </span>
+        </button>
+        <button id="thExportReportPdf" class="report-export-item" type="button" role="menuitem" data-report-action="print">
+          <span class="report-export-icon" aria-hidden="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6V2h8v4"/><rect x="2" y="6" width="12" height="6" rx="1"/><path d="M4 10h8v4H4z"/></svg></span>
+          <span class="report-export-copy">
+            <span class="report-export-title">打印 / 另存 PDF</span>
+            <span class="report-export-desc">打开排版预览并调用系统打印导出 PDF</span>
+          </span>
+        </button>
       </div>
       <div class="field-viewport">
         <div class="th-image">

@@ -31,8 +31,12 @@ interface PanelTags {
   "btnCancelPanelModal": "button";
   "btnCancelSettingsDrawer": "button";
   "btnCanvasExportPng": "button";
+  "btnCanvasExportReport": "button";
+  "btnCanvasExportReportHtml": "button";
+  "btnCanvasExportReportPdf": "button";
   "btnCanvasFit": "button";
   "btnCanvasProbe": "button";
+  "btnCanvasSearch": "button";
   "btnClearHighlight": "button";
   "btnClearVault": "button";
   "btnCloseBanner": "button";
@@ -104,6 +108,7 @@ interface PanelTags {
   "btnGndRunScan": "button";
   "btnGndScaleApply": "button";
   "btnGndScaleReset": "button";
+  "btnGndSearch": "button";
   "btnGndStitch": "button";
   "btnGndSweep": "button";
   "btnGndToggleConsole": "button";
@@ -114,6 +119,12 @@ interface PanelTags {
   "btnGndTrialExit": "button";
   "btnGndTrialRun": "button";
   "btnGndTrialUndo": "button";
+  "btnHelpActiveWorkspace": "button";
+  "btnHelpBenchmarks": "button";
+  "btnHelpFullGuide": "button";
+  "btnHelpReplayGuide": "button";
+  "btnHelpReportIssue": "button";
+  "btnHelpShortcuts": "button";
   "btnInsPhyGoPatches": "button";
   "btnInsPhyLocate": "button";
   "btnInsRevFocus": "button";
@@ -149,6 +160,7 @@ interface PanelTags {
   "btnOfflineDemoConnect": "button";
   "btnOpenCal": "button";
   "btnOpenEngineDrawer": "button";
+  "btnOpenHelp": "button";
   "btnOpenPanelModal": "button";
   "btnOpenScalePreview": "button";
   "btnOpenSettings": "button";
@@ -413,6 +425,7 @@ interface PanelTags {
   "cfgWorkspaceModeHint": "p";
   "chkCalibrateVias": "input";
   "chkCoupled": "input";
+  "chkCurrentVectors": "input";
   "chkFieldContours": "input";
   "chkFltCmc": "input";
   "chkFltSeriesR": "input";
@@ -491,6 +504,10 @@ interface PanelTags {
   "edsConnectTitle": "h2";
   "edsContextBar": "header";
   "edsCtxCrumbs": "div";
+  "edsHelpActiveWorkspaceLabel": "span";
+  "edsHelpGrpDocs": "div";
+  "edsHelpGrpSupport": "div";
+  "edsHelpPopover": "div";
   "edsInspector": "aside";
   "edsInspectorBody": "div";
   "edsInspectorTitle": "span";
@@ -825,11 +842,14 @@ interface PanelTags {
   "kpiCardJ": "div";
   "kpiCardTmax": "div";
   "layerTabs": "div";
+  "lblCurrentVectors": "label";
   "lblLockTempScale": "label";
   "leftRulerCanvas": "canvas";
   "legendMax": "span";
   "legendMin": "span";
   "legendPointer": "span";
+  "lnkShortcutsDocs": "a";
+  "lnkShortcutsIssues": "a";
   "mfCBomFields": "input";
   "mfCDnpNets": "input";
   "mfCEdge": "input";
@@ -880,6 +900,7 @@ interface PanelTags {
   "phyKpiStrip": "div";
   "phyKpiWaiting": "span";
   "phyProgressiveBar": "div";
+  "phyReportExportMenu": "div";
   "phySplitHandle": "div";
   "piAmbient": "input";
   "piGndNets": "input";
@@ -1118,6 +1139,9 @@ interface PanelTags {
   "thEmissivity": "input";
   "thExportDeratingSvg": "button";
   "thExportPng": "button";
+  "thExportReport": "button";
+  "thExportReportHtml": "button";
+  "thExportReportPdf": "button";
   "thExportTable": "button";
   "thFit": "button";
   "thFold": "button";
@@ -1154,6 +1178,7 @@ interface PanelTags {
   "thRadiation": "input";
   "thRank": "section";
   "thReadout": "span";
+  "thReportExportMenu": "div";
   "thReset": "button";
   "thResistanceStatus": "span";
   "thRestore": "button";
@@ -1168,6 +1193,7 @@ interface PanelTags {
   "thScrubRange": "input";
   "thScrubTime": "span";
   "thScrubberBar": "div";
+  "thSearch": "button";
   "thSectionCanvas": "canvas";
   "thSectionClose": "button";
   "thSectionDrawer": "div";
@@ -1259,6 +1285,7 @@ interface PanelTags {
   "wsPanelReview": "section";
   "wsPanelSignoff": "section";
   "wsPanelVersions": "section";
+  "wsRevBlinkStep": "button";
   "wsRevBlinkToggle": "button";
   "wsRevCanvas": "canvas";
   "wsRevCanvasA": "canvas";
