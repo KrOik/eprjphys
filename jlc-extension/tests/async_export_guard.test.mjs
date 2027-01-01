@@ -496,6 +496,7 @@ describe('Signoff workspace async export guard', () => {
 
     vm.runInContext(read('../iframe/src/js/core_utils.js'), ctx, { filename: 'core_utils.js' });
     vm.runInContext(read('../iframe/src/js/core_state.js'), ctx, { filename: 'core_state.js' });
+    vm.runInContext(read('../iframe/src/js/store.js'), ctx, { filename: 'store.js' });
     ctx.hasEda = () => true;
     vm.runInContext(read('../iframe/src/js/components.js'), ctx, { filename: 'components.js' });
     vm.runInContext(read('../iframe/src/js/vcs_client.js'), ctx, { filename: 'vcs_client.js' });

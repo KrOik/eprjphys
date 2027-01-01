@@ -321,7 +321,26 @@ describe('ws_signoff EpConfigBus manifest refresh', () => {
       refreshActive: vi.fn(),
       navigate: vi.fn(),
     };
-    const AppStore = { selection: null, select: vi.fn(), getRuleSpec: () => null };
+    const AppStore = {
+      selection: null,
+      select: vi.fn(),
+      getRuleSpec: () => null,
+      createDepsResolver: (buildExtras) => {
+        let active = null;
+        return {
+          resolveDeps(overrides) {
+            if (overrides && typeof overrides === 'object') {
+              active = Object.assign({ state, AppStore }, buildExtras ? buildExtras(overrides, state, AppStore) : {}, overrides);
+              return active;
+            }
+            return active || Object.assign({ state, AppStore }, buildExtras ? buildExtras(null, state, AppStore) : {});
+          },
+          resetDeps() {
+            active = null;
+          },
+        };
+      },
+    };
     const EpConfigBus = {
       registerHandler: vi.fn((_id, _domains, cb) => {
         registeredCb = cb;

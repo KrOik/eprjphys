@@ -2202,7 +2202,7 @@
         return true;
       }
 
-      state.txRunning = true;
+      AppStore.patchUi({ txRunning: true });
       const task = eprjphysTaskModule;
       let releaseGuard = null;
       try {
@@ -2230,7 +2230,7 @@
         }
         return res;
       } finally {
-        try { releaseGuard?.(); } finally { state.txRunning = false; }
+        try { releaseGuard?.(); } finally { AppStore.patchUi({ txRunning: false }); }
       }
     }
 

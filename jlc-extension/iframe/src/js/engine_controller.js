@@ -730,7 +730,7 @@
       clearTimeout(timer);
       wakeTried = true;
       current = null;
-      state.engineBlockReason = '引擎正在停止，请稍后重试。';
+      AppStore.patchEngine({ engineBlockReason: '引擎正在停止，请稍后重试。' });
       render('DRAINING', state.engineBlockReason);
       for (let i = 0; i < 10; ++i) {
         await new Promise(resolve => setTimeout(resolve, 400));
@@ -741,7 +741,7 @@
         } catch (err) {
           if (generation !== state.bridgeGeneration) return;
           if (err?.httpStatus || err?.name === 'TimeoutError') break;
-          state.engineBlockReason = '本地引擎已停止，请重新启动。';
+          AppStore.patchEngine({ engineBlockReason: '本地引擎已停止，请重新启动。' });
           render('UNAVAILABLE', '本地引擎已停止。');
           text('engineHint', '');
           if (restartAfter) await launch('start');
@@ -985,13 +985,15 @@
         : '') || (typeof formatRunningEngineVersion === 'function'
           ? formatRunningEngineVersion(state.engineDisplayVersion || state.engineVersion)
           : String(state.engineDisplayVersion || state.engineVersion || '').trim());
+      const verPatch = {};
       if (d && typeof d.version === 'string' && d.version.trim()) {
-        state.engineVersion = d.version.trim();
-        state.engineDisplayVersion = cleanVer || d.version.trim();
+        verPatch.engineVersion = d.version.trim();
+        verPatch.engineDisplayVersion = cleanVer || d.version.trim();
       }
       if (d && typeof d.install_kind === 'string') {
-        state.engineInstallKind = d.install_kind.trim();
+        verPatch.engineInstallKind = d.install_kind.trim();
       }
+      if (Object.keys(verPatch).length) AppStore.patchEngine(verPatch, { silent: true });
       const pendingUpdate = state.enginePendingUpdate && typeof state.enginePendingUpdate === 'object'
         ? state.enginePendingUpdate
         : null;
@@ -1505,7 +1507,7 @@
           prev.state === nextPending.state &&
           prev.reason === nextPending.reason)
       );
-      state.enginePendingUpdate = nextPending;
+      AppStore.patchEngine({ enginePendingUpdate: nextPending }, { silent: true });
       if (!same && typeof renderBuildTrustUi === 'function') {
         renderBuildTrustUi();
       }
@@ -1562,11 +1564,13 @@
       if (queuedAt > 0 && now - queuedAt >= limitMs && requests.size === 0 &&
           (state.busy || state.activeBusyTasks || state.activePerfModeTasks ||
            state.analysisRun || state.railScanRunning)) {
-        state.busy = false;
-        state.activeBusyTasks = 0;
-        state.activePerfModeTasks = 0;
-        state.analysisRun = null;
-        state.railScanRunning = false;
+        AppStore.patchAnalysis({
+          busy: false,
+          activeBusyTasks: 0,
+          activePerfModeTasks: 0,
+          analysisRun: null,
+          railScanRunning: false,
+        });
         reclaimedClient = true;
       }
       if (reclaimedClient) {
@@ -1640,9 +1644,11 @@
           .catch(() => { if (drainingInstance === d.instance_id) drainingInstance = ''; });
       }
       setPendingUpdateState(null);
-      state.engineBlockReason = local?.isLoopback && !local.isHttps
-        ? '引擎正在等待已有请求结束。若长时间未恢复，请确认没有写入操作，再点「重启引擎」。'
-        : '远程引擎已暂停接收任务，请联系服务管理员。';
+      AppStore.patchEngine({
+        engineBlockReason: local?.isLoopback && !local.isHttps
+          ? '引擎正在等待已有请求结束。若长时间未恢复，请确认没有写入操作，再点「重启引擎」。'
+          : '远程引擎已暂停接收任务，请联系服务管理员。',
+      });
       render('DRAINING', state.engineBlockReason);
       schedule(2500);
     }
@@ -1651,7 +1657,7 @@
       rolloverOldInstanceId = oldInstanceId || '';
       rolloverTargetVersion = targetVer || ENGINE_PACKAGE_VERSION;
       rolloverUntilMs = Math.max(rolloverUntilMs, Date.now() + durationMs);
-      state.engineBlockReason = '';
+      AppStore.patchEngine({ engineBlockReason: '' });
       current = null;
       render('UPDATING');
     }
@@ -2004,7 +2010,7 @@
         let d;
         if (first) {
           if (!state.engineBlockReason && !rolloverActive && phase !== 'READY' && phase !== 'BUSY') {
-            state.engineBlockReason = '正在检查引擎版本，请稍后重试。';
+            AppStore.patchEngine({ engineBlockReason: '正在检查引擎版本，请稍后重试。' }, { silent: true });
           }
           try {
             d = await bridgeRequest('/health', 'GET', null, { timeoutMs: 5000 });
@@ -2059,7 +2065,7 @@
         if (!isDraining) drainingInstance = '';
         if (rolloverOldInstanceId && d.instance_id === rolloverOldInstanceId) {
           if (rolloverActive) {
-            state.engineBlockReason = '';
+            AppStore.patchEngine({ engineBlockReason: '' });
             render('UPDATING');
             schedule(400);
             return;
@@ -2078,7 +2084,7 @@
             return;
           }
           current = null;
-          state.engineBlockReason = '当前引擎与插件协议不匹配，请更新计算引擎。';
+          AppStore.patchEngine({ engineBlockReason: '当前引擎与插件协议不匹配，请更新计算引擎。' });
           render('INCOMPATIBLE', state.engineBlockReason);
           schedule(3000);
           return;
@@ -2101,13 +2107,16 @@
           const release = current?.instance_id !== d.instance_id &&
             typeof isLoopbackEndpointUrl === 'function' && isLoopbackEndpointUrl(lastAddress);
           current = d;
-          state.engineVersion = d.version || '';
-          state.engineDisplayVersion = typeof formatRunningEngineVersion === 'function'
+          const nextDisplayVer = typeof formatRunningEngineVersion === 'function'
             ? formatRunningEngineVersion(d)
             : (d.version || '');
-          state.engineBlockReason =
-            '当前引擎版本较低（' + (state.engineDisplayVersion ? 'v' + state.engineDisplayVersion : '未知') +
-            '），需要 v' + MIN_ENGINE_VERSION + ' 或更高版本。';
+          AppStore.patchEngine({
+            engineVersion: d.version || '',
+            engineDisplayVersion: nextDisplayVer,
+            engineBlockReason:
+              '当前引擎版本较低（' + (nextDisplayVer ? 'v' + nextDisplayVer : '未知') +
+              '），需要 v' + MIN_ENGINE_VERSION + ' 或更高版本。',
+          });
           render('INCOMPATIBLE', state.engineBlockReason);
           if (release) {
             bridgeRequest('/api/v1/lifecycle/release', 'POST', { kind: 'eda' }, { timeoutMs: 3000 })
@@ -2127,7 +2136,7 @@
         if (generation !== state.bridgeGeneration) return;
         if (snap.instance_id !== d.instance_id) {
           current = null;
-          state.engineBlockReason = '';
+          AppStore.patchEngine({ engineBlockReason: '' });
           render('UPDATING');
           schedule(150);
           return;
@@ -2136,10 +2145,10 @@
         if (switched) {
           // Keep the last token for offline recovery. A fresh engine will
           // report BOARD_TOKEN_NOT_FOUND and requests can replay the sealed upload.
-          if (!state.lastUpload?.sealed || state.lastUpload.origin !== addr) state.boardToken = null;
+          if (!state.lastUpload?.sealed || state.lastUpload.origin !== addr) AppStore.patchBoard({ boardToken: null });
           if (typeof invalidateSignoff === 'function') invalidateSignoff();
           state.analysisCache.clear();
-          state.analysis = null;
+          AppStore.patchAnalysis({ analysis: null });
         }
         if (rolloverActive && (!rolloverOldInstanceId || snap.instance_id !== rolloverOldInstanceId)) {
           finishRolloverWindow(lastAddress);
@@ -2170,11 +2179,13 @@
           showDraining(current);
           return;
         } else {
-          state.engineBlockReason = '';
-          state.thermalUnavailableReason = typeof engineVersionMismatch === 'function' &&
-            engineVersionMismatch(current.version, MIN_THERMAL_VERSION)
-            ? '板卡发热仿真需要引擎 v' + MIN_THERMAL_VERSION + ' 或更高版本。其他分析可继续使用。' : '';
-          state.engineInstanceId = current.instance_binding ? current.instance_id : '';
+          AppStore.patchEngine({
+            engineBlockReason: '',
+            thermalUnavailableReason: typeof engineVersionMismatch === 'function' &&
+              engineVersionMismatch(current.version, MIN_THERMAL_VERSION)
+              ? '板卡发热仿真需要引擎 v' + MIN_THERMAL_VERSION + ' 或更高版本。其他分析可继续使用。' : '',
+            engineInstanceId: current.instance_binding ? current.instance_id : '',
+          });
           render(snap.jobs.running ? 'BUSY' : 'READY');
           resolveReadyWaiters(true);
           if (typeof syncTaskOta === 'function') {
@@ -2202,7 +2213,7 @@
           if (isRolloverActive()) {
             // Transient connection refused while the old daemon exits and the replacement binds.
             current = null;
-            state.engineBlockReason = '';
+            AppStore.patchEngine({ engineBlockReason: '' });
             render('UPDATING');
             schedule(450);
             return;
@@ -2215,7 +2226,7 @@
             // Heartbeat latency during a solve does not invalidate the daemon or its board token.
             if (info?.code === 'TRANSPORT_ERROR') retry += 1;
             if (!current || !state.connected) {
-              state.engineBlockReason = info?.message || '引擎暂未响应，正在重试。';
+              AppStore.patchEngine({ engineBlockReason: info?.message || '引擎暂未响应，正在重试。' });
               render('PROBING', state.engineBlockReason);
             }
             forceHealthProbe = true;
@@ -2226,13 +2237,13 @@
           resolveReadyWaiters(false, err);
           const wasOnline = !!current;
           current = null;
-          state.engineBlockReason = '引擎未连接，请启动服务或检查引擎地址。';
+          AppStore.patchEngine({ engineBlockReason: '引擎未连接，请启动服务或检查引擎地址。' });
           const rawReason = typeof truncateErrorText === 'function'
             ? truncateErrorText((err && err.message) || err, 400)
             : String((err && err.message) || err).slice(0, 400);
           const permission = info?.code === 'PERMISSION_DENIED' || (!err?.httpStatus && info?.code !== 'ORIGIN_FORBIDDEN' && /permission|权限/i.test(rawReason));
           if (permission || info?.code === 'ORIGIN_FORBIDDEN' || /端口已被/.test(rawReason)) {
-            state.engineBlockReason = permission ? EDA_PERMISSION_HINT : (info && info.message) || rawReason;
+            AppStore.patchEngine({ engineBlockReason: permission ? EDA_PERMISSION_HINT : (info && info.message) || rawReason });
             render(
               permission ? 'PERMISSION_REQUIRED' : 'FAILED',
               state.engineBlockReason,

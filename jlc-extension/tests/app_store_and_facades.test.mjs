@@ -1,84 +1,23 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import {
+  createMockAppStore,
+  loadFacade,
+  loadIsolatedScript,
+  loadStoreEnv,
+  readIndexTemplate,
+} from './helpers/panel_loader.mjs';
+import {
+  INTERNAL_TYPEOF_GUARD_BUDGET,
+  LEGACY_STATE_WRITE_BUDGET,
+  STATE_OWNER_FILES,
+  extractGuaranteedInternalSymbols,
+  scanSourceGuardrails,
+} from '../tools/lint-panel.mjs';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
-const readJs = name => readFileSync(path.resolve(TEST_DIR, '../iframe/src/js', name), 'utf8');
-
-function loadStoreEnv(extraGlobals = {}) {
-  const rafQueue = [];
-  const rafSpy = vi.fn(cb => {
-    rafQueue.push(cb);
-    return rafQueue.length;
-  });
-  const src = readJs('core_utils.js') + '\n' + readJs('core_state.js') + '\n' + readJs('store.js') + '\nreturn { state, Bus, AppStore };';
-  const paramNames = ['requestAnimationFrame', ...Object.keys(extraGlobals)];
-  const paramValues = [rafSpy, ...Object.values(extraGlobals)];
-  const env = new Function(...paramNames, src)(...paramValues);
-  return {
-    ...env,
-    rafSpy,
-    flushRaf() {
-      while (rafQueue.length) {
-        const cb = rafQueue.shift();
-        cb(16);
-      }
-    },
-  };
-}
-
-function loadFacade(fileName, facadeName, extraDeps = {}, omitDefaults = []) {
-  const storeEnv = loadStoreEnv();
-  const baseDeps = {
-    state: storeEnv.state,
-    Bus: storeEnv.Bus,
-    AppStore: storeEnv.AppStore,
-    $: () => null,
-    $$: () => [],
-    Router: {
-      register: vi.fn(),
-      current: vi.fn(() => 'physics'),
-      refreshActive: vi.fn(),
-      updateToolbar: vi.fn(),
-      updateBadges: vi.fn(),
-    },
-    EDS: {},
-    escapeHtml: s => String(s ?? ''),
-    showBanner: vi.fn(),
-    showErrorBanner: vi.fn(),
-    hideBanner: vi.fn(),
-    ...extraDeps,
-  };
-  for (const key of omitDefaults) delete baseDeps[key];
-  const src = readJs(fileName) + '\nreturn ' + facadeName + ';';
-  const facade = new Function(...Object.keys(baseDeps), src)(...Object.values(baseDeps));
-  return { facade, globalState: storeEnv.state, globalAppStore: storeEnv.AppStore, Bus: storeEnv.Bus };
-}
-
-function createMockAppStore(targetState) {
-  const calls = [];
-  const apply = (slice, patch, opts) => {
-    calls.push({ slice, patch, opts });
-    if (patch && typeof patch === 'object') Object.assign(targetState, patch);
-    return targetState;
-  };
-  const applyVcs = (slice, patch, opts) => {
-    calls.push({ slice, patch, opts });
-    if (patch && typeof patch === 'object') Object.assign(targetState.vcs, patch);
-    return targetState.vcs;
-  };
-  return {
-    calls,
-    refresh: vi.fn(),
-    patchBoard: vi.fn((p, o) => apply('board', p, o)),
-    patchAnalysis: vi.fn((p, o) => apply('analysis', p, o)),
-    patchCanvas: vi.fn((p, o) => apply('canvas', p, o)),
-    patchEngine: vi.fn((p, o) => apply('engine', p, o)),
-    patchVcs: vi.fn((p, o) => applyVcs('vcs', p, o)),
-    patchSignoff: vi.fn((p, o) => applyVcs('signoff', p, o)),
-  };
-}
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -347,9 +286,11 @@ describe('Refactored module facades with resolveDeps()', () => {
 });
 
 describe('index.tpl.html facade exports', () => {
-  test('exports all 7 refactored facades from module factories', () => {
-    const tpl = readFileSync(path.resolve(TEST_DIR, '../iframe/src/index.tpl.html'), 'utf8');
+  test('exports all 7 refactored facades and shared foundation factories from module factories', () => {
+    const tpl = readIndexTemplate();
     for (const name of [
+      'createFallbackStore',
+      'createModuleDepsResolver',
       'BridgeClient',
       'VcsClient',
       'PhysicsBoard',
@@ -360,5 +301,212 @@ describe('index.tpl.html facade exports', () => {
     ]) {
       expect(tpl).toContain(name);
     }
+  });
+});
+
+describe('Expanded AppStore mutators and shared factories', () => {
+  test('patchIntent, patchReadiness, and patchUi update state and coalesce RAF context notifications', () => {
+    const { state, Bus, AppStore, rafSpy, flushRaf } = loadStoreEnv();
+    const received = [];
+    Bus.on('context', ctx => received.push(ctx));
+
+    AppStore.patchIntent({ intentDirty: true, intentData: { ambient_temp_c: 45 } });
+    AppStore.patchReadiness({ readinessBusy: true, readinessAutoTimer: 99 });
+    AppStore.patchUi({ activeRightTab: 'thermal', rulesDirty: true, txRunning: true });
+
+    expect(state.intentDirty).toBe(true);
+    expect(state.intentData.ambient_temp_c).toBe(45);
+    expect(state.readinessBusy).toBe(true);
+    expect(state.readinessAutoTimer).toBe(99);
+    expect(state.activeRightTab).toBe('thermal');
+    expect(state.rulesDirty).toBe(true);
+    expect(state.txRunning).toBe(true);
+
+    expect(rafSpy).toHaveBeenCalledTimes(1);
+    expect(received).toHaveLength(0);
+    flushRaf();
+    expect(received).toHaveLength(1);
+  });
+
+  test('patchIntent, patchReadiness, and patchUi honor { silent: true }', () => {
+    const { state, AppStore, rafSpy } = loadStoreEnv();
+    AppStore.patchIntent({ intentDirty: false }, { silent: true });
+    AppStore.patchReadiness({ readinessData: { ready: true } }, { silent: true });
+    AppStore.patchUi({ activeTarget: { id: 'via-1' } }, { silent: true });
+
+    expect(state.intentDirty).toBe(false);
+    expect(state.readinessData).toEqual({ ready: true });
+    expect(state.activeTarget).toEqual({ id: 'via-1' });
+    expect(rafSpy).not.toHaveBeenCalled();
+  });
+
+  test('canonical createFallbackStore supports all 9 patch* methods for isolated target state', () => {
+    const { AppStore, createFallbackStore } = loadStoreEnv();
+    expect(typeof AppStore.createFallbackStore).toBe('function');
+
+    const target = { vcs: {} };
+    const fallback = createFallbackStore(target);
+    fallback.patchBoard({ boardToken: 'fb-1' });
+    fallback.patchAnalysis({ activeMode: 'thermal' });
+    fallback.patchCanvas({ activeLayer: 'Bottom' });
+    fallback.patchEngine({ connected: true });
+    fallback.patchIntent({ intentDirty: true });
+    fallback.patchReadiness({ readinessBusy: true });
+    fallback.patchUi({ txRunning: true });
+    fallback.patchVcs({ currentBranch: 'dev' });
+    fallback.patchSignoff({ ciTarget: 'release' });
+    fallback.refresh();
+
+    expect(target.boardToken).toBe('fb-1');
+    expect(target.activeMode).toBe('thermal');
+    expect(target.activeLayer).toBe('Bottom');
+    expect(target.connected).toBe(true);
+    expect(target.intentDirty).toBe(true);
+    expect(target.readinessBusy).toBe(true);
+    expect(target.txRunning).toBe(true);
+    expect(target.vcs.currentBranch).toBe('dev');
+    expect(target.vcs.ciTarget).toBe('release');
+  });
+
+  test('canonical createModuleDepsResolver merges overrides, caches default deps, and resets cleanly', () => {
+    const { state, AppStore, createModuleDepsResolver } = loadStoreEnv();
+    expect(typeof AppStore.createDepsResolver).toBe('function');
+
+    const resolver = createModuleDepsResolver(() => ({
+      helper: 'default-helper',
+    }));
+
+    const base = resolver.resolveDeps();
+    expect(base.state).toBe(state);
+    expect(base.AppStore).toBe(AppStore);
+    expect(base.helper).toBe('default-helper');
+
+    const altState = { vcs: {} };
+    const overridden = resolver.resolveDeps({ state: altState, helper: 'mock-helper' });
+    expect(overridden.state).toBe(altState);
+    expect(overridden.helper).toBe('mock-helper');
+    // When state is overridden without an explicit AppStore, a fallback store bound to altState is created
+    overridden.AppStore.patchBoard({ boardToken: 'alt-token' });
+    expect(altState.boardToken).toBe('alt-token');
+    expect(state.boardToken).not.toBe('alt-token');
+
+    resolver.resetDeps();
+    const restored = resolver.resolveDeps();
+    expect(restored.state).toBe(state);
+    expect(restored.AppStore).toBe(AppStore);
+    expect(restored.helper).toBe('default-helper');
+  });
+});
+
+describe('Migrated legacy modules via shared panel_loader', () => {
+  test('physics_warnings.js writes parse warnings through AppStore.patchAnalysis', () => {
+    const mockState = { inspectParseWarnings: [], analyzeParseWarnings: [], vcs: {} };
+    const mockStore = createMockAppStore(mockState);
+    const { exports } = loadIsolatedScript(
+      'physics_warnings.js',
+      '{ setParseWarnings, collectParseWarnings }',
+      {
+        state: mockState,
+        AppStore: mockStore,
+        renderParseWarningsBar: vi.fn(),
+      },
+    );
+
+    exports.setParseWarnings('inspect', ['warn-a']);
+    expect(mockStore.patchAnalysis).toHaveBeenCalledWith(
+      { inspectParseWarnings: ['warn-a'], analyzeParseWarnings: [] },
+      { silent: true },
+    );
+    expect(mockState.inspectParseWarnings).toEqual(['warn-a']);
+
+    exports.setParseWarnings('analyze', ['warn-b']);
+    expect(mockStore.patchAnalysis).toHaveBeenCalledWith(
+      { analyzeParseWarnings: ['warn-b'] },
+      { silent: true },
+    );
+    expect(mockState.analyzeParseWarnings).toEqual(['warn-b']);
+  });
+
+  test('config_hot_reload.js writes autoHotReloadOnConfigChange through AppStore.patchUi', () => {
+    const mockState = { autoHotReloadOnConfigChange: true, vcs: {} };
+    const mockStore = createMockAppStore(mockState);
+    const { exports } = loadIsolatedScript(
+      'config_hot_reload.js',
+      'EpConfigBus',
+      {
+        state: mockState,
+        AppStore: mockStore,
+        AUTO_HOT_RELOAD_STORAGE_KEY: 'test_hot_reload',
+      },
+    );
+
+    exports.setAutoReload(false);
+    expect(mockStore.patchUi).toHaveBeenCalledWith({ autoHotReloadOnConfigChange: false });
+    expect(mockState.autoHotReloadOnConfigChange).toBe(false);
+    expect(exports.isAutoReloadEnabled()).toBe(false);
+  });
+
+  test('vault_security.js clears lastUpload through AppStore.patchBoard', () => {
+    const mockState = { lastUpload: { filename: 'old.epro2' }, vcs: {} };
+    const mockStore = createMockAppStore(mockState);
+    const { exports } = loadIsolatedScript(
+      'vault_security.js',
+      'VaultSecurity',
+      {
+        state: mockState,
+        AppStore: mockStore,
+        getValidatedBridgeBase: () => 'http://127.0.0.1:8765',
+      },
+    );
+
+    exports.clearUpload();
+    expect(mockStore.patchBoard).toHaveBeenCalledWith({ lastUpload: null }, { silent: true });
+    expect(mockState.lastUpload).toBeNull();
+  });
+});
+
+describe('lint-panel.mjs AST guardrails and ratchets', () => {
+  test('LEGACY_STATE_WRITE_BUDGET is empty and no script outside store.js defines createFallbackStore', () => {
+    expect(Object.keys(LEGACY_STATE_WRITE_BUDGET)).toEqual([]);
+
+    const tpl = readIndexTemplate();
+    const guaranteed = extractGuaranteedInternalSymbols(tpl);
+    expect(guaranteed.has('AppStore')).toBe(true);
+    expect(guaranteed.has('state')).toBe(true);
+    expect(guaranteed.has('Bus')).toBe(true);
+    expect(guaranteed.has('createFallbackStore')).toBe(true);
+    expect(guaranteed.has('createModuleDepsResolver')).toBe(true);
+    expect(guaranteed.has('window')).toBe(false);
+    expect(guaranteed.has('document')).toBe(false);
+    expect(guaranteed.has('eda')).toBe(false);
+    expect(guaranteed.has('requestAnimationFrame')).toBe(false);
+
+    const jsDir = path.resolve(TEST_DIR, '../iframe/src/js');
+    for (const file of readdirSync(jsDir).filter(f => f.endsWith('.js')).sort()) {
+      const src = readFileSync(path.join(jsDir, file), 'utf8');
+      const report = scanSourceGuardrails(file, src, guaranteed);
+      if (!STATE_OWNER_FILES.has(file)) {
+        expect(report.fallbackStoreFactories, `${file} must not define local fallback store`).toEqual([]);
+        expect(report.stateWrites, `${file} must not mutate state.* directly`).toEqual([]);
+      }
+      const budget = INTERNAL_TYPEOF_GUARD_BUDGET[file] ?? 0;
+      expect(report.internalTypeofGuards.length, `${file} internal typeof guard budget`).toBeLessThanOrEqual(budget);
+    }
+  });
+
+  test('AST scanner catches internal typeof guards and fallback store copies while ignoring external host typeof checks', () => {
+    const guaranteed = extractGuaranteedInternalSymbols(readIndexTemplate());
+    const sample = [
+      'if (typeof window !== "undefined" && typeof document !== "undefined") {}',
+      'if (typeof eda !== "undefined" && typeof requestAnimationFrame === "function") {}',
+      'if (typeof AppStore !== "undefined" && typeof state !== "undefined") {}',
+      'function _createFallbackStore() { return {}; }',
+      'state.boardToken = "bad";',
+    ].join('\n');
+
+    const report = scanSourceGuardrails('synthetic_module.js', sample, guaranteed);
+    expect(report.internalTypeofGuards.map(g => g.symbol)).toEqual(['AppStore', 'state']);
+    expect(report.fallbackStoreFactories.map(f => f.name)).toEqual(['_createFallbackStore']);
+    expect(report.stateWrites.map(w => w.text)).toEqual(['state.boardToken']);
   });
 });

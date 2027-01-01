@@ -435,7 +435,19 @@ export default defineConfig({
       const needsShortcuts = [
         'components', 'shell_chrome', 'rules_config', 'pcb_canvas_engine', 'ws_review',
       ].some(name => group.files.includes(name));
+      const needsStore = [
+        'core_state', 'bridge_client', 'vcs_client', 'physics_board', 'physics_patching',
+        'physics_analysis', 'ws_review', 'ws_signoff', 'physics_intent', 'physics_readiness',
+        'engine_controller', 'physics_widen', 'boot', 'physics_tabs', 'shell_chrome',
+        'ws_versions', 'physics_standard', 'ws_physics', 'physics_inspector', 'physics_impedance',
+        'physics_heatmap', 'physics_thermal', 'performance_guard', 'physics_eda',
+        'workbench_bridge', 'pcb_viewport', 'physics_warnings', 'rules_config', 'core_theme',
+        'integrity_panel', 'silkscreen_workbench', 'vault_security', 'config_hot_reload',
+        'inspectable_items',
+      ].some(name => group.files.includes(name));
+      const autoStore = needsStore && !group.files.includes('store');
       const wanted = [...group.files];
+      if (autoStore) wanted.unshift('store');
       if (needsShortcuts && !wanted.includes('shortcuts')) wanted.unshift('shortcuts');
       if (needsCoreUtils && !wanted.includes('core_utils')) wanted.unshift('core_utils');
       if (needsProtocol && !wanted.includes('bridge_protocol')) wanted.unshift('bridge_protocol');
@@ -445,7 +457,15 @@ export default defineConfig({
         .filter(name => wanted.includes(name));
       if (files.length !== wanted.length) throw Error('Missing panel scripts for ' + id);
       const scripts = [...(group.host || []), ...files.map(name => 'iframe/src/js/' + name + '.js')];
-      const code = scripts.map(source).join('\n');
+      const code = scripts.map(scriptPath => {
+        const raw = source(scriptPath);
+        if (autoStore && scriptPath === 'iframe/src/js/store.js') {
+          return 'const { AppStore, createFallbackStore, createModuleDepsResolver } = (() => {\n' +
+            raw +
+            '\nreturn { AppStore, createFallbackStore, createModuleDepsResolver };\n})();';
+        }
+        return raw;
+      }).join('\n');
       // Setter hooks replace same-scope dependencies, which vi.stubGlobal cannot reach.
       const setters = (group.mocks || []).map(name =>
         'set ' + name + '(value) { ' + name + ' = value; }, get ' + name + '() { return ' + name + '; }');

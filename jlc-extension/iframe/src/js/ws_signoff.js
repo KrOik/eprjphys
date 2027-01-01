@@ -3,37 +3,15 @@
   // blocking-reason labels & deep links to 审查 / 物理, MetricAtom Inspector, PrimaryAction
   // state machine (运行预检 -> 定位首个阻断项 -> 导出预检报告), and secondary menu for CI templates.
   const WsSignoff = (() => {
-    let activeDeps = null;
-
-    function buildDefaultDeps(overrides) {
-      const o = overrides && typeof overrides === 'object' ? overrides : null;
-      const st = o && o.state !== undefined ? o.state : (typeof state !== 'undefined' ? state : { vcs: {} });
-      const base = {
-        state: st,
-        AppStore: typeof AppStore !== 'undefined' ? AppStore : { selection: null, select() {}, refresh() {}, get() { return {}; } },
-        Router: typeof Router !== 'undefined' ? Router : { register() {}, current() { return ''; }, navigate() {}, updateToolbar() {}, refreshActive() {} },
-        EDS: typeof EDS !== 'undefined' ? EDS : {},
-        Bus: typeof Bus !== 'undefined' ? Bus : null,
-        CHECK_TARGET_LABELS: typeof CHECK_TARGET_LABELS !== 'undefined' ? CHECK_TARGET_LABELS : {},
-        vcsRunCiPipeline: typeof vcsRunCiPipeline === 'function' ? vcsRunCiPipeline : () => {},
-        selectCiTarget: typeof selectCiTarget === 'function' ? selectCiTarget : () => {},
-        showBanner: typeof showBanner === 'function' ? showBanner : () => {},
-      };
-      return o ? Object.assign(base, o) : base;
-    }
-
-    function resolveDeps(deps) {
-      if (deps && typeof deps === 'object') {
-        activeDeps = buildDefaultDeps(deps);
-        return activeDeps;
-      }
-      if (activeDeps) return activeDeps;
-      return buildDefaultDeps();
-    }
-
-    function resetDeps() {
-      activeDeps = null;
-    }
+    const { resolveDeps, resetDeps } = AppStore.createDepsResolver(() => ({
+      Router: typeof Router !== 'undefined' ? Router : { register() {}, current() { return ''; }, navigate() {}, updateToolbar() {}, refreshActive() {} },
+      EDS: typeof EDS !== 'undefined' ? EDS : {},
+      Bus: typeof Bus !== 'undefined' ? Bus : null,
+      CHECK_TARGET_LABELS: typeof CHECK_TARGET_LABELS !== 'undefined' ? CHECK_TARGET_LABELS : {},
+      vcsRunCiPipeline: typeof vcsRunCiPipeline === 'function' ? vcsRunCiPipeline : () => {},
+      selectCiTarget: typeof selectCiTarget === 'function' ? selectCiTarget : () => {},
+      showBanner: typeof showBanner === 'function' ? showBanner : () => {},
+    }));
     const STAGE_LABELS = {
       'S6:netcheck': '原理图到 PCB 网络一致性',
       'S0:integrity': '完整性校验',

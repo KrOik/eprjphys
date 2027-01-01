@@ -55,9 +55,14 @@ test('startup and VCS initialization do not probe EDA user identity namespaces a
   };
 
   // Extract applyDefaultOwnerFromHealth and execute it against a minimal sandbox
+  const sandboxState = { defaultOwner: '', ownerCustomized: false, vcs: { owner: '' } };
   const ctx = vm.createContext({
     eda: edaMock,
-    state: { defaultOwner: '', ownerCustomized: false, vcs: { owner: '' } },
+    state: sandboxState,
+    AppStore: {
+      patchUi: (patch) => Object.assign(sandboxState, patch),
+      patchVcs: (patch) => Object.assign(sandboxState.vcs, patch),
+    },
   });
 
   const fnMatch = bootSrc.match(/function applyDefaultOwnerFromHealth\(\)[\s\S]*?\n  \}/);

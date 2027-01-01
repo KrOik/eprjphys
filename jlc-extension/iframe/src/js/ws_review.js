@@ -2,65 +2,13 @@
   // Owns 2D PCB Diff canvas (Overlay/Swipe/Blink), ECN/BOM/Netlist drawer,
   // Physics Attribution MetricAtoms, Selected Change Inspector, and cross-workspace deep links.
   const WsReview = (() => {
-    let activeDeps = null;
-
-    function createFallbackStore(st) {
-      const target = st && typeof st === 'object' ? st : {};
-      const applyRoot = (patch) => {
-        if (patch && typeof patch === 'object') Object.assign(target, patch);
-        return target;
-      };
-      const applyVcs = (patch) => {
-        if (patch && typeof patch === 'object') {
-          if (!target.vcs || typeof target.vcs !== 'object') target.vcs = {};
-          Object.assign(target.vcs, patch);
-        }
-        return target.vcs;
-      };
-      return {
-        patchBoard: applyRoot,
-        patchAnalysis: applyRoot,
-        patchCanvas: applyRoot,
-        patchEngine: applyRoot,
-        patchVcs: applyVcs,
-        patchSignoff: applyVcs,
-        refresh() {},
-        select() {},
-        clearSelection() {},
-      };
-    }
-
-    function buildDefaultDeps(overrides) {
-      const o = overrides && typeof overrides === 'object' ? overrides : null;
-      const st = o && o.state !== undefined ? o.state : (typeof state !== 'undefined' ? state : { vcs: {} });
-      const store = (o && o.AppStore)
-        || (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.patchVcs === 'function' && (!o || o.state === undefined)
-          ? AppStore
-          : createFallbackStore(st));
-      const base = {
-        state: st,
-        AppStore: store,
-        Router: typeof Router !== 'undefined' ? Router : { register() {}, current() { return ''; }, navigate() {}, refreshActive() {} },
-        EDS: typeof EDS !== 'undefined' ? EDS : {},
-        Bus: typeof Bus !== 'undefined' ? Bus : null,
-        vcsCurrentDiff: typeof vcsCurrentDiff === 'function' ? vcsCurrentDiff : () => null,
-        getCanvasControls: typeof getCanvasControls === 'function' ? getCanvasControls : null,
-      };
-      return o ? Object.assign(base, o) : base;
-    }
-
-    function resolveDeps(deps) {
-      if (deps && typeof deps === 'object') {
-        activeDeps = buildDefaultDeps(deps);
-        return activeDeps;
-      }
-      if (activeDeps) return activeDeps;
-      return buildDefaultDeps();
-    }
-
-    function resetDeps() {
-      activeDeps = null;
-    }
+    const { resolveDeps, resetDeps } = AppStore.createDepsResolver(() => ({
+      Router: typeof Router !== 'undefined' ? Router : { register() {}, current() { return ''; }, navigate() {}, refreshActive() {} },
+      EDS: typeof EDS !== 'undefined' ? EDS : {},
+      Bus: typeof Bus !== 'undefined' ? Bus : null,
+      vcsCurrentDiff: typeof vcsCurrentDiff === 'function' ? vcsCurrentDiff : () => null,
+      getCanvasControls: typeof getCanvasControls === 'function' ? getCanvasControls : null,
+    }));
 
     const revUi = {
       panel: null,

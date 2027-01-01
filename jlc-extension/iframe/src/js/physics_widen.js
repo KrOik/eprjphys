@@ -259,7 +259,7 @@
       run.skipped++;
     } else if (delta.item_key === 'rails_full') {
       // Only the final server ranking uses the unrounded solver values.
-      state.railScanReport = patch;
+      AppStore.patchAnalysis({ railScanReport: patch });
       run.done = run.total;
     } else return;
     run.total = patch.total_rails ?? run.total;
@@ -322,14 +322,15 @@
       total: state.rails.filter((r) => r.analyzable !== false).length,
     };
     const previousReport = state.railScanReport;
-    state.railScanRun = run;
-    state.railScanRunning = true;
-    state.railScanReport = { rails: [], skipped_envelopes: [] };
-    state.railScanEdits = scanEdits;
-    state.railScanSort = { key: 'rank', dir: 'asc' };
-    state.activeBusyTasks += 1;
+    AppStore.patchAnalysis({
+      railScanRun: run,
+      railScanRunning: true,
+      railScanReport: { rails: [], skipped_envelopes: [] },
+      railScanEdits: scanEdits,
+      railScanSort: { key: 'rank', dir: 'asc' },
+      activeBusyTasks: state.activeBusyTasks + 1,
+    });
     switchRightTab('rails');
-    AppStore.refresh();
     if ($('btnScanRails')) $('btnScanRails').disabled = true;
     if (typeof Router === 'undefined' || Router.current() === 'physics') {
       showBanner(
@@ -351,7 +352,7 @@
         },
         onDone(result, { fromDirect }) {
           if (state.railScanRun !== run || run.controller.signal.aborted) return;
-          state.railScanReport = fromDirect ? result : { ...state.railScanReport, ...result };
+          AppStore.patchAnalysis({ railScanReport: fromDirect ? result : { ...state.railScanReport, ...result } });
         },
       });
       const data = state.railScanReport;
@@ -449,13 +450,16 @@
             const pj = dcRes && dcRes.summary && dcRes.summary.peak_j_a_per_mm2;
             if (pj != null && Number.isFinite(Number(pj))) {
               r.peak_j_a_per_mm2 = Number(pj);
-              if (!state.railPeakJByNet) state.railPeakJByNet = {};
               const bKey = String(state.geometryHash || state.boardToken || '') + '|' + r.net;
-              state.railPeakJByNet[bKey] = {
-                peak_j_a_per_mm2: Number(pj),
-                current_a: Number(r.current_a),
-                dx_mm: dxMm,
-              };
+              AppStore.patchAnalysis({
+                railPeakJByNet: Object.assign({}, state.railPeakJByNet || {}, {
+                  [bKey]: {
+                    peak_j_a_per_mm2: Number(pj),
+                    current_a: Number(r.current_a),
+                    dx_mm: dxMm,
+                  },
+                }),
+              }, { silent: true });
               enrichedAny = true;
               if (typeof evaluateRailScanRow === 'function') evaluateRailScanRow(r);
               if (typeof sortAndRankRailScanRows === 'function') sortAndRankRailScanRows(railsList);
@@ -502,10 +506,9 @@
       const restorePrevious = previousReport && board === state.boardToken &&
         !state.boardDirty && !state.railScanReport.rails?.length;
       if (restorePrevious) {
-        state.railScanReport = previousReport;
-        state.railScanEdits = previousEdits;
+        AppStore.patchAnalysis({ railScanReport: previousReport, railScanEdits: previousEdits });
       }
-      else state.railScanReport.incomplete = true;
+      else AppStore.patchAnalysis({ railScanReport: Object.assign({}, state.railScanReport, { incomplete: true }) });
       if (run.controller.signal.aborted || err.cancelled) {
         showBanner('已停止扫描，已完成的电源轨仍可查看。', 'info');
       } else {
@@ -514,19 +517,21 @@
         });
       }
     } finally {
-      state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
+      const donePatch = { activeBusyTasks: Math.max(0, state.activeBusyTasks - 1) };
       endPerfTask();
       if (state.railScanRun === run) {
-        state.railScanRun = null;
-        state.railScanRunning = false;
+        donePatch.railScanRun = null;
+        donePatch.railScanRunning = false;
+        AppStore.patchAnalysis(donePatch);
         renderRailScanProgress();
         updateRailsTabBadge();
         if (state.activeRightTab === 'rails') withInspectorScroll(renderRightPane);
         if (!state.txRunning && $('btnScanRails')) {
           $('btnScanRails').disabled = !state.boardToken || state.rails.length === 0;
         }
+      } else {
+        AppStore.patchAnalysis(donePatch);
       }
-      AppStore.refresh();
       EngineController.syncComputeHud();
     }
   }
@@ -770,14 +775,13 @@
       overrides: getActiveBoundaryOverrides(activeNet),
     };
 
-    state.txRunning = true;
+    AppStore.patchUi({ txRunning: true, activeBusyTasks: state.activeBusyTasks + 1 });
     setControlsLocked(true);
     const btn = $('btnApplyTransaction');
     if (btn) btn.disabled = true;
     const btnWi = $('btnWhatIf');
     if (btnWi) btnWi.disabled = true;
     /** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('.chk-patch')).forEach((c) => { c.disabled = true; });
-    state.activeBusyTasks += 1;
     let write;
     try {
       write = await beginCanvasWrite(() => identity === state.loadedBoardIdentity &&
@@ -829,7 +833,7 @@
             (txResult?.drcIncomplete ? ' DRC 检查未完整完成。' :
               txResult?.newErrors > 0 ? ' 新增 ' + txResult.newErrors + ' 项 DRC 错误。' : '');
         if (!rolledBack && typeof markCanvasDirty === 'function') markCanvasDirty();
-        state.lastDrcReport = { passed: false, message: msg };
+        AppStore.patchBoard({ lastDrcReport: { passed: false, message: msg } });
         showBanner(msg, skipped ? 'warn' : 'err', {
           title: skipped ? '改板建议已跳过' : rolledBack ? '改板已撤销' : '改板状态待核对',
         });
@@ -857,16 +861,18 @@
       }
       invalidateBoardClientCache(state.geometryHash || state.boardToken);
       markCanvasDirty();
-      state.lastBeforeSnapshot = Object.assign({}, beforeSnap, { appliedPatches: appliedEntries });
+      AppStore.patchBoard({ lastBeforeSnapshot: Object.assign({}, beforeSnap, { appliedPatches: appliedEntries }) }, { silent: true });
       updateDirtyUi();
       updateCachePill(null);
-      state.lastDrcReport = {
-        passed: true,
-        message:
+      AppStore.patchBoard({
+        lastDrcReport: {
+          passed: true,
+          message:
           'DRC 校验通过！已成功应用 ' + appliedEntries.length + ' 项改板建议（' + parts.join('、') +
           '）并重铺铜（改板前/后 DRC 错误：' + (txResult.beforeErrors ?? 0) + ' → ' + (txResult.afterErrors ?? 0) +
           '，0 新增错误，支持 Ctrl+Z 撤销）。' + skippedNoteTx,
-      };
+        },
+      });
       try {
         if (!await runPostPatchAutoRecheck(beforeSnap, appliedEntries)) throw new Error('请重新同步 PCB。');
       } catch (recheckErr) {
@@ -891,14 +897,15 @@
     } catch (err) {
       if (beforeSnap.boardToken === state.boardToken) markCanvasDirty();
       const errInfo = normalizeError(err, '补孔流程中止');
-      state.lastDrcReport = {
-        passed: false,
-        message: '补孔流程中止：' + errInfo.message,
-      };
+      AppStore.patchBoard({
+        lastDrcReport: {
+          passed: false,
+          message: '补孔流程中止：' + errInfo.message,
+        },
+      });
       showErrorBanner(err, '一键补孔失败');
     } finally {
-      try { write?.release(); } finally { state.txRunning = false; }
-      state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
+      try { write?.release(); } finally { AppStore.patchUi({ txRunning: false, activeBusyTasks: Math.max(0, state.activeBusyTasks - 1) }); }
       setControlsLocked(false);
       renderRightPane();
       scheduleHeatmapRender();

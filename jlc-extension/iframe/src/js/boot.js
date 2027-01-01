@@ -1,10 +1,10 @@
   // ===== Event Bindings & EDS Shell Boot =====
   $('btnParseWarningsToggle').addEventListener('click', () => {
-    state.parseWarningsExpanded = !state.parseWarningsExpanded;
+    AppStore.patchUi({ parseWarningsExpanded: !state.parseWarningsExpanded }, { silent: true });
     renderParseWarningsBar();
   });
   $('btnParseWarningsDismiss').addEventListener('click', () => {
-    state.parseWarningsDismissedSig = collectParseWarnings().join('\n');
+    AppStore.patchUi({ parseWarningsDismissedSig: collectParseWarnings().join('\n') }, { silent: true });
     renderParseWarningsBar();
   });
   $('fileInput').addEventListener('change', handleLocalFileChange);
@@ -27,7 +27,9 @@
   });
   // Capture the choice before renderLayerTabs replaces the clicked node.
   $('layerTabs').addEventListener('click', (ev) => {
-    if (/** @type {Element} */ (ev.target).closest('button.tab')) state.userPickedLayerNet = $('railSelect').value;
+    if (/** @type {Element} */ (ev.target).closest('button.tab')) {
+      AppStore.patchAnalysis({ userPickedLayerNet: $('railSelect').value }, { silent: true });
+    }
   }, true);
   $('inputVoltage').addEventListener('change', () => AppStore.refresh());
   $('inputCurrent').addEventListener('input', () => {
@@ -106,13 +108,15 @@
     if (!el) return;
     el.addEventListener('change', (ev) => {
       const enabled = Boolean(/** @type {HTMLInputElement} */ (ev.target).checked);
-      if (state.highlightFilters) state.highlightFilters[cat] = enabled;
+      if (state.highlightFilters) {
+        AppStore.patchUi({ highlightFilters: Object.assign({}, state.highlightFilters, { [cat]: enabled }) }, { silent: true });
+      }
       if (typeof setPcbHighlightCategory === 'function') setPcbHighlightCategory(cat, enabled);
     });
   });
 
   $('btnAdvToggle').addEventListener('click', () => {
-    state.advOpen = !state.advOpen;
+    AppStore.patchUi({ advOpen: !state.advOpen }, { silent: true });
     $('advBar').classList.toggle('show', state.advOpen);
     if (state.advOpen && typeof EDS !== 'undefined' && EDS?.SpotlightGuide?.isActive?.()) {
       EDS.SpotlightGuide.dismiss(false);
@@ -178,18 +182,20 @@
     ev.preventDefault();
     ev.stopPropagation();
     state.devicePowers.push({ refdes: '', dissipation_w: '1.0', theta_ja_c_per_w: null, note: '' });
-    state.intentDirty = true;
+    AppStore.patchIntent({ intentDirty: true });
     updateIntentToggleLabel();
     renderDevicePowerEditor();
     const sec = $('secDevicePower');
     if (sec) sec.open = true;
   });
   $('chkShowPatchOverlay').addEventListener('change', (ev) => {
-    state.showPatchOverlay = Boolean(/** @type {HTMLInputElement} */ (ev.target).checked);
-    if (!state.showPatchOverlay) {
-      state.hoveredPatchId = null;
+    const showPatchOverlay = Boolean(/** @type {HTMLInputElement} */ (ev.target).checked);
+    const patch = { showPatchOverlay };
+    if (!showPatchOverlay) {
+      patch.hoveredPatchId = null;
       hideCanvasTooltip();
     }
+    AppStore.patchUi(patch, { silent: true });
     scheduleHeatmapRender();
   });
   if (typeof bindDesignRulesModal === 'function') {
@@ -214,7 +220,7 @@
   if ($('chkHidePassed')) {
     $('chkHidePassed').checked = Boolean(state.hidePassed);
     $('chkHidePassed').addEventListener('change', (ev) => {
-      state.hidePassed = Boolean(/** @type {HTMLInputElement} */ (ev.target).checked);
+      AppStore.patchUi({ hidePassed: Boolean(/** @type {HTMLInputElement} */ (ev.target).checked) }, { silent: true });
       renderRightPane();
       scheduleHeatmapRender();
     });
@@ -222,7 +228,7 @@
   if ($('chkHideWaived')) {
     $('chkHideWaived').checked = Boolean(state.hideWaived);
     $('chkHideWaived').addEventListener('change', (ev) => {
-      state.hideWaived = Boolean(/** @type {HTMLInputElement} */ (ev.target).checked);
+      AppStore.patchUi({ hideWaived: Boolean(/** @type {HTMLInputElement} */ (ev.target).checked) }, { silent: true });
       renderRightPane();
     });
   }
@@ -242,7 +248,7 @@
 
   $('rightTabs').querySelectorAll('.tab').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.activeRightTab = btn.getAttribute('data-rtab');
+      AppStore.patchUi({ activeRightTab: btn.getAttribute('data-rtab') }, { silent: true });
       PhysicsPanel.changeTab();
       $('rightTabs').querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t === btn));
       renderRightPane();
@@ -275,7 +281,7 @@
         engine.setInteractionMode('select');
         if (typeof syncProbeUiState === 'function') syncProbeUiState(engine);
       }
-      state.activeTarget = null;
+      AppStore.patchUi({ activeTarget: null }, { silent: true });
       if (typeof AppStore !== 'undefined' && AppStore.clearSelection) AppStore.clearSelection('physics');
       if (typeof syncActiveRowHighlight === 'function') syncActiveRowHighlight();
       if (typeof clearEdaHighlights === 'function') clearEdaHighlights();
@@ -359,7 +365,7 @@
     if (engine && typeof engine.isProbeMode === 'function' && engine.isProbeMode()) {
       if (ev.buttons) return;
       if (state.hoveredPatchId != null) {
-        state.hoveredPatchId = null;
+        AppStore.patchUi({ hoveredPatchId: null }, { silent: true });
       }
       hideCanvasTooltip();
       if (canvas.style.cursor !== 'crosshair') canvas.style.cursor = 'crosshair';
@@ -395,7 +401,7 @@
     updateLegendPointer(pt?.val);
     if (!pt) {
       if (state.hoveredPatchId != null) {
-        state.hoveredPatchId = null;
+        AppStore.patchUi({ hoveredPatchId: null }, { silent: true });
         scheduleHeatmapRender();
       }
       hideCanvasTooltip();
@@ -408,7 +414,7 @@
       if (canvas.style.cursor !== 'pointer') canvas.style.cursor = 'pointer';
       const hoverKey = hit.hoverKey || (hit.patch && hit.patch.patch_id) || null;
       if (state.hoveredPatchId !== hoverKey) {
-        state.hoveredPatchId = hoverKey;
+        AppStore.patchUi({ hoveredPatchId: hoverKey }, { silent: true });
         scheduleHeatmapRender();
       }
       showCanvasPatchTooltip(hit, pt.px, pt.py);
@@ -432,7 +438,7 @@
       return;
     }
     if (state.hoveredPatchId != null) {
-      state.hoveredPatchId = null;
+      AppStore.patchUi({ hoveredPatchId: null }, { silent: true });
       scheduleHeatmapRender();
     }
     hideCanvasTooltip();
@@ -478,7 +484,7 @@
       scheduleHeatmapRender();
     }
     if (state.hoveredPatchId != null) {
-      state.hoveredPatchId = null;
+      AppStore.patchUi({ hoveredPatchId: null }, { silent: true });
       scheduleHeatmapRender();
     }
     hideCanvasTooltip();
@@ -618,7 +624,7 @@
     clearEdaHighlights();
     if (state.vcs && state.vcs.ttlTimerId != null) {
       clearInterval(state.vcs.ttlTimerId);
-      state.vcs.ttlTimerId = null;
+      AppStore.patchVcs({ ttlTimerId: null }, { silent: true });
     }
   });
 
@@ -702,9 +708,9 @@
   renderContextBar(AppStore.get());
 
   function applyDefaultOwnerFromHealth() {
-    state.defaultOwner = 'human:engineer';
+    AppStore.patchUi({ defaultOwner: 'human:engineer' }, { silent: true });
     if (!state.ownerCustomized && !String(state.vcs.owner || '').trim()) {
-      state.vcs.owner = 'human:engineer';
+      AppStore.patchVcs({ owner: 'human:engineer' }, { silent: true });
     }
   }
 

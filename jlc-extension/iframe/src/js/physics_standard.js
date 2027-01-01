@@ -132,7 +132,7 @@
       if (id === 'btnPhysicsGuide' && (side || preview || selected)) back();
       if (id === 'returnPathParams') {
         if (!state.advOpen) {
-          state.advOpen = true;
+          AppStore.patchUi({ advOpen: true }, { silent: true });
           $('advBar')?.classList.add('show');
           if (typeof updateAdvButtonLabel === 'function') updateAdvButtonLabel();
           drawer('advBar', true);
@@ -386,9 +386,9 @@
     function closeDrawerEl(id) {
       const el = $(id);
       if (el) el.classList.remove('show');
-      if (id === 'advBar') { state.advOpen = false; if (typeof updateAdvButtonLabel === 'function') updateAdvButtonLabel(); }
-      if (id === 'intentDrawer') { state.intentOpen = false; if (typeof updateIntentToggleLabel === 'function') updateIntentToggleLabel(); }
-      if (id === 'readinessDrawer') { state.readinessOpen = false; if (typeof PhysicsReadiness !== 'undefined' && PhysicsReadiness) PhysicsReadiness.updateToggleUi(); }
+      if (id === 'advBar') { AppStore.patchUi({ advOpen: false }, { silent: true }); if (typeof updateAdvButtonLabel === 'function') updateAdvButtonLabel(); }
+      if (id === 'intentDrawer') { AppStore.patchIntent({ intentOpen: false }, { silent: true }); if (typeof updateIntentToggleLabel === 'function') updateIntentToggleLabel(); }
+      if (id === 'readinessDrawer') { AppStore.patchReadiness({ readinessOpen: false }, { silent: true }); if (typeof PhysicsReadiness !== 'undefined' && PhysicsReadiness) PhysicsReadiness.updateToggleUi(); }
       if (id === 'stitchDrawer') $('btnStitchToggle')?.setAttribute('aria-expanded','false');
     }
     function releaseSide() {
@@ -412,7 +412,7 @@
       selected = null;
       expanded = false;
       manualCollapse = null;
-      state.activeTarget = null;
+      AppStore.patchUi({ activeTarget: null }, { silent: true });
       AppStore.clearSelection('physics');
       Router.renderInspector();
     }
@@ -535,8 +535,14 @@
       }
       if (['splits','impedance'].includes(group.tab)) return choose(group.tab);
       expanded = true;
-      state.overviewFindingFilter = group.tab === 'layout' ? 'layout' : 'electrical';
-      if (state.issueFilters) delete state.issueFilters.overview;
+      const nextFilters = state.issueFilters ? /** @type {Record<string, any>} */ (Object.assign({}, state.issueFilters)) : null;
+      if (nextFilters) delete nextFilters.overview;
+      AppStore.patchUi(
+        nextFilters
+          ? { overviewFindingFilter: group.tab === 'layout' ? 'layout' : 'electrical', issueFilters: nextFilters }
+          : { overviewFindingFilter: group.tab === 'layout' ? 'layout' : 'electrical' },
+        { silent: true }
+      );
       switchRightTab('overview');
       focusFirstOverviewRow();
     }
@@ -704,7 +710,9 @@
       const y = geom ? geom.yMm : item.y_mm;
       if (x == null || y == null) return;
       if (typeof switchLayerIfAvailable === 'function' && item.layer) switchLayerIfAvailable(item.layer);
-      state.activeTarget = {...state.activeTarget,id:sel.id || state.activeTarget?.id || null,kind:sel.kind,xMm:x,yMm:y,layer:item.layer,net:item.net};
+      AppStore.patchUi({
+        activeTarget: {...state.activeTarget,id:sel.id || state.activeTarget?.id || null,kind:sel.kind,xMm:x,yMm:y,layer:item.layer,net:item.net},
+      }, { silent: true });
       requestAnimationFrame(()=>{ if (selected?.item === item) focusPcbCanvasAt(x,y,13); });
     }
     function highlights(thermal) {
@@ -800,7 +808,7 @@
           const index = ev.target.closest('[data-pos]')?.getAttribute('data-pos');
           if (index == null) return;
           const p = records[index].params || records[index];
-          state.activeTarget = {xMm:p.x_mm,yMm:p.y_mm};
+          AppStore.patchUi({ activeTarget: {xMm:p.x_mm,yMm:p.y_mm} }, { silent: true });
           focusPcbCanvasAt(p.x_mm,p.y_mm,8);
         };
       }
@@ -827,8 +835,14 @@
       $('stdExpand').onclick = () => {
         if (expanded) return back();
         expanded = true;
-        state.overviewFindingFilter = 'all';
-        if (state.issueFilters) delete state.issueFilters.overview;
+        const nextFilters = state.issueFilters ? /** @type {Record<string, any>} */ (Object.assign({}, state.issueFilters)) : null;
+        if (nextFilters) delete nextFilters.overview;
+        AppStore.patchUi(
+          nextFilters
+            ? { overviewFindingFilter: 'all', issueFilters: nextFilters }
+            : { overviewFindingFilter: 'all' },
+          { silent: true }
+        );
         renderRightPane();
         focusFirstOverviewRow();
       };

@@ -26,19 +26,19 @@
     const isStandard = typeof PhysicsPanel !== 'undefined' && PhysicsPanel && typeof PhysicsPanel.active === 'function' && PhysicsPanel.active();
     if (isStandard) return;
     if (keepId !== 'intentDrawer' && typeof state !== 'undefined' && state && state.intentOpen) {
-      state.intentOpen = false;
+      AppStore.patchIntent({ intentOpen: false }, { silent: true });
       const el = typeof $ === 'function' ? $('intentDrawer') : null;
       if (el && el.classList) el.classList.remove('show');
       if (typeof updateIntentToggleLabel === 'function') updateIntentToggleLabel();
     }
     if (keepId !== 'advBar' && typeof state !== 'undefined' && state && state.advOpen) {
-      state.advOpen = false;
+      AppStore.patchUi({ advOpen: false }, { silent: true });
       const el = typeof $ === 'function' ? $('advBar') : null;
       if (el && el.classList) el.classList.remove('show');
       if (typeof updateAdvButtonLabel === 'function') updateAdvButtonLabel();
     }
     if (keepId !== 'readinessDrawer' && typeof state !== 'undefined' && state && state.readinessOpen) {
-      state.readinessOpen = false;
+      AppStore.patchReadiness({ readinessOpen: false }, { silent: true });
       const el = typeof $ === 'function' ? $('readinessDrawer') : null;
       if (el && el.classList) el.classList.remove('show');
       if (typeof PhysicsReadiness !== 'undefined' && PhysicsReadiness && typeof PhysicsReadiness.updateToggleUi === 'function') {
@@ -112,7 +112,7 @@
       if (drawerId === 'intentDrawer') {
         if (state.intentOpen && $('btnIntentToggle')) $('btnIntentToggle').click();
         else {
-          state.intentOpen = false;
+          AppStore.patchIntent({ intentOpen: false }, { silent: true });
           $('intentDrawer')?.classList?.remove('show');
           if (typeof updateIntentToggleLabel === 'function') updateIntentToggleLabel();
           if (typeof PhysicsPanel !== 'undefined') PhysicsPanel.drawer('intentDrawer', false);
@@ -121,7 +121,7 @@
       } else if (drawerId === 'advBar') {
         if (state.advOpen && $('btnAdvToggle')) $('btnAdvToggle').click();
         else {
-          state.advOpen = false;
+          AppStore.patchUi({ advOpen: false }, { silent: true });
           $('advBar')?.classList?.remove('show');
           if (typeof updateAdvButtonLabel === 'function') updateAdvButtonLabel();
           if (typeof PhysicsPanel !== 'undefined') PhysicsPanel.drawer('advBar', false);
@@ -131,7 +131,7 @@
         if (typeof PhysicsReadiness !== 'undefined' && PhysicsReadiness && typeof PhysicsReadiness.toggleDrawer === 'function') {
           PhysicsReadiness.toggleDrawer(false);
         } else {
-          state.readinessOpen = false;
+          AppStore.patchReadiness({ readinessOpen: false }, { silent: true });
           $('readinessDrawer')?.classList?.remove('show');
           if (typeof PhysicsPanel !== 'undefined') PhysicsPanel.drawer('readinessDrawer', false);
           syncPhysicsDrawerChrome();
@@ -832,7 +832,7 @@
 
     function refreshPhysicsParamStaleSurfaces() {
       if (typeof state === 'undefined' || !state) return;
-      state.paramsEditedSinceSolve = true;
+      AppStore.patchAnalysis({ paramsEditedSinceSolve: true });
       if (typeof renderKpis === 'function') renderKpis();
       else if (typeof syncPhysicsParamStaleTag === 'function') syncPhysicsParamStaleTag();
       if (state.analysis && !state.analysisRun && state.activeRightTab === 'overview' && typeof renderRightPane === 'function') {
@@ -1053,7 +1053,7 @@
           if (match && typeof selectPhysicsRail === 'function') {
             selectPhysicsRail(opts.net);
           } else if (match && sel.value !== opts.net) {
-            state.userPickedLayerNet = null;
+            AppStore.patchAnalysis({ userPickedLayerNet: null }, { silent: true });
             sel.value = opts.net;
             syncRailInputs();
             handleAnalyze({ forceRefresh: false });
@@ -1135,7 +1135,7 @@
             }
             return;
           }
-          state.rulesDirty = true;
+          AppStore.patchUi({ rulesDirty: true });
           if (typeof invalidateStitchPreview === 'function') invalidateStitchPreview('规则已更改，请重新规划。');
           if (typeof invalidateBoardClientCache === 'function') {
             invalidateBoardClientCache(state.geometryHash || state.boardToken);

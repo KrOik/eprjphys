@@ -445,7 +445,7 @@
     const point = findingPoint(item);
     const target = { id: targetId, kind: resolvedKind, label, net: item.net || state.analysis?.summary?.net,
       layer: item.layer || item.start_layer, xMm: point?.[0], yMm: point?.[1] };
-    state.activeTarget = target;
+    AppStore.patchUi({ activeTarget: target }, { silent: true });
     syncActiveRowHighlight();
     AppStore.select({ ws: 'physics', kind: resolvedKind, id: targetId, item, label });
     if (!point) {
@@ -493,11 +493,14 @@
 
   function openSelectedRepairs(patches, preview) {
     if (!patches.length || state.txRunning || state.whatIfRunning) return;
-    state.selectedPatchIds = new Set(patches.map((p) => p.patch_id));
-    state.patchApplyConfirmPending = false;
-    state.dcViaStudyResult = null;
+    const patch = {
+      selectedPatchIds: new Set(patches.map((p) => p.patch_id)),
+      patchApplyConfirmPending: false,
+      dcViaStudyResult: null,
+    };
     if ($('dcViaStudyCard')) $('dcViaStudyCard').remove();
-    if (state.whatIfResult) state.whatIfStale = true;
+    if (state.whatIfResult) patch.whatIfStale = true;
+    AppStore.patchAnalysis(patch, { silent: true });
     switchRightTab('patches');
     if (preview) handleWhatIfPrecheck();
   }
@@ -744,7 +747,7 @@
       ? tblCtrl.getState('rails', { defaultSort: state.railScanSort || { key: 'rank', dir: 'asc' } })
       : { sort: state.railScanSort || { key: 'rank', dir: 'asc' }, q: '', severity: '' };
     if (tabState.sort && tabState.sort.key) {
-      state.railScanSort = { key: tabState.sort.key, dir: tabState.sort.dir };
+      AppStore.patchAnalysis({ railScanSort: { key: tabState.sort.key, dir: tabState.sort.dir } }, { silent: true });
     }
 
     const railWaiverOf = (r) => {
@@ -961,7 +964,7 @@
     if (tblCtrl) {
       tblCtrl.bindToolbar(body, 'rails', tabState, () => renderRightPane(), { debounceMs: 120 });
       tblCtrl.bindSortHeaders(body, tabState, (nextSort) => {
-        state.railScanSort = { key: nextSort.key, dir: nextSort.dir };
+        AppStore.patchAnalysis({ railScanSort: { key: nextSort.key, dir: nextSort.dir } }, { silent: true });
         renderRightPane();
       });
     }
@@ -1013,7 +1016,7 @@
           }
           syncRailInputs();
         }
-        state.userPickedLayerNet = null;
+        AppStore.patchAnalysis({ userPickedLayerNet: null }, { silent: true });
         // A second row click may arrive before the previous rail finished.
         // Cancel only its detail job, not the independent all-rail scan.
         const prior = state.analysisRun;

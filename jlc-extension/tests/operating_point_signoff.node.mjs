@@ -9,19 +9,19 @@ function setup(...files) {
   const { document } = window;
   const env = vm.createContext({
     window, document, URL, URLSearchParams, AbortController, console,
-    Bus: { emit() {}, on() {} },
-    AppStore: { refresh() {}, getRuleSpec() { return null; }, select(item) { this.selection = item; } },
     Router: { current: () => '', register(id, mod) { this[id] = mod; }, refreshActive() {}, updateBadges() {}, updateToolbar() {} },
     PerformanceGuard: { confirmBeforeSolve: async () => ({allowed:true}), applyPayload:b=>b, beginPerfTask:()=>()=>{}, mergeRequestOptions:o=>o },
     scheduleHeatmapRender() {}, setTimeout: fn => fn(), setInterval: () => 1, clearInterval() {},
-    showBanner() {}, showErrorBanner() {}, edsNum: n => n ?? null,
+    showBanner() {}, showErrorBanner() {},
     EDS: { EmptyState: () => '', StageCard: d => d.stage_id + '=' + d.findings_count, MetricAtom: () => '', VerdictBadge: String, InspectorSection: () => '', TechDetails: () => '' },
   });
-  for (const name of ['bridge_protocol', 'core_utils', 'core_state', ...files]) {
+  for (const name of ['bridge_protocol', 'core_utils', 'core_state', 'store', ...files]) {
     const source = readFileSync(new URL('../iframe/src/js/' + name + '.js', import.meta.url), 'utf8');
     vm.runInContext(source, env, {filename:name});
   }
   env.state = vm.runInContext('state', env);
+  env.AppStore = vm.runInContext('AppStore', env);
+  env.Bus = vm.runInContext('Bus', env);
   return env;
 }
 

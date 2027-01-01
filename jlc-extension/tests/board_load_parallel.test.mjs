@@ -482,15 +482,18 @@ describe('VaultSecurity.openUpload worker offload and invalidation', () => {
       readIframe('js/vault_security.js'),
       'return VaultSecurity;',
     ].join('\n');
+    const isolatedState = { lastUpload: null };
     const isolatedVault = new Function(
       'state',
+      'AppStore',
       'getValidatedBridgeBase',
       'arrayBufferToBase64',
       'BoardLoadWorker',
       'localStorage',
       vaultSrc,
     )(
-      { lastUpload: null },
+      isolatedState,
+      { patchBoard: (patch) => Object.assign(isolatedState, patch) },
       () => currentOrigin,
       (buf) => Buffer.from(buf).toString('base64'),
       {

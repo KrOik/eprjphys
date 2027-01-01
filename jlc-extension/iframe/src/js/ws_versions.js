@@ -1330,7 +1330,7 @@
         }
         const reasonInput = panel.querySelector('#wsvLockReasonInput');
         if (reasonInput) {
-          reasonInput.addEventListener('input', () => { state.vcs.lockReason = reasonInput.value; });
+          reasonInput.addEventListener('input', () => { AppStore.patchVcs({ lockReason: reasonInput.value }, { silent: true }); });
           reasonInput.addEventListener('keydown', (ev) => {
             if (ev.key === 'Enter') {
               ev.preventDefault();
@@ -1343,7 +1343,7 @@
         if (ttlSel) {
           ttlSel.addEventListener('change', () => {
             const val = Number(ttlSel.value);
-            if (Number.isFinite(val) && val >= 60) state.vcs.lockTtlSeconds = val;
+            if (Number.isFinite(val) && val >= 60) AppStore.patchVcs({ lockTtlSeconds: val }, { silent: true });
           });
         }
 
@@ -1403,7 +1403,7 @@
 
         const tagInput = panel.querySelector('#wsvTagNameInput');
         if (tagInput) {
-          tagInput.addEventListener('input', () => { state.vcs.tagName = tagInput.value; });
+          tagInput.addEventListener('input', () => { AppStore.patchVcs({ tagName: tagInput.value }, { silent: true }); });
           tagInput.addEventListener('keydown', (ev) => {
             if (ev.key === 'Enter') {
               ev.preventDefault();
@@ -1415,32 +1415,32 @@
         const chkGate = panel.querySelector('#chkWsvTagGate');
         if (chkGate) {
           chkGate.addEventListener('change', () => {
-            state.vcs.tagRequireChecks = chkGate.checked;
+            AppStore.patchVcs({ tagRequireChecks: chkGate.checked }, { silent: true });
             Router.refreshActive();
           });
         }
         const gateTgtSel = panel.querySelector('#wsvTagGateTarget');
         if (gateTgtSel) {
           gateTgtSel.addEventListener('change', () => {
-            state.vcs.tagGateTarget = gateTgtSel.value || '';
+            AppStore.patchVcs({ tagGateTarget: gateTgtSel.value || '' }, { silent: true });
           });
         }
         const chkWaiv = panel.querySelector('#chkWsvTagWaiver');
         if (chkWaiv) {
           chkWaiv.addEventListener('change', () => {
-            state.vcs.tagUseWaiver = chkWaiv.checked;
+            AppStore.patchVcs({ tagUseWaiver: chkWaiv.checked }, { silent: true });
             Router.refreshActive();
           });
         }
         const waivBy = panel.querySelector('#wsvTagWaiverBy');
-        if (waivBy) waivBy.addEventListener('input', () => { state.vcs.tagWaiverBy = waivBy.value; });
+        if (waivBy) waivBy.addEventListener('input', () => { AppStore.patchVcs({ tagWaiverBy: waivBy.value }, { silent: true }); });
         const waivReason = panel.querySelector('#wsvTagWaiverReason');
-        if (waivReason) waivReason.addEventListener('input', () => { state.vcs.tagWaiverReason = waivReason.value; });
+        if (waivReason) waivReason.addEventListener('input', () => { AppStore.patchVcs({ tagWaiverReason: waivReason.value }, { silent: true }); });
         const btnSubTag = panel.querySelector('#btnWsvSubmitTag');
         if (btnSubTag) {
           btnSubTag.addEventListener('click', async () => {
             const name = tagInput ? tagInput.value.trim() : '';
-            state.vcs.tagName = name;
+            AppStore.patchVcs({ tagName: name }, { silent: true });
             if (!name) {
               showBanner('请输入发布版本号（如 v1.0.0）。', 'warn');
               if (tagInput) tagInput.focus();
@@ -1477,7 +1477,7 @@
 
         const brInput = panel.querySelector('#wsvBranchNameInput');
         if (brInput) {
-          brInput.addEventListener('input', () => { state.vcs.newBranchName = brInput.value; });
+          brInput.addEventListener('input', () => { AppStore.patchVcs({ newBranchName: brInput.value }, { silent: true }); });
           brInput.addEventListener('keydown', (ev) => {
             if (ev.key === 'Enter') {
               ev.preventDefault();
@@ -1490,7 +1490,7 @@
         if (btnSubBr) {
           btnSubBr.addEventListener('click', async () => {
             const nm = brInput ? brInput.value.trim() : '';
-            state.vcs.newBranchName = nm;
+            AppStore.patchVcs({ newBranchName: nm }, { silent: true });
             if (!nm) {
               showBanner('请输入新分支名称（例如 feat/usb-routing）。', 'warn');
               if (brInput) brInput.focus();
@@ -1666,7 +1666,7 @@
         }
         const insReason = bodyEl.querySelector('#wsvInsLockReasonInput');
         if (insReason) {
-          insReason.addEventListener('input', () => { state.vcs.lockReason = insReason.value; });
+          insReason.addEventListener('input', () => { AppStore.patchVcs({ lockReason: insReason.value }, { silent: true }); });
         }
         const btnInsRenew = bodyEl.querySelector('#btnWsvInsRenewLock');
         if (btnInsRenew) {
