@@ -47,6 +47,102 @@ def _assert_balance_1e10(res: DcFem3DResult) -> None:
     assert bal.power_map_error_w / p_scale < 1.0e-10
 
 
+_THICK_COPPER_CASES = (
+    ("4oz", "r_4oz_mohm", oz_to_m(4.0), 0.1950),
+    ("10oz", "r_10oz_mohm", oz_to_m(10.0), 0.0827),
+    ("1.0mm", "r_1mm_mohm", 1.0e-3, 0.0364),
+)
+_FILLED_VIA_OZ_CASES = (2.0, 4.0, 6.0)
+
+
+@pytest.fixture(scope="module")
+def thick_copper_3d_results() -> dict[str, tuple[DcFem3DResult, DcFem3DResult]]:
+    """Solve each thick-copper (4oz, 10oz, 1.0mm) medium and fine 3D FEM mesh once per module."""
+    pytest.importorskip("skfem")
+    results: dict[str, tuple[DcFem3DResult, DcFem3DResult]] = {}
+    for label, _metric_name, thickness_m, ref_mohm in _THICK_COPPER_CASES:
+        layer = LayerCopperSpec(
+            name="Top",
+            thickness_m=thickness_m,
+            polygons=[box(0.0, 0.0, 4.0, 2.0)],
+            z_mm=0.5 * thickness_m * 1.0e3,
+        )
+        v_src = 3.3
+        v_snk = v_src - ref_mohm * 1.0e-3 * 10.0
+        src = TerminalSpec("SRC", "Top", box(0.0, 0.0, 0.5, 2.0), voltage_v=v_src)
+        snk = TerminalSpec("SNK", "Top", box(3.5, 0.0, 4.0, 2.0), voltage_v=v_snk)
+
+        res_med = solve_dc_fem_3d(
+            [layer],
+            [],
+            [src],
+            [snk],
+            bounds_mm=(0.0, 0.0, 4.0, 2.0),
+            temp_c=25.0,
+            config=Roi3DConfig(dx_mm=0.0625, dy_mm=0.25, nz_copper=8),
+        )
+        res_fine = solve_dc_fem_3d(
+            [layer],
+            [],
+            [src],
+            [snk],
+            bounds_mm=(0.0, 0.0, 4.0, 2.0),
+            temp_c=25.0,
+            config=Roi3DConfig(dx_mm=0.05, dy_mm=0.2, nz_copper=10),
+        )
+        results[label] = (res_med, res_fine)
+    return results
+
+
+@pytest.fixture(scope="module")
+def filled_via_3d_results() -> dict[float, tuple[DcFem3DResult, DcFem3DResult]]:
+    """Solve each filled-via (2, 4, 6 oz) standard and converged 3D FEM mesh once per module."""
+    pytest.importorskip("skfem")
+    sigma_cu_20 = 1.0 / copper_resistivity(20.0)
+    h_diel_mm = 0.8
+    results: dict[float, tuple[DcFem3DResult, DcFem3DResult]] = {}
+    for oz in _FILLED_VIA_OZ_CASES:
+        t_m = oz_to_m(oz)
+        t_mm = t_m * 1.0e3
+        l_top = LayerCopperSpec("Top", t_m, polygons=[box(0.0, 0.0, 1.2, 0.6)], z_mm=0.5 * t_mm)
+        l_bot = LayerCopperSpec(
+            "Bot", t_m, polygons=[box(0.8, 0.0, 2.0, 0.6)], z_mm=t_mm + h_diel_mm + 0.5 * t_mm
+        )
+        via = ViaSpec(
+            x_mm=1.0,
+            y_mm=0.3,
+            drill_mm=0.40,
+            start_layer="Top",
+            end_layer="Bot",
+            pad_mm=0.6,
+            plating_m=25.0e-6,
+            fill_sigma_s_per_m=sigma_cu_20,
+        )
+        src = TerminalSpec("SRC", "Top", box(0.0, 0.0, 0.2, 0.6), voltage_v=3.3)
+        snk = TerminalSpec("SNK", "Bot", box(1.8, 0.0, 2.0, 0.6), current_a=5.0)
+
+        res_std = solve_dc_fem_3d(
+            [l_top, l_bot],
+            [via],
+            [src],
+            [snk],
+            bounds_mm=(0.0, 0.0, 2.0, 0.6),
+            temp_c=25.0,
+            config=Roi3DConfig(dx_mm=0.04, dy_mm=0.04, nz_copper=4, nz_via=6),
+        )
+        res_ref = solve_dc_fem_3d(
+            [l_top, l_bot],
+            [via],
+            [src],
+            [snk],
+            bounds_mm=(0.0, 0.0, 2.0, 0.6),
+            temp_c=25.0,
+            config=Roi3DConfig(dx_mm=0.025, dy_mm=0.025, nz_copper=5, nz_via=8),
+        )
+        results[oz] = (res_std, res_ref)
+    return results
+
+
 @pytest.mark.parametrize(
     ("label", "thickness_m", "ref_mohm"),
     [
@@ -56,39 +152,15 @@ def _assert_balance_1e10(res: DcFem3DResult) -> None:
     ],
 )
 def test_3d_thick_copper_top_pad_benchmark_and_convergence(
-    label: str, thickness_m: float, ref_mohm: float
+    label: str,
+    thickness_m: float,
+    ref_mohm: float,
+    thick_copper_3d_results: dict[str, tuple[DcFem3DResult, DcFem3DResult]],
 ) -> None:
     """4.0 x 2.0 mm top-pad copper bar (10 A, 25 C) matches 3D reference within 1% and converges within 0.5%."""
     pytest.importorskip("skfem")
-    layer = LayerCopperSpec(
-        name="Top",
-        thickness_m=thickness_m,
-        polygons=[box(0.0, 0.0, 4.0, 2.0)],
-        z_mm=0.5 * thickness_m * 1.0e3,
-    )
-    v_src = 3.3
-    v_snk = v_src - ref_mohm * 1.0e-3 * 10.0
-    src = TerminalSpec("SRC", "Top", box(0.0, 0.0, 0.5, 2.0), voltage_v=v_src)
-    snk = TerminalSpec("SNK", "Top", box(3.5, 0.0, 4.0, 2.0), voltage_v=v_snk)
-
-    res_med = solve_dc_fem_3d(
-        [layer],
-        [],
-        [src],
-        [snk],
-        bounds_mm=(0.0, 0.0, 4.0, 2.0),
-        temp_c=25.0,
-        config=Roi3DConfig(dx_mm=0.0625, dy_mm=0.25, nz_copper=8),
-    )
-    res_fine = solve_dc_fem_3d(
-        [layer],
-        [],
-        [src],
-        [snk],
-        bounds_mm=(0.0, 0.0, 4.0, 2.0),
-        temp_c=25.0,
-        config=Roi3DConfig(dx_mm=0.05, dy_mm=0.2, nz_copper=10),
-    )
+    assert thickness_m > 0.0
+    res_med, res_fine = thick_copper_3d_results[label]
 
     r_med_mohm = res_med.effective_resistance_ohm * 1.0e3
     r_fine_mohm = res_fine.effective_resistance_ohm * 1.0e3
@@ -105,49 +177,13 @@ def test_3d_thick_copper_top_pad_benchmark_and_convergence(
 
 
 @pytest.mark.parametrize("oz", [2.0, 4.0, 6.0])
-def test_3d_solid_copper_filled_via_transition_benchmark(oz: float) -> None:
+def test_3d_solid_copper_filled_via_transition_benchmark(
+    oz: float,
+    filled_via_3d_results: dict[float, tuple[DcFem3DResult, DcFem3DResult]],
+) -> None:
     """0.40 mm solid copper-filled via transition matches converged 3D reference within 1% and >2.5x crowding."""
     pytest.importorskip("skfem")
-    sigma_cu_20 = 1.0 / copper_resistivity(20.0)
-    t_m = oz_to_m(oz)
-    t_mm = t_m * 1.0e3
-    h_diel_mm = 0.8
-
-    l_top = LayerCopperSpec("Top", t_m, polygons=[box(0.0, 0.0, 1.2, 0.6)], z_mm=0.5 * t_mm)
-    l_bot = LayerCopperSpec(
-        "Bot", t_m, polygons=[box(0.8, 0.0, 2.0, 0.6)], z_mm=t_mm + h_diel_mm + 0.5 * t_mm
-    )
-    via = ViaSpec(
-        x_mm=1.0,
-        y_mm=0.3,
-        drill_mm=0.40,
-        start_layer="Top",
-        end_layer="Bot",
-        pad_mm=0.6,
-        plating_m=25.0e-6,
-        fill_sigma_s_per_m=sigma_cu_20,
-    )
-    src = TerminalSpec("SRC", "Top", box(0.0, 0.0, 0.2, 0.6), voltage_v=3.3)
-    snk = TerminalSpec("SNK", "Bot", box(1.8, 0.0, 2.0, 0.6), current_a=5.0)
-
-    res_std = solve_dc_fem_3d(
-        [l_top, l_bot],
-        [via],
-        [src],
-        [snk],
-        bounds_mm=(0.0, 0.0, 2.0, 0.6),
-        temp_c=25.0,
-        config=Roi3DConfig(dx_mm=0.04, dy_mm=0.04, nz_copper=4, nz_via=6),
-    )
-    res_ref = solve_dc_fem_3d(
-        [l_top, l_bot],
-        [via],
-        [src],
-        [snk],
-        bounds_mm=(0.0, 0.0, 2.0, 0.6),
-        temp_c=25.0,
-        config=Roi3DConfig(dx_mm=0.025, dy_mm=0.025, nz_copper=5, nz_via=8),
-    )
+    res_std, res_ref = filled_via_3d_results[oz]
 
     rel_err_pct = (
         abs(res_std.effective_resistance_ohm - res_ref.effective_resistance_ohm)
@@ -389,12 +425,19 @@ def test_missing_skfem_raises_clear_import_error(monkeypatch: pytest.MonkeyPatch
         solve_dc_fem_3d([layer], [], [src], [snk])
 
 
-def test_benchmark_reference_3d_calibrations() -> None:
+def test_benchmark_reference_3d_calibrations(
+    thick_copper_3d_results: dict[str, tuple[DcFem3DResult, DcFem3DResult]],
+    filled_via_3d_results: dict[float, tuple[DcFem3DResult, DcFem3DResult]],
+) -> None:
     """Both 3D calibration benchmarks in benchmark_reference.py pass within 1.0% tolerance."""
     pytest.importorskip("skfem")
     assert callable(solve_dc_fem_3d_roi)
-    thick_cu = run_skfem_3d_thick_copper_calibration()
+    thick_precomputed = {
+        metric_name: thick_copper_3d_results[label][1]
+        for label, metric_name, _thickness_m, _ref_mohm in _THICK_COPPER_CASES
+    }
+    thick_cu = run_skfem_3d_thick_copper_calibration(precomputed_results=thick_precomputed)
     assert thick_cu.passed, f"Thick copper calibration failed: {thick_cu}"
 
-    filled_via = run_skfem_3d_filled_via_calibration()
+    filled_via = run_skfem_3d_filled_via_calibration(precomputed_results=filled_via_3d_results)
     assert filled_via.passed, f"Filled via calibration failed: {filled_via}"

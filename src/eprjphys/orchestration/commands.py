@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import importlib.util
 import json
 import time
@@ -120,8 +121,11 @@ def run_doctor(*, verify_browser: bool = False) -> dict[str, Any]:
     }
 
 
-def run_bench(*, reference_json: Path | str | None = None) -> dict[str, Any]:
-    """Run the built-in analytical vs FVM, JLC impedance, 2R junction, and optional ref suites."""
+_BUILTIN_BENCH_CACHE: tuple[dict[str, Any], bool] | None = None
+
+
+def _run_builtin_bench() -> tuple[dict[str, Any], bool]:
+    """Run the deterministic built-in analytical vs FVM, JLC impedance, and 2R calibration suites."""
     nx, ny = 51, 5
     length_mm, width_mm, current_a = 50.0, 2.0, 3.0
     dx_m = mm_to_m(length_mm) / (nx - 1)
@@ -199,6 +203,23 @@ def run_bench(*, reference_json: Path | str | None = None) -> dict[str, Any]:
     except ImportError:
         out["tri_p1_ir_drop_mv"] = None
         out["skfem_lshape_busbar_calibration"] = None
+
+    return out, overall_passed
+
+
+def run_bench(
+    *,
+    reference_json: Path | str | None = None,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    """Run the built-in analytical vs FVM, JLC impedance, 2R junction, and optional ref suites."""
+    global _BUILTIN_BENCH_CACHE
+    if force_refresh or _BUILTIN_BENCH_CACHE is None:
+        _BUILTIN_BENCH_CACHE = _run_builtin_bench()
+
+    cached_out, cached_passed = _BUILTIN_BENCH_CACHE
+    out = copy.deepcopy(cached_out)
+    overall_passed = cached_passed
 
     if reference_json is not None:
         ref_path = Path(reference_json)
