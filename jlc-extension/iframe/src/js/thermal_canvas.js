@@ -18,6 +18,8 @@
     let cachedCanvasRect = null, cachedBadgeRects = [];
     let lastTipSig = '', tipWidth = 0, tipHeight = 0, lastTipLeft = null, lastTipTop = null;
     let lastCursor = '';
+    /** @type {{ kind: string, name: string } | null} */
+    let searchHighlight = null;
 
     function invalidateCanvasRect() {
       cachedCanvasRect = null;
@@ -39,6 +41,35 @@
             syncScaleRange();
             paintPointer(externalHoverTemp !== null && Number.isFinite(externalHoverTemp) ? externalHoverTemp : NaN);
             draw();
+          },
+        })
+      : null;
+
+    const searchApi = (typeof EDS !== 'undefined' && EDS && EDS.CanvasSearch)
+      || (typeof globalThis !== 'undefined' && globalThis.__EDS_CANVAS_SEARCH__)
+      || null;
+    const searchCtrl = searchApi && typeof searchApi.create === 'function'
+      ? searchApi.create({
+          id: 'thCanvasSearch',
+          getTrigger: () => $('thSearch'),
+          getEngine: () => engine,
+          onSelect: (item) => {
+            if (!item || !engine) return;
+            searchHighlight = { kind: item.kind, name: item.name };
+            if (item.kind === 'component' && typeof select === 'function' && devices.some((d) => d && d.ref === item.name)) {
+              select(item.name);
+            }
+            if (typeof engine.focusPoint === 'function') {
+              engine.focusPoint(item.xMm, item.yMm, item.spanMm);
+            }
+            if (typeof engine.setHighlights === 'function') {
+              engine.setHighlights(
+                item.kind === 'net'
+                  ? { copperNets: [item.name] }
+                  : { components: [{ ref: item.name, label: item.name, active: true, priority: 10 }] },
+              );
+            }
+            redraw();
           },
         })
       : null;
@@ -262,6 +293,16 @@
 
     const sectionDrawer = typeof createThermalSectionDrawer === 'function'
       ? createThermalSectionDrawer({
+          isPointOnBoard: (xMm, yMm) => Boolean(engine && engine.isPointOnBoard(xMm, yMm)),
+          fetchServerCrossSection: typeof bridgeRequest === 'function'
+            ? (reqBody) => {
+                if (typeof state === 'undefined' || !state?.boardToken) return Promise.resolve(null);
+                return bridgeRequest('/api/v1/board/thermal/cross_section', {
+                  board_token: state.boardToken,
+                  ...reqBody,
+                });
+              }
+            : null,
           onRemovePin: (id) => {
             if (engine && typeof engine.removeProbePin === 'function') {
               engine.removeProbePin(id);
@@ -271,6 +312,43 @@
           },
         })
       : null;
+
+    let viewMode = '2d';
+    const viewer3d = typeof createThermalViewer3D === 'function'
+      ? createThermalViewer3D({
+          isPointOnBoard: (xMm, yMm) => Boolean(engine && engine.isPointOnBoard(xMm, yMm)),
+          onFallbackTo2D: (reason) => {
+            viewMode = '2d';
+            const btn = $('thView3dToggle');
+            if (btn) btn.setAttribute('aria-pressed', 'false');
+            const wrap = $('th3dWrap');
+            if (wrap) wrap.hidden = true;
+            if (reason && $('thReadout')) $('thReadout').textContent = reason;
+            redraw();
+          },
+        })
+      : null;
+
+    function setViewMode(nextMode) {
+      const want3d = nextMode === '3d';
+      const btn = $('thView3dToggle');
+      if (want3d && viewer3d) {
+        const ok = viewer3d.setActive(true);
+        viewMode = ok ? '3d' : '2d';
+      } else {
+        viewMode = '2d';
+        if (viewer3d) viewer3d.setActive(false);
+        const wrap = $('th3dWrap');
+        if (wrap) wrap.hidden = true;
+        redraw();
+      }
+      if (btn) btn.setAttribute('aria-pressed', String(viewMode === '3d'));
+      return viewMode;
+    }
+
+    if ($('thView3dToggle')) {
+      $('thView3dToggle').onclick = () => setViewMode(viewMode === '3d' ? '2d' : '3d');
+    }
 
     function buildViewOptions() {
       const showTraces = !$('thTraces') || $('thTraces').checked;
@@ -436,7 +514,36 @@
       if (scene) {
         const built = buildComponentHighlightsAndMeta(layer, theme);
         metaByRef = built.metaByRef;
-        highlights = { components: built.compHighlights };
+        const compHighlights = built.compHighlights.slice();
+        const copperNets = [];
+        if (searchHighlight) {
+          if (searchHighlight.kind === 'component') {
+            const ref = String(searchHighlight.name || '').trim();
+            if (ref) {
+              const idx = compHighlights.findIndex((c) => c && c.ref === ref);
+              if (idx >= 0) {
+                compHighlights[idx] = Object.assign({}, compHighlights[idx], { active: true });
+              } else {
+                compHighlights.push({
+                  ref,
+                  label: ref,
+                  color: null,
+                  fillColor: '',
+                  textColor: null,
+                  active: true,
+                  priority: 10,
+                  wMm: null,
+                  hMm: null,
+                  heatsink: null,
+                });
+              }
+            }
+          } else if (searchHighlight.kind === 'net') {
+            const net = String(searchHighlight.name || '').trim();
+            if (net) copperNets.push(net);
+          }
+        }
+        highlights = { components: compHighlights, copperNets };
         if (field && result) {
           if (!cachedHm || cachedHmField !== field || cachedHmLayer !== (layer || '')) {
             cachedHmField = field;
@@ -508,6 +615,7 @@
           pins: pinMeas,
           scaleLow,
           scaleHigh,
+          colorRamp: overlayRamp,
         });
       }
       if (typeof renderProbeFooter !== 'function') return false;
@@ -684,7 +792,12 @@
         redraw();
         return;
       }
+      if (action === 'open_search') {
+        if (searchCtrl) searchCtrl.open();
+        return;
+      }
       if (action === 'clear_selection') {
+        searchHighlight = null;
         if ($('thTip')) $('thTip').hidden = true;
         if (engine && typeof engine.hasProbe === 'function' && engine.hasProbe()) {
           engine.clearProbe();
@@ -752,6 +865,7 @@
         offTheme = null;
       }
       if (typeof disposeViewport === 'function') disposeViewport();
+      if (searchCtrl && typeof searchCtrl.destroy === 'function') searchCtrl.destroy();
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener('resize', invalidateCanvasRect);
         window.removeEventListener('scroll', invalidateCanvasRect, { capture: true });
@@ -943,6 +1057,11 @@
     });
 
     if ($('thFit')) $('thFit').onclick = fit;
+    if ($('thSearch')) {
+      $('thSearch').onclick = () => {
+        if (searchCtrl) searchCtrl.toggle();
+      };
+    }
     if ($('thProbe')) {
       $('thProbe').onclick = () => {
         if (!engine || typeof engine.toggleProbeMode !== 'function') return;
@@ -1001,6 +1120,9 @@
       sampleBoardTemp,
       sampleBoardStack,
       sectionDrawer,
+      viewer3d,
+      setViewMode,
+      getViewMode: () => viewMode,
       getExportContext() {
         return {
           canvas,
@@ -1096,8 +1218,20 @@
           cancelAnimationFrame(frame);
           frame = 0;
         }
+        if (viewer3d) {
+          viewer3d.update({
+            result,
+            scaleLow,
+            scaleHigh,
+            colorRamp: overlayRamp,
+            isPointOnBoard: (xMm, yMm) => Boolean(engine && engine.isPointOnBoard(xMm, yMm)),
+          });
+        }
         draw();
       },
-      dispose,
+      dispose() {
+        if (viewer3d) viewer3d.dispose();
+        dispose();
+      },
     };
   }

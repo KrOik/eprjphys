@@ -160,6 +160,9 @@ def device_intents_to_heat_sources(
         _contact_pads,
         _detect_epad_pad,
         _pad_contact_wkb_hex,
+        estimate_epad_via_wick_interconnect,
+        extract_typed_pad_contacts,
+        merge_interconnect_config,
     )
 
     if default_footprint_mm <= 0.0:
@@ -200,6 +203,7 @@ def device_intents_to_heat_sources(
 
         layer_pads = _contact_pads(pads, layer, copper_names)
         epad_pad = _detect_epad_pad(layer_pads, comp) if layer_pads else None
+        fp_str = (comp.footprint_name or comp.footprint or "").strip() if comp is not None else ""
 
         template = None
         if dev.package_family and dev.package_family.strip():
@@ -211,23 +215,22 @@ def device_intents_to_heat_sources(
                     pad_count=len(layer_pads) if layer_pads else None,
                     has_large_center_pad=epad_pad is not None,
                 )
-        if template is None and comp is not None:
-            fp_str = (comp.footprint_name or comp.footprint or "").strip()
-            if fp_str:
-                template = match_package_template(
-                    fp_str,
-                    pad_count=len(layer_pads) if layer_pads else None,
-                    has_large_center_pad=epad_pad is not None,
-                )
+        if template is None and fp_str:
+            template = match_package_template(
+                fp_str,
+                pad_count=len(layer_pads) if layer_pads else None,
+                has_large_center_pad=epad_pad is not None,
+            )
 
-        theta_jb = dev.theta_jb_c_per_w
-        theta_jc = dev.theta_jc_c_per_w
-        heatsink_rth = dev.heatsink_rth_c_per_w
-        tj_max = dev.tj_max_c
-        theta_ja = dev.theta_ja_c_per_w
+        is_pad_flux = getattr(dev, "thermal_source", None) == "pad_flux"
+        theta_jb = None if is_pad_flux else dev.theta_jb_c_per_w
+        theta_jc = None if is_pad_flux else dev.theta_jc_c_per_w
+        heatsink_rth = None if is_pad_flux else dev.heatsink_rth_c_per_w
+        tj_max = None if is_pad_flux else dev.tj_max_c
+        theta_ja = None if is_pad_flux else dev.theta_ja_c_per_w
         body_area_mm2: float | None = None
 
-        if template is not None:
+        if template is not None and not is_pad_flux:
             if theta_jb is None:
                 theta_jb = float(template.theta_jb_c_per_w)
             if theta_jc is None:
@@ -291,13 +294,49 @@ def device_intents_to_heat_sources(
             region = (comp.x_mm, comp.y_mm, default_footprint_mm, default_footprint_mm)
 
         epad_region: tuple[float, float, float, float] | None = None
-        if epad_pad is not None and template is not None and template.has_exposed_pad:
+        if not is_pad_flux and epad_pad is not None and template is not None and template.has_exposed_pad:
             epad_region = (
                 float(epad_pad.x_mm),
                 float(epad_pad.y_mm),
                 max(float(epad_pad.width_mm), 0.1),
                 max(float(epad_pad.height_mm), 0.1),
             )
+
+        pkg_family_resolved = (
+            template.package_family
+            if template is not None
+            else (dev.package_family.strip() if dev.package_family and dev.package_family.strip() else None)
+        )
+        pad_groups = (
+            None
+            if is_pad_flux
+            else extract_typed_pad_contacts(
+                layer_pads,
+                epad_pad,
+                footprint=fp_str,
+                package_family=pkg_family_resolved,
+            )
+        )
+        if theta_jb is not None and not is_pad_flux:
+            theta_jc_bot = getattr(dev, "theta_jc_bottom_c_per_w", None)
+            psi_jt = getattr(dev, "psi_jt_c_per_w", None)
+            psi_jb = getattr(dev, "psi_jb_c_per_w", None)
+            base_ic = estimate_epad_via_wick_interconnect(board, pad_groups)
+            interconnect_cfg = merge_interconnect_config(
+                base_ic, getattr(dev, "interconnect", None)
+            )
+        else:
+            theta_jc_bot = psi_jt = psi_jb = None
+            interconnect_cfg = None
+        ic_mode = getattr(dev, "interconnect_mode", None)
+        jesd51_coupling = bool(
+            theta_jb is not None
+            and (
+                ic_mode == "legacy_2r"
+                or pad_groups is None
+                or pad_groups.package_kind == "generic"
+            )
+        )
 
         sources.append(
             HeatSourceSpec(
@@ -327,10 +366,16 @@ def device_intents_to_heat_sources(
                 body_area_mm2=body_area_mm2,
                 epad_region=epad_region,
                 theta_ja_c_per_w=float(theta_ja) if theta_ja is not None else None,
-                jesd51_footprint_coupling=theta_jb is not None,
+                jesd51_footprint_coupling=jesd51_coupling,
                 contact_wkb_hex=_pad_contact_wkb_hex(
                     layer_pads, epad_pad if epad_region is not None else None
                 ),
+                theta_jc_bottom_c_per_w=float(theta_jc_bot) if theta_jc_bot is not None else None,
+                psi_jt_c_per_w=float(psi_jt) if psi_jt is not None else None,
+                psi_jb_c_per_w=float(psi_jb) if psi_jb is not None else None,
+                pad_groups=pad_groups,
+                interconnect=interconnect_cfg,
+                package_family=pkg_family_resolved,
             )
         )
     return sources
