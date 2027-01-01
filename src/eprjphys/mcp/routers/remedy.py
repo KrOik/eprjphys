@@ -109,6 +109,7 @@ def handle_apply_proposal(
             clean_patch_ref,
             board_path=req.board_path,
             board_ref=req.board_ref,
+            board_token=req.board_token,
             pcb_index=req.pcb_index,
             net=req.net,
         )

@@ -11,10 +11,14 @@ import pytest
 from eprjphys.report.html_assets import HTML_REPORT_CSS
 from eprjphys.report.html_report import (
     BeforeAfterComparison,
+    DeviceJunctionTableRow,
+    DiffPairTableRow,
     HotspotEntry,
     HtmlReportData,
+    ImpedanceTableRow,
     LayerFieldMap,
     ReturnPathOverlay,
+    ViaTableRow,
     render_interactive_html_report,
 )
 
@@ -259,5 +263,224 @@ def test_mode_tabs_data_aware_and_missing_field_states_in_chromium(tmp_path: Pat
         page.mouse.move(box["x"] + box["width"] * 0.5, box["y"] + box["height"] * 0.5)
         page.wait_for_timeout(100)
         assert page.locator("#ro-val").inner_text() == "未计算"
+
+        browser.close()
+
+
+@pytest.mark.browser
+def test_readout_reset_split_legend_and_filter_empty_state_in_chromium(tmp_path: Path) -> None:
+    chrome = Path("/usr/bin/google-chrome")
+    if not chrome.exists():
+        pytest.skip("google-chrome not installed")
+    playwright = pytest.importorskip("playwright.sync_api")
+
+    report_data = _partial_fields_report_data()
+    report_data.device_junctions = [
+        DeviceJunctionTableRow(
+            refdes="U1",
+            layer="TopLayer",
+            power_w=1.2,
+            board_temp_c=60.0,
+            junction_temp_c=85.0,
+            tj_max_c=125.0,
+            margin_c=40.0,
+            over_temp=False,
+            heat_to_board_ratio=0.7,
+            heat_to_board_w=0.84,
+            heat_to_top_w=0.36,
+            model_kind="2r_jedec",
+        ),
+    ]
+    report_data.overloaded_vias = [
+        ViaTableRow(
+            "+3V3", 20.0, 15.0, "TopLayer", "BottomLayer", 2.0, 0.75, 12.0, "ok", "Within budget"
+        ),
+    ]
+    report_data.impedance_rows = [
+        ImpedanceTableRow(
+            net="CLK_100M",
+            layer="TopLayer",
+            topology="microstrip",
+            width_mm=0.20,
+            z0_ohm=50.5,
+            target_z0_ohm=50.0,
+            deviation_pct=1.0,
+            length_mm=30.0,
+            delay_ps=180.0,
+            passed=True,
+        ),
+        ImpedanceTableRow(
+            net="DDR_DQ0",
+            layer="BottomLayer",
+            topology="cpwg",
+            width_mm=0.12,
+            z0_ohm=60.0,
+            target_z0_ohm=50.0,
+            deviation_pct=20.0,
+            length_mm=20.0,
+            delay_ps=110.0,
+            passed=False,
+        ),
+    ]
+    report_data.diff_pair_rows = [
+        DiffPairTableRow(
+            pair_name="USB_D",
+            pos_net="USB_DP",
+            neg_net="USB_DM",
+            layer="TopLayer",
+            width_mm=0.15,
+            gap_mm=0.15,
+            z_diff_ohm=90.5,
+            target_z_diff_ohm=90.0,
+            deviation_pct=0.6,
+            length_skew_mm=0.1,
+            delay_skew_ps=0.6,
+            passed=True,
+        ),
+    ]
+
+    report_path = tmp_path / "full_ux.html"
+    render_interactive_html_report(report_data, out_path=report_path)
+
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch(
+            executable_path=str(chrome),
+            headless=True,
+            args=["--no-sandbox"],
+        )
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        page.goto(report_path.as_uri(), wait_until="load")
+        expect = playwright.expect
+
+        # 1. Hover readout populates, then resets immediately on mode & layer switch
+        box = page.locator("#heatmap-canvas").bounding_box()
+        assert box is not None
+        page.mouse.move(box["x"] + box["width"] * 0.5, box["y"] + box["height"] * 0.5)
+        page.wait_for_timeout(100)
+        assert page.locator("#ro-val").inner_text().endswith(" mV")
+        assert page.locator("#ro-x").inner_text() != "-"
+
+        # Switch mode to temp_rise_c -> readout resets to "-"
+        page.locator("#mode-tabs button.tab-btn").nth(2).click()
+        expect(page.locator("#ro-mode")).to_have_text("温升 ΔT")
+        assert page.locator("#ro-x").inner_text() == "-"
+        assert page.locator("#ro-y").inner_text() == "-"
+        assert page.locator("#ro-val").inner_text() == "-"
+
+        # Hover again -> shows °C, then switch layer -> resets to "-"
+        page.mouse.move(box["x"] + box["width"] * 0.4, box["y"] + box["height"] * 0.4)
+        page.wait_for_timeout(100)
+        assert page.locator("#ro-val").inner_text().endswith(" °C")
+
+        page.locator("#layer-tabs button.tab-btn").nth(1).click()
+        expect(page.locator("#ro-layer")).to_have_text("BottomLayer")
+        assert page.locator("#ro-x").inner_text() == "-"
+        assert page.locator("#ro-y").inner_text() == "-"
+        assert page.locator("#ro-val").inner_text() == "-"
+
+        # locateOnCanvas, keyboard pan, and dblclick still update readout
+        page.locator("#hotspots-table tbody tr.locatable").first.click()
+        assert page.locator("#ro-x").inner_text() != "-"
+        assert page.locator("#ro-val").inner_text().endswith(" mV")
+
+        page.locator("#heatmap-canvas").focus()
+        page.keyboard.press("ArrowRight")
+        assert page.locator("#ro-val").inner_text().endswith(" mV")
+        page.locator("#heatmap-canvas").dblclick()
+        assert page.locator("#ro-val").inner_text().endswith(" mV")
+
+        # 2. Return-path splits mode legend & #tog-splits auto-enable & hidden notice
+        assert page.locator("#scalar-legend").is_visible() is True
+        assert page.locator("#split-legend").is_visible() is False
+
+        # Uncheck #tog-splits first, then select return_path_splits mode
+        page.locator("#tog-splits").uncheck()
+        assert page.locator("#tog-splits").is_checked() is False
+        page.locator("#mode-tabs button.tab-btn").nth(3).click()
+        expect(page.locator("#ro-mode")).to_have_text("回流跨分割")
+        assert page.locator("#tog-splits").is_checked() is True
+        assert page.locator("#scalar-legend").is_visible() is False
+        assert page.locator("#split-legend").is_visible() is True
+        assert page.locator("#split-count").inner_text() == "1 处"
+        assert page.locator("#cb-unit").inner_text() != "mm"
+
+        # Unchecking #tog-splits in return_path_splits shows notice in #ro-note and on canvas
+        before_data_url = page.evaluate("document.getElementById('heatmap-canvas').toDataURL()")
+        page.locator("#tog-splits").uncheck()
+        page.wait_for_timeout(100)
+        assert "已隐藏跨分割标记" in page.locator("#ro-note").inner_text()
+        canvas_label = page.locator("#heatmap-canvas").get_attribute("aria-label") or ""
+        assert "已隐藏跨分割标记" in canvas_label
+        after_data_url = page.evaluate("document.getElementById('heatmap-canvas').toDataURL()")
+        assert after_data_url != before_data_url
+
+        # Switching back to scalar mode restores colorbar and hides discrete split legend
+        page.locator("#mode-tabs button.tab-btn").nth(0).click()
+        expect(page.locator("#ro-mode")).to_have_text("直流压降")
+        assert page.locator("#scalar-legend").is_visible() is True
+        assert page.locator("#split-legend").is_visible() is False
+
+        # 3. Zero-match filter empty state & reset button across all 5 tables
+        table_ids = [
+            "hotspots-table",
+            "device-junction-table",
+            "via-assessment-table",
+            "si-impedance-table",
+            "si-diffpair-table",
+        ]
+        for tid in table_ids:
+            bar = page.locator(f'[data-filter-table="{tid}"]')
+            search = bar.locator("input.table-search")
+            count_el = bar.locator("[data-filter-count]")
+            initial_count = count_el.inner_text()
+            search.fill("___NO_SUCH_MATCH___")
+            assert count_el.inner_text().startswith("0 / ")
+            empty_row = page.locator(f"#{tid} tbody tr.filter-empty-row")
+            assert empty_row.is_visible() is True
+            reset_btn = empty_row.locator("button.filter-reset-btn")
+            assert reset_btn.inner_text() == "清除筛选"
+            reset_btn.click()
+            assert empty_row.is_visible() is False
+            assert count_el.inner_text() == initial_count
+
+        # Fail-only on an all-pass table shows empty state and reset clears checkbox
+        dj_bar = page.locator('[data-filter-table="device-junction-table"]')
+        dj_fail = dj_bar.locator("input[data-fail-only]")
+        dj_fail.check()
+        dj_empty = page.locator("#device-junction-table tbody tr.filter-empty-row")
+        assert dj_empty.is_visible() is True
+        dj_empty.locator("button.filter-reset-btn").click()
+        assert dj_fail.is_checked() is False
+        assert dj_empty.is_visible() is False
+
+        # Sortable SI table ignores tr.filter-empty-row and keeps it at the end of tbody
+        si_bar = page.locator('[data-filter-table="si-impedance-table"]')
+        si_bar.locator("input.table-search").fill("___NO_SUCH_MATCH___")
+        si_empty = page.locator("#si-impedance-table tbody tr.filter-empty-row")
+        assert si_empty.is_visible() is True
+        page.locator("#si-impedance-table th[data-sort]").nth(0).locator("button").click()
+        last_is_empty = page.evaluate(
+            "document.querySelector('#si-impedance-table tbody').lastElementChild"
+            ".classList.contains('filter-empty-row')"
+        )
+        assert last_is_empty is True
+
+        # Verify :focus-visible outline on .filter-reset-btn in both dark and light themes
+        for theme in ("dark", "light"):
+            if theme == "light":
+                page.locator("#btn-theme-toggle").click()
+            # Trigger keyboard modality so Chromium matches :focus-visible on button
+            page.locator("#si-impedance-table th[data-sort]").last.locator("button").focus()
+            page.keyboard.press("Tab")
+            assert page.evaluate("document.activeElement?.classList.contains('filter-reset-btn')")
+            outline_style = page.evaluate("getComputedStyle(document.activeElement).outlineStyle")
+            outline_width = page.evaluate("getComputedStyle(document.activeElement).outlineWidth")
+            assert outline_style != "none"
+            assert outline_width != "0px"
+
+        si_empty.locator("button.filter-reset-btn").click()
+        assert si_empty.is_visible() is False
+        first_net = page.locator("#si-impedance-table tbody tr td").first.inner_text()
+        assert first_net == "CLK_100M"
 
         browser.close()

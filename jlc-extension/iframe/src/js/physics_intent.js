@@ -382,6 +382,11 @@
             theta_ja_c_per_w: numOrNull(d.theta_ja_c_per_w),
             theta_jb_c_per_w: numOrNull(d.theta_jb_c_per_w),
             theta_jc_c_per_w: numOrNull(d.theta_jc_c_per_w),
+            theta_jc_bottom_c_per_w: numOrNull(d.theta_jc_bottom_c_per_w),
+            psi_jt_c_per_w: numOrNull(d.psi_jt_c_per_w),
+            psi_jb_c_per_w: numOrNull(d.psi_jb_c_per_w),
+            interconnect_mode: (d.interconnect_mode === 'auto' || d.interconnect_mode === 'legacy_2r') ? d.interconnect_mode : '',
+            interconnect: (d.interconnect && typeof d.interconnect === 'object') ? Object.assign({}, d.interconnect) : null,
             heatsink_rth_c_per_w: numOrNull(d.heatsink_rth_c_per_w),
             heatsink_fin_density_per_cm: numOrNull(d.heatsink_fin_density_per_cm),
             heatsink_conductivity_w_per_mk: numOrNull(d.heatsink_conductivity_w_per_mk),
@@ -469,14 +474,32 @@
       const spec = {};
       if (Number.isFinite(pw) && pw >= 0) spec.dissipation_w = pw;
       const automaticModel = ['datasheet_catalog','package_template','template_estimate'].includes(d.thermal_source);
-      if (automaticModel && !d.heatsink_rth_c_per_w && !d.pad_heat_only) {
+      const hasInterconnectOverride = Boolean(
+        d.interconnect_mode === 'legacy_2r' ||
+        d.interconnect_mode === 'auto' ||
+        (d.interconnect && typeof d.interconnect === 'object' && Object.keys(d.interconnect).length > 0) ||
+        d.theta_jc_bottom_c_per_w != null ||
+        d.psi_jt_c_per_w != null ||
+        d.psi_jb_c_per_w != null
+      );
+      if (automaticModel && !d.heatsink_rth_c_per_w && !d.pad_heat_only && !hasInterconnectOverride) {
         if (pw === 0 && state.intentDirty) devThermalOverrides[ref] = spec;
         continue;
       }
-      for (const nk of ['theta_ja_c_per_w', 'theta_jb_c_per_w', 'theta_jc_c_per_w', 'heatsink_rth_c_per_w', 'tj_max_c']) {
+      for (const nk of ['theta_ja_c_per_w', 'theta_jb_c_per_w', 'theta_jc_c_per_w', 'theta_jc_bottom_c_per_w', 'psi_jt_c_per_w', 'psi_jb_c_per_w', 'heatsink_rth_c_per_w', 'tj_max_c']) {
         if (d[nk] != null && d[nk] !== '' && Number.isFinite(Number(d[nk])) && Number(d[nk]) > 0) {
           spec[nk] = Number(d[nk]);
         }
+      }
+      if (d.interconnect_mode === 'auto' || d.interconnect_mode === 'legacy_2r') {
+        spec.interconnect_mode = d.interconnect_mode;
+      }
+      if (d.interconnect && typeof d.interconnect === 'object') {
+        const cleanIc = {};
+        for (const [ik, iv] of Object.entries(d.interconnect)) {
+          if (iv != null && iv !== '') cleanIc[ik] = iv;
+        }
+        if (Object.keys(cleanIc).length > 0) spec.interconnect = cleanIc;
       }
       if (d.package_family && String(d.package_family).trim()) spec.package_family = String(d.package_family).trim();
       if (d.layer && String(d.layer).trim()) spec.layer = String(d.layer).trim();
@@ -750,10 +773,24 @@
         delete out._autoEstimatedPower;
         delete out._thermalTrial;
         if (out.confirmed) delete out.estimated_dissipation_w;
-        for (const nk of ['theta_ja_c_per_w', 'theta_jb_c_per_w', 'theta_jc_c_per_w', 'heatsink_rth_c_per_w',
+        for (const nk of ['theta_ja_c_per_w', 'theta_jb_c_per_w', 'theta_jc_c_per_w', 'theta_jc_bottom_c_per_w',
+            'psi_jt_c_per_w', 'psi_jb_c_per_w', 'heatsink_rth_c_per_w',
             'heatsink_fin_density_per_cm', 'heatsink_conductivity_w_per_mk', 'heatsink_fin_height_mm', 'tj_max_c']) {
           if (out[nk] != null && out[nk] !== '' && Number.isFinite(Number(out[nk]))) out[nk] = Number(out[nk]);
           else delete out[nk];
+        }
+        if (out.interconnect_mode !== 'auto' && out.interconnect_mode !== 'legacy_2r') {
+          delete out.interconnect_mode;
+        }
+        if (out.interconnect && typeof out.interconnect === 'object') {
+          const cleanIc = {};
+          for (const [ik, iv] of Object.entries(out.interconnect)) {
+            if (iv != null && iv !== '') cleanIc[ik] = iv;
+          }
+          if (Object.keys(cleanIc).length > 0) out.interconnect = cleanIc;
+          else delete out.interconnect;
+        } else {
+          delete out.interconnect;
         }
         if (out.thermal_model_source && String(out.thermal_model_source).trim()) {
           const basisStr = String(out.thermal_model_source).trim();
@@ -1287,7 +1324,14 @@
           '<div style="display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;padding:4px 0;">' +
             presetBarHtml +
             '<label class="field-group"><span>θJB</span><input type="number" step="0.5" min="0" class="mini-num dev-2r-num" data-idx="' + idx + '" data-k="theta_jb_c_per_w" value="' + escapeHtml(d.theta_jb_c_per_w != null ? String(d.theta_jb_c_per_w) : '') + '" placeholder="°C/W" /></label>' +
-            '<label class="field-group"><span>θJC</span><input type="number" step="0.5" min="0" class="mini-num dev-2r-num" data-idx="' + idx + '" data-k="theta_jc_c_per_w" value="' + escapeHtml(d.theta_jc_c_per_w != null ? String(d.theta_jc_c_per_w) : '') + '" placeholder="°C/W" /></label>' +
+            '<label class="field-group"><span>θJC顶</span><input type="number" step="0.5" min="0" class="mini-num dev-2r-num" data-idx="' + idx + '" data-k="theta_jc_c_per_w" value="' + escapeHtml(d.theta_jc_c_per_w != null ? String(d.theta_jc_c_per_w) : '') + '" placeholder="°C/W" /></label>' +
+            '<label class="field-group"><span>θJC底</span><input type="number" step="0.5" min="0" class="mini-num dev-2r-num" data-idx="' + idx + '" data-k="theta_jc_bottom_c_per_w" value="' + escapeHtml(d.theta_jc_bottom_c_per_w != null ? String(d.theta_jc_bottom_c_per_w) : '') + '" placeholder="°C/W" /></label>' +
+            '<label class="field-group"><span>ΨJT</span><input type="number" step="0.1" min="0" class="mini-num dev-2r-num" data-idx="' + idx + '" data-k="psi_jt_c_per_w" value="' + escapeHtml(d.psi_jt_c_per_w != null ? String(d.psi_jt_c_per_w) : '') + '" placeholder="°C/W" /></label>' +
+            '<label class="field-group"><span>ΨJB</span><input type="number" step="0.5" min="0" class="mini-num dev-2r-num" data-idx="' + idx + '" data-k="psi_jb_c_per_w" value="' + escapeHtml(d.psi_jb_c_per_w != null ? String(d.psi_jb_c_per_w) : '') + '" placeholder="°C/W" /></label>' +
+            '<label class="field-group"><span>互连模式</span><select class="mini-txt dev-2r-sel" data-idx="' + idx + '" data-k="interconnect_mode"><option value=""' + (!d.interconnect_mode ? ' selected' : '') + '>自动多节点</option><option value="legacy_2r"' + (d.interconnect_mode === 'legacy_2r' ? ' selected' : '') + '>传统 2R</option></select></label>' +
+            '<label class="field-group"><span>空洞率</span><input type="number" step="0.05" min="0" max="1" class="mini-num dev-ic-num" data-idx="' + idx + '" data-ic="void_fraction" value="' + escapeHtml(d.interconnect?.void_fraction != null ? String(d.interconnect.void_fraction) : '') + '" placeholder="0~1" /></label>' +
+            '<label class="field-group"><span>钢网覆盖</span><input type="number" step="0.05" min="0.05" max="1" class="mini-num dev-ic-num" data-idx="' + idx + '" data-ic="stencil_coverage" value="' + escapeHtml(d.interconnect?.stencil_coverage != null ? String(d.interconnect.stencil_coverage) : '') + '" placeholder="0.75" /></label>' +
+            '<label class="field-group"><span>引线合金</span><select class="mini-txt dev-ic-sel" data-idx="' + idx + '" data-ic="leadframe_alloy"><option value=""' + (!d.interconnect?.leadframe_alloy ? ' selected' : '') + '>默认铜</option><option value="copper"' + (d.interconnect?.leadframe_alloy === 'copper' ? ' selected' : '') + '>铜</option><option value="alloy42"' + (d.interconnect?.leadframe_alloy === 'alloy42' ? ' selected' : '') + '>42合金</option></select></label>' +
             '<label class="field-group"><span>散热片Rth</span><input type="number" step="0.5" min="0" class="mini-num dev-2r-num" data-idx="' + idx + '" data-k="heatsink_rth_c_per_w" value="' + escapeHtml(d.heatsink_rth_c_per_w != null ? String(d.heatsink_rth_c_per_w) : '') + '" placeholder="°C/W" /></label>' +
             '<label class="field-group"><span>Tj_max</span><input type="number" step="5" min="25" max="200" class="mini-num dev-2r-num" data-idx="' + idx + '" data-k="tj_max_c" value="' + escapeHtml(d.tj_max_c != null ? String(d.tj_max_c) : '') + '" placeholder="°C" /></label>' +
             '<label class="field-group"><span>封装族</span><input type="text" class="mini-txt dev-2r-txt" data-idx="' + idx + '" data-k="package_family" value="' + escapeHtml(d.package_family || '') + '" placeholder="QFN/SOIC" /></label>' +
@@ -1403,6 +1447,48 @@
         const k = inp.getAttribute('data-k');
         if (!k) return;
         if (!updateDevicePowerRow(idx, (row) => { row[k] = inp.value.trim(); })) return;
+        markDeviceThermalDirty(false);
+      });
+    });
+    /** @type {NodeListOf<HTMLSelectElement>} */ (bodyEl.querySelectorAll('.dev-2r-sel')).forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const idx = Number(sel.getAttribute('data-idx'));
+        const k = sel.getAttribute('data-k');
+        if (!k) return;
+        if (!updateDevicePowerRow(idx, (row) => { row[k] = sel.value || ''; })) return;
+        markDeviceThermalDirty(false);
+      });
+    });
+    /** @type {NodeListOf<HTMLInputElement>} */ (bodyEl.querySelectorAll('.dev-ic-num')).forEach((inp) => {
+      inp.addEventListener('change', () => {
+        const idx = Number(inp.getAttribute('data-idx'));
+        const icKey = inp.getAttribute('data-ic');
+        if (!icKey) return;
+        const raw = inp.value.trim();
+        const numVal = parseFloat(raw);
+        if (!updateDevicePowerRow(idx, (dev) => {
+          const ic = Object.assign({}, dev.interconnect || {});
+          if (raw !== '' && Number.isFinite(numVal) && numVal >= 0 && numVal <= 1 && (icKey !== 'stencil_coverage' || numVal > 0)) {
+            ic[icKey] = numVal;
+          } else {
+            delete ic[icKey];
+          }
+          dev.interconnect = Object.keys(ic).length > 0 ? ic : null;
+        })) return;
+        markDeviceThermalDirty(false);
+      });
+    });
+    /** @type {NodeListOf<HTMLSelectElement>} */ (bodyEl.querySelectorAll('.dev-ic-sel')).forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const idx = Number(sel.getAttribute('data-idx'));
+        const icKey = sel.getAttribute('data-ic');
+        if (!icKey) return;
+        if (!updateDevicePowerRow(idx, (dev) => {
+          const ic = Object.assign({}, dev.interconnect || {});
+          if (sel.value === 'copper' || sel.value === 'alloy42') ic[icKey] = sel.value;
+          else delete ic[icKey];
+          dev.interconnect = Object.keys(ic).length > 0 ? ic : null;
+        })) return;
         markDeviceThermalDirty(false);
       });
     });

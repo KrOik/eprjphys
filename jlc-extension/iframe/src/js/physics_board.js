@@ -1768,16 +1768,10 @@
         d.showBanner('引擎未连接，请先启动或连接求解器引擎后再体验示例板。', 'warn', {
           recovery: 'engine',
           actionLabel: '打开引擎状态',
-          onAction: () => {
-            if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
-              EngineController.open({ expandSetup: true });
-            }
-          },
+          onAction: openEngineSetup,
         });
       }
-      if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
-        EngineController.open({ expandSetup: true });
-      }
+      openEngineSetup();
       return null;
     }
     const autoAnalyze = o.autoAnalyze !== undefined ? Boolean(o.autoAnalyze) : true;
@@ -1786,6 +1780,12 @@
     } catch (err) {
       d.showErrorBanner(err, '打开示例板失败');
       return null;
+    }
+  }
+
+  function openEngineSetup() {
+    if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+      EngineController.open({ expandSetup: true });
     }
   }
 
@@ -1808,6 +1808,31 @@
           '不支持的文件格式「' + (fileName || '未命名文件') + '」，请导入 .kicad_pcb / .epro2 / .epcb2 / .epru / .eprj3 文件。',
           'warn',
           { title: '文件格式不支持' },
+        );
+      }
+      return null;
+    }
+    if (!st.connected) {
+      if (st.offlineDemo) {
+        promptConnectEngineForLiveAction('导入本地 PCB 文件');
+        return null;
+      }
+      if (typeof d.showBanner === 'function') {
+        d.showBanner(
+          '导入本地 PCB 文件需先连接本地计算引擎，请启动服务或检查引擎地址；也可先离线体验示例板。',
+          'warn',
+          {
+            recovery: 'engine',
+            actionLabel: '打开引擎状态',
+            onAction: openEngineSetup,
+            secondaryActionLabel: '体验示例板',
+            onSecondaryAction: () => {
+              const demoFn = resolveDeps().handleOpenBuiltinDemo;
+              if (typeof demoFn === 'function') {
+                void demoFn({ autoAnalyze: true });
+              }
+            },
+          },
         );
       }
       return null;
@@ -1887,7 +1912,20 @@
       return false;
     }
 
+    function syncDropOverlayText() {
+      if (!overlay) return;
+      const connected = Boolean(resolveDeps().state.connected);
+      overlay.classList.toggle('is-offline', !connected);
+      const titleEl = overlay.querySelector('.eds-board-drop-overlay-title');
+      if (titleEl) {
+        titleEl.textContent = connected
+          ? '释放以导入 PCB 文件'
+          : '引擎未连接 · 释放后将显示连接指引或离线示例板';
+      }
+    }
+
     function setDragActive(active) {
+      if (active) syncDropOverlayText();
       hostEl.classList.toggle('is-board-drag-over', Boolean(active));
     }
 

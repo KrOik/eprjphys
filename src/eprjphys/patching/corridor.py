@@ -19,6 +19,15 @@ from eprjphys.core.net_classification import are_same_assigned_net
 from eprjphys.patching.line_edits import BIND_MM, Route, same_line
 from eprjphys.solvers.stitch_coverage import pad_shape
 
+__all__ = [
+    "Feature",
+    "Limits",
+    "Scene",
+    "Window",
+    "on_layer",
+    "region",
+]
+
 
 @dataclass(frozen=True, slots=True)
 class Limits:
@@ -136,12 +145,12 @@ class Window:
         return found[0]
 
 
-def _region(exterior, holes=()):
+def region(exterior, holes=()):
     poly = Polygon(exterior, holes)
     return poly if poly.is_valid else shp.make_valid(poly)
 
 
-def _on_layer(layer, name):
+def on_layer(layer, name):
     normalized = name.strip().lower().replace("-", "").replace(" ", "")
     return layer == name or normalized in {"all", "*", "multilayer", "alllayers"}
 
@@ -155,40 +164,40 @@ class Scene:
         self.layers = [layer.name for layer in board.copper_layers()]
         self.outline = None
         if board.outline:
-            self.outline = _region(board.outline.exterior_mm, board.outline.cutouts_mm)
+            self.outline = region(board.outline.exterior_mm, board.outline.cutouts_mm)
             shp.prepare(self.outline)
         self._layers = {}
 
     def _features(self, layer):
         b = self.board
         for k in b.keepouts:
-            if k.blocks_tracks and _on_layer(layer, k.layer):
-                yield Feature(_region(k.exterior_mm), "", kind="keepout")
+            if k.blocks_tracks and on_layer(layer, k.layer):
+                yield Feature(region(k.exterior_mm), "", kind="keepout")
         for i, t in enumerate(b.traces):
             if layer == t.layer:
                 yield Feature(
                     LineString((t.start_mm, t.end_mm)), t.net, t.width_mm / 2, trace_index=i
                 )
         for p in b.polygons:
-            if _on_layer(layer, p.layer):
-                yield Feature(_region(p.exterior_mm, p.holes_mm), p.net)
+            if on_layer(layer, p.layer):
+                yield Feature(region(p.exterior_mm, p.holes_mm), p.net)
         for p in b.pads:
             if p.drill_mm > 0 or p.drill_outline_mm:
                 net = p.net if p.plated else ""
                 if len(p.drill_outline_mm) >= 3:
-                    yield Feature(_region(p.drill_outline_mm), net, kind="hole")
+                    yield Feature(region(p.drill_outline_mm), net, kind="hole")
                 else:
                     yield Feature(Point(p.x_mm, p.y_mm), net, p.drill_mm / 2, "hole")
             if p.copper_polygons:
                 # An explicitly modelled pad stack takes precedence over the
                 # footprint layer. Use a global outline for a plated through
                 # pad exported with just one shape and no layer-specific stack.
-                polys = [poly for poly in p.copper_polygons if _on_layer(layer, poly.layer)]
+                polys = [poly for poly in p.copper_polygons if on_layer(layer, poly.layer)]
                 if not polys and p.plated and p.drill_mm > 0 and len(p.copper_polygons) == 1:
                     polys = p.copper_polygons
                 for poly in polys:
-                    yield Feature(_region(poly.exterior_mm, poly.holes_mm), p.net, kind="pad")
-            elif (p.plated and p.drill_mm > 0 or _on_layer(layer, p.layer)) and (
+                    yield Feature(region(poly.exterior_mm, poly.holes_mm), p.net, kind="pad")
+            elif (p.plated and p.drill_mm > 0 or on_layer(layer, p.layer)) and (
                 p.width_mm > 0 and p.height_mm > 0
             ):
                 yield Feature(pad_shape(p), p.net, kind="pad")
