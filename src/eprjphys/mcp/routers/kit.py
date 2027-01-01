@@ -73,7 +73,7 @@ def handle_kit_artifact(req: KitArtifactRequest, runtime: McpRuntimeContext) -> 
     read_only=True,
 )
 def handle_kit_tools(req: KitToolsRequest, runtime: McpRuntimeContext) -> dict[str, Any]:
-    result = list_tools(runtime, query=req.query)
+    result = list_tools(runtime, query=req.query, limit=req.limit, offset=req.offset)
     # Keep the route inline even when the selected schema needs artifact paging.
     matches = result.get("matches", [])
     if len(matches) == 1 and "input_schema" in matches[0]:
