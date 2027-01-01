@@ -68,25 +68,17 @@ it('clears the count after following a cross-tab result or changing tab', () => 
   expect(find('[data-rule-count]').textContent).toBe('');
 });
 
-it('opens Rules modal cleanly and hides PCB profile/unit header rows on 画布交互 tab', () => {
+it('opens Rules modal cleanly and switches engineering tabs without error', () => {
   const { find, byId, api } = rules();
   expect(() => api.openDesignRulesModal()).not.toThrow();
   expect(byId('rulesProfileName')).not.toBeNull();
   expect(byId('rulesProfileName').value).toBe('常规 1oz');
   expect(byId('rulesUnitSelect')).not.toBeNull();
+  expect(find('[data-ruletab="canvas"]')).toBeNull();
 
-  // Switch to 画布交互 tab (canvas_mouse) and reopen modal while on it (guards null rulerUnitSel.addEventListener)
-  expect(() => find('[data-ruletab="canvas"]').click()).not.toThrow();
-  expect(byId('rulesProfileName')).toBeNull();
-  expect(byId('rulesUnitSelect')).toBeNull();
-  expect(byId('rulesRulerUnitSelect')).toBeNull();
-  expect(byId('rulesEditorPane').textContent).toContain('画布交互与快捷键');
-  expect(() => api.openDesignRulesModal()).not.toThrow();
-  expect(byId('rulesProfileName')).toBeNull();
-
-  // Switch back to 电源完整性 tab
+  expect(() => find('[data-ruletab="signal"]').click()).not.toThrow();
+  expect(byId('rulesProfileName')).not.toBeNull();
   expect(() => find('[data-ruletab="power"]').click()).not.toThrow();
   expect(byId('rulesProfileName')).not.toBeNull();
   expect(byId('rulesUnitSelect')).not.toBeNull();
-  expect(byId('rulesRulerUnitSelect')).not.toBeNull();
 });

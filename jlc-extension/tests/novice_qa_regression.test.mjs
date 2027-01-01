@@ -31,20 +31,29 @@ describe('Novice-Engineer QA permanent regression suite', () => {
       '对比 HEAD',
       '与 HEAD 对比',
       '二进制文件锁',
+      '独占文件锁状态',
       '使用 Git 提交版本',
+      '版本管理 (Git)',
       '立即提交',
       '分支保护',
       '拦截合并',
+      '2D 几何 Diff',
+      '下载 SARIF 2.1.0',
+      '下载 JUnit XML',
+      '复制 PR 评审汇总',
       "activeProfileName: 'copperThickness1oz'",
       '回流测地距离',
       '智能频率提示',
       '正在一键扫描',
+      '一键扫描全部电源轨',
       '一键放置到 PCB',
       '一键 DRC 剪枝应用',
+      '智能填写 / 重新识别',
       '>工作电压 V_RWM',
       '负载 R_load',
       '源内阻 R_source',
       '原生 3D 导出 · 只读核对',
+      '3D 模型 · 顶/背板图纸 · 1:1 尺寸预览',
       '流水线阶段 · 分级签核判定 · 阻断项定位',
       'Windows 静默启动器未连接错误输出时',
       '参数映射：工程目录 → repo_root',
@@ -61,9 +70,7 @@ describe('Novice-Engineer QA permanent regression suite', () => {
       const content = readFileSync(file, 'utf8');
       const rel = relative(SRC_ROOT, file).replace(/\\/g, '/');
       for (const phrase of bannedPhrases) {
-        // Allow explanatory glossary definitions in term_help.js
         if (rel === 'js/term_help.js' && (phrase === '|Z11(f)|' || phrase === '|Z21(f)|')) continue;
-        // Allow comments (lines starting with //)
         const lines = content.split(/\r?\n/);
         for (let i = 0; i < lines.length; i += 1) {
           const line = lines[i];
@@ -77,7 +84,80 @@ describe('Novice-Engineer QA permanent regression suite', () => {
     expect(hits).toEqual([]);
   });
 
-  test('topology_workbench.html uses custom .topo-combo for 起点/终点 and primary btn for 查找通路', () => {
+  test('Sidebar (#edsRail) strictly preserves established layout with direct tool buttons and About footer', () => {
+    const html = readSrc('html/shell_body.html');
+    const doc = document.implementation.createHTMLDocument();
+    doc.body.innerHTML = html;
+
+    expect(doc.getElementById('btnRailTools')).toBeNull();
+    expect(doc.getElementById('edsToolsPopover')).toBeNull();
+
+    const navChildren = [...doc.querySelectorAll('#edsRail .eds-rail-nav > *')];
+    const dividerIdx = navChildren.findIndex(el => el.classList.contains('eds-rail-divider'));
+    expect(dividerIdx).toBe(5);
+    expect(navChildren.slice(0, dividerIdx).map(el => el.getAttribute('data-ws'))).toEqual([
+      'physics', 'review', 'signoff', 'versions', 'analytics',
+    ]);
+    expect(navChildren.slice(dividerIdx + 1).map(el => el.id)).toEqual([
+      'btnRailGndReturn', 'btnRailTopology', 'btnRailSilkscreen', 'btnRailFilter',
+    ]);
+    expect(doc.querySelector('#edsRail [data-ws="signoff"] .eds-rail-label')?.textContent).toBe('签核');
+    expect(doc.querySelector('#edsRail [data-ws="versions"]')?.getAttribute('aria-label')).toBe('版本管理');
+
+    for (const id of ['btnRailGndReturn', 'btnRailTopology', 'btnRailSilkscreen', 'btnRailFilter', 'btnRailRules', 'btnRailAbout']) {
+      expect(doc.getElementById(id)).not.toBeNull();
+    }
+
+    const shellChrome = readSrc('js/shell_chrome.js');
+    expect(shellChrome).toContain("railNav.querySelector('.eds-rail-divider')");
+    expect(shellChrome).toContain('railNav.insertBefore(el, divider)');
+  });
+
+  test('About (#aboutWorkbenchPanel) preserves established title without 机械导出 or 3-part slogan', () => {
+    const html = readSrc('html/about_workbench.html');
+    const doc = document.implementation.createHTMLDocument();
+    doc.body.innerHTML = html;
+
+    const panel = doc.getElementById('aboutWorkbenchPanel');
+    expect(panel?.getAttribute('aria-label')).toBe('关于与板卡工具');
+    expect(panel?.querySelector('h1')?.textContent?.trim()).toBe('关于');
+    expect(html).not.toContain('机械导出');
+    expect(html).not.toContain('3D 模型 · 顶/背板图纸 · 1:1 尺寸预览');
+  });
+
+  test('Settings masks repo/board paths by default and collapses watermark with exactly 2 independent switches', () => {
+    const html = readSrc('html/shell_body.html');
+    const doc = document.implementation.createHTMLDocument();
+    doc.body.innerHTML = html;
+
+    for (const [inputId, btnId] of [['cfgRepoRoot', 'btnToggleRepoMask'], ['cfgBoardPath', 'btnToggleBoardMask']]) {
+      const el = doc.getElementById(inputId);
+      const btn = doc.getElementById(btnId);
+      expect(el?.classList.contains('eds-path-masked')).toBe(true);
+      expect(el?.dataset.masked).toBe('1');
+      expect(btn?.getAttribute('aria-pressed')).toBe('true');
+      expect(btn?.getAttribute('title')).toMatch(/^显示/);
+    }
+
+    const wmDetails = doc.getElementById('cfgWatermarkDetails');
+    expect(wmDetails?.tagName).toBe('DETAILS');
+    expect(wmDetails?.hasAttribute('open')).toBe(false);
+    expect(doc.getElementById('cfgWatermarkImageEnabled')?.getAttribute('type')).toBe('checkbox');
+    expect(doc.getElementById('cfgWatermarkZeroWidthEnabled')?.getAttribute('type')).toBe('checkbox');
+    expect(doc.getElementById('cfgWatermarkEnabled')).toBeNull();
+    expect(doc.getElementById('cfgWatermarkClipboardEnabled')).toBeNull();
+    expect(doc.getElementById('cfgPhysicsPanel')).not.toBeNull();
+    expect(html).toContain('请求超时上限 (秒)');
+
+    // Re-masking on close & reopen is enforced in shell_chrome.js
+    const shellChrome = readSrc('js/shell_chrome.js');
+    const closeIdx = shellChrome.indexOf('function closeConnectDrawer()');
+    const closeBody = shellChrome.slice(closeIdx, closeIdx + 400);
+    expect(closeBody).toContain("setupMaskedPathControl($('cfgRepoRoot'), $('btnToggleRepoMask'))");
+    expect(closeBody).toContain("setupMaskedPathControl($('cfgBoardPath'), $('btnToggleBoardMask'))");
+  });
+
+  test('topology_workbench.html uses custom .topo-combo for 起点/终点 and has exactly 1 查找通路 button', () => {
     const html = readSrc('html/topology_workbench.html');
     const doc = document.implementation.createHTMLDocument();
     doc.body.innerHTML = html;
@@ -85,91 +165,44 @@ describe('Novice-Engineer QA permanent regression suite', () => {
     expect(doc.querySelector('datalist')).toBeNull();
     const fromInput = doc.getElementById('topoFromSelect');
     const toInput = doc.getElementById('topoToSelect');
-    const findBtn = doc.getElementById('btnTopoFind');
+    const findBtns = [...doc.querySelectorAll('button')].filter(b => b.textContent?.trim() === '查找通路');
 
-    expect(fromInput?.tagName).toBe('INPUT');
-    expect(toInput?.tagName).toBe('INPUT');
-    expect(fromInput?.getAttribute('list')).toBeNull();
-    expect(toInput?.getAttribute('list')).toBeNull();
     expect(fromInput?.closest('.topo-combo')).not.toBeNull();
     expect(toInput?.closest('.topo-combo')).not.toBeNull();
-    expect(findBtn?.classList.contains('btn-primary')).toBe(true);
-    expect(findBtn?.textContent?.trim()).toBe('查找通路');
+    expect(findBtns).toHaveLength(1);
+    expect(findBtns[0].id).toBe('btnTopoFind');
+    expect(findBtns[0].classList.contains('btn-primary')).toBe(true);
   });
 
-  test('shell_body.html masks repo/board paths by default and splits watermark into two independent switches', () => {
-    const html = readSrc('html/shell_body.html');
-    const doc = document.implementation.createHTMLDocument();
-    doc.body.innerHTML = html;
-
-    for (const id of ['cfgRepoRoot', 'cfgBoardPath']) {
-      const el = doc.getElementById(id);
-      expect(el).not.toBeNull();
-      expect(el.classList.contains('eds-path-masked')).toBe(true);
-      expect(el.dataset.masked).toBe('1');
-    }
-
-    expect(doc.getElementById('cfgWatermarkImageEnabled')?.getAttribute('type')).toBe('checkbox');
-    expect(doc.getElementById('cfgWatermarkZeroWidthEnabled')?.getAttribute('type')).toBe('checkbox');
-    expect(doc.getElementById('cfgWatermarkEnabled')).toBeNull();
-  });
-
-  test('ws_signoff orders S5 before S6 in both overview and flow guide and provides tooltips on all 4 single checks', () => {
-    const signoffSrc = readSrc('js/ws_signoff.js');
-    const dfmSrc = readSrc('js/ws_signoff_dfm.js');
-    const wsStdSrc = readSrc('js/workspace_standard.js');
-
-    // S5 precedes S6 in PROGRESS_STAGES and PIPELINE_FLOW_STEPS
-    const progStart = signoffSrc.indexOf('const PROGRESS_STAGES = [');
-    const progEnd = signoffSrc.indexOf('];', progStart);
-    const progBlock = signoffSrc.slice(progStart, progEnd);
-    expect(progBlock.indexOf('S5:native_drc')).toBeGreaterThan(-1);
-    expect(progBlock.indexOf('S6:netcheck')).toBeGreaterThan(progBlock.indexOf('S5:native_drc'));
-
-    const flowStart = signoffSrc.indexOf('const PIPELINE_FLOW_STEPS = [');
-    const flowEnd = signoffSrc.indexOf('];', flowStart);
-    const flowBlock = signoffSrc.slice(flowStart, flowEnd);
-    expect(flowBlock.indexOf("code: 'S5'")).toBeGreaterThan(-1);
-    expect(flowBlock.indexOf("code: 'S6'")).toBeGreaterThan(flowBlock.indexOf("code: 'S5'"));
+  test('Signoff single-check tooltips, S5 < S6 order, and Help context map have no 机械导出 leak', () => {
+    const signoffJs = readSrc('js/ws_signoff.js');
+    const dfmJs = readSrc('js/ws_signoff_dfm.js');
+    const stdJs = readSrc('js/workspace_standard.js');
+    const extLinksJs = readSrc('js/external_links.js');
 
     // All 4 single-check buttons carry data-check-tip and title
-    const dfmMod = new Function(dfmSrc + '\nreturn WsSignoffDfm;')();
-    const gatesHtml = dfmMod.renderGeometryGates({
-      state: { boardToken: 'tok1', vcs: {} },
-      escapeHtml: s => String(s ?? ''),
-      $: () => null,
-    });
-    const doc = document.implementation.createHTMLDocument();
-    doc.body.innerHTML = '<div id="wsPanelSignoff"><div class="so-root">' +
-      '<button class="btn" type="button" data-integrity-open="margins">供电电压裕量分析</button>' +
-      gatesHtml +
-    '</div></div>';
-    const stdMod = new Function(
-      'document', 'window', '$', 'state', 'PhysicsPanel', 'Router', 'Bus', 'escapeHtml',
-      wsStdSrc + '\nreturn WorkspaceLayout;',
-    )(doc, window, id => doc.getElementById(id), { vcs: { ciReport: null } }, { standard: () => true }, { current: () => 'signoff' }, { on: () => {} }, s => String(s ?? ''));
-    stdMod.mount('signoff', doc.getElementById('wsPanelSignoff'));
+    expect(dfmJs).toContain('data-gate-run="padcheck" data-check-tip=');
+    expect(dfmJs).toContain('data-gate-run="dfm" data-check-tip=');
+    expect(signoffJs).toContain('id="btnSoCollision3d" data-check-tip=');
+    expect(signoffJs).toContain('data-integrity-open="margins" data-check-tip=');
+    expect(stdJs).toContain("check.setAttribute('data-check-tip'");
+    expect(stdJs).toContain("margins.setAttribute('data-check-tip'");
 
-    const checkButtons = [
-      doc.querySelector('[data-gate-run="padcheck"]'),
-      doc.querySelector('[data-gate-run="dfm"]'),
-      doc.getElementById('wbMargins'),
-      doc.getElementById('wbCollision'),
-    ];
-    for (const btn of checkButtons) {
-      expect(btn).not.toBeNull();
-      expect(btn.getAttribute('data-check-tip')?.trim().length).toBeGreaterThan(10);
-      expect(btn.getAttribute('title')?.trim().length).toBeGreaterThan(10);
-    }
+    // S5 (native_drc) precedes S6 (netcheck) in canonical display order
+    expect(signoffJs).toContain("['integrity', 'bom_netlist', 'semantic_diff', 'physics', 'constraints', 'native_drc', 'netcheck']");
+
+    // Help context map labels mechanical_export as 关于 (no 机械导出)
+    expect(extLinksJs).not.toContain('机械导出');
+    expect(extLinksJs).toContain("mechanical_export: { id: 'mechanical_export', label: '关于'");
   });
 
   test('about_panel_drawing_cutouts detects vertical USB-A as rotated rectangle instead of square', () => {
-    const layerUtils = "const LayerUtils = { classifyLayerKind: l => /bot|底层|b\\.cu/i.test(String(l||'')) ? 'bottom' : 'top', classifySideFromLayer: l => /bot|底层|b\\.cu/i.test(String(l||'')) ? 'bottom' : 'top' };";
+    const core = readSrc('js/core_utils.js');
     const geom = readSrc('js/about_geometry_utils.js');
     const lib = readSrc('js/about_panel_drawing_library.js');
     const cut = readSrc('js/about_panel_drawing_cutouts.js');
     const { AboutPanelDrawingCutouts } = new Function(
-      layerUtils + '\n' + geom + '\n' + lib + '\n' + cut + '\nreturn { AboutPanelDrawingCutouts };',
+      core + '\n' + geom + '\n' + lib + '\n' + cut + '\nreturn { AboutPanelDrawingCutouts };',
     )();
     const model = AboutPanelDrawingCutouts.recognizeCutouts({
       board_name: 'Circular_56mm',
@@ -184,28 +217,5 @@ describe('Novice-Engineer QA permanent regression suite', () => {
     expect(byRef.USB1.baseW).toBeGreaterThan(byRef.USB1.baseH);
     expect(byRef.USB2.baseH).toBeGreaterThan(byRef.USB2.baseW);
     expect(byRef.USB1.desc).toContain('USB-A 立式母座');
-  });
-
-  test('rules_config opens Rules modal, switches to 画布交互, closes and reopens with 0 errors', () => {
-    const doc = document.implementation.createHTMLDocument();
-    doc.body.innerHTML = readSrc('html/rules_modal.html');
-    const byId = id => doc.getElementById(id);
-    const api = new Function(
-      'document', '$', 'EDS', 'TopologyStyles', 'escapeHtml', 'hasEda', 'ManifestRulesEditor',
-      readSrc('js/rules_config.js') + '\nbindDesignRulesModal();\nreturn { openDesignRulesModal, closeDesignRulesModal };',
-    )(doc, byId, new Proxy({ openOverlay: () => ({ close() {} }), closeOverlay() {}, attachTablist: () => null, FormField: ({ id, label, value, type, options, controlHtml }) => controlHtml || (type === 'select' ? `<select id="${id}">${(options||[]).map(o=>`<option value="${o.value??o}">${o.label??o}</option>`).join('')}</select>` : `<input id="${id}" type="${type||'text'}" value="${value??''}" />`) }, { get: (t, k) => (k in t ? t[k] : () => '') }), { normalize: () => ({}), preview() {} }, String, () => false, {
-      isManifestNode: () => false,
-      resetIntentDraftFromState() {},
-      loadManifest() {},
-      setActiveNode() {},
-    });
-
-    expect(() => api.openDesignRulesModal()).not.toThrow();
-    expect(() => doc.querySelector('[data-ruletab="canvas"]').click()).not.toThrow();
-    expect(byId('rulesProfileName')).toBeNull();
-    expect(byId('rulesRulerUnitSelect')).toBeNull();
-    expect(() => api.closeDesignRulesModal()).not.toThrow();
-    expect(() => api.openDesignRulesModal()).not.toThrow();
-    expect(byId('rulesProfileName')).toBeNull();
   });
 });

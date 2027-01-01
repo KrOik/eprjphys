@@ -158,77 +158,51 @@ describe('Unified shell routing, 5-tab rail, and grouped Tools launcher', () => 
     localStorage.clear();
   });
 
-  test('left rail renders exactly 5 core workspace tabs and 2 footer buttons (Rules and Tools)', () => {
+  test('left rail renders 5 core workspace tabs, divider, 4 tool tabs, and 2 footer buttons (Rules and About)', () => {
     createHarness();
-    const navButtons = Array.from(document.querySelectorAll('.eds-rail-nav > .eds-rail-item'));
-    expect(navButtons.map((b) => b.getAttribute('data-ws'))).toEqual([
+    const wsButtons = Array.from(document.querySelectorAll('.eds-rail-nav > .eds-rail-item[data-ws]'));
+    expect(wsButtons.map((b) => b.getAttribute('data-ws'))).toEqual([
       'physics', 'review', 'signoff', 'versions', 'analytics',
     ]);
-    expect(document.querySelector('.eds-rail-divider')).toBeNull();
-    expect(document.getElementById('btnRailGndReturn')).toBeNull();
-    expect(document.getElementById('btnRailTopology')).toBeNull();
-    expect(document.getElementById('btnRailSilkscreen')).toBeNull();
-    expect(document.getElementById('btnRailFilter')).toBeNull();
-    expect(document.getElementById('btnRailAbout')).toBeNull();
+    expect(document.querySelector('.eds-rail-divider')).not.toBeNull();
+    expect(document.getElementById('btnRailGndReturn')).not.toBeNull();
+    expect(document.getElementById('btnRailTopology')).not.toBeNull();
+    expect(document.getElementById('btnRailSilkscreen')).not.toBeNull();
+    expect(document.getElementById('btnRailFilter')).not.toBeNull();
+    expect(document.getElementById('btnRailAbout')).not.toBeNull();
+    expect(document.getElementById('btnRailTools')).toBeNull();
+    expect(document.getElementById('edsToolsPopover')).toBeNull();
 
     const footButtons = Array.from(document.querySelectorAll('.eds-rail-foot > .eds-rail-item'));
-    expect(footButtons.map((b) => b.id)).toEqual(['btnRailRules', 'btnRailTools']);
+    expect(footButtons.map((b) => b.id)).toEqual(['btnRailRules', 'btnRailAbout']);
   });
 
-  test('Tools launcher displays 3 labeled groups, toggles cleanly, and closes on outside click and Escape', () => {
-    createHarness();
-    const btnTools = document.getElementById('btnRailTools');
-    const popover = document.getElementById('edsToolsPopover');
-    expect(popover.hidden).toBe(true);
-    expect(btnTools.getAttribute('aria-expanded')).toBe('false');
+  test('direct rail buttons open standalone workbenches cleanly', () => {
+    const { Router } = createHarness();
+    document.getElementById('btnRailGndReturn').click();
+    expect(Router.current()).toBe('gnd_return');
+    expect(document.getElementById('btnRailGndReturn').classList.contains('active')).toBe(true);
 
-    const groups = Array.from(popover.querySelectorAll('.eds-tools-group')).map((g) => ({
-      label: g.querySelector('.eds-tools-group-label')?.textContent?.trim(),
-      views: Array.from(g.querySelectorAll('[data-tool-view]')).map((el) => el.getAttribute('data-tool-view')),
-    }));
-    expect(groups).toEqual([
-      { label: '分析', views: ['gnd_return', 'topology'] },
-      { label: '交付物', views: ['mechanical_export'] },
-      { label: '实用工具', views: ['silkscreen', 'filter'] },
-    ]);
-
-    // Open via click
-    btnTools.click();
-    expect(popover.hidden).toBe(false);
-    expect(btnTools.getAttribute('aria-expanded')).toBe('true');
-
-    // Close via Escape
-    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    expect(popover.hidden).toBe(true);
-    expect(btnTools.getAttribute('aria-expanded')).toBe('false');
-
-    // Open again and close via outside pointerdown
-    btnTools.click();
-    expect(popover.hidden).toBe(false);
-    document.getElementById('edsMainCol').dispatchEvent(new Event('pointerdown', { bubbles: true }));
-    expect(popover.hidden).toBe(true);
-    expect(btnTools.getAttribute('aria-expanded')).toBe('false');
+    document.getElementById('btnRailTopology').click();
+    expect(Router.current()).toBe('topology');
+    expect(document.getElementById('btnRailTopology').classList.contains('active')).toBe(true);
+    expect(document.getElementById('btnRailGndReturn').classList.contains('active')).toBe(false);
   });
 
-  test('Mechanical Export panel is renamed with export icon and preserves export buttons', () => {
+  test('About panel preserves established title and export buttons', () => {
     const { Router, MechanicalExportWorkbench, AboutWorkbench } = createHarness();
     expect(AboutWorkbench).toBe(MechanicalExportWorkbench);
 
-    const btnTools = document.getElementById('btnRailTools');
-    const popover = document.getElementById('edsToolsPopover');
-    btnTools.click();
-    popover.querySelector('[data-tool-view="mechanical_export"]').click();
+    const btnAbout = document.getElementById('btnRailAbout');
+    btnAbout.click();
 
     expect(Router.current()).toBe('mechanical_export');
-    expect(popover.hidden).toBe(true);
-    expect(btnTools.classList.contains('active')).toBe(true);
-    expect(popover.querySelector('[data-tool-view="mechanical_export"]').classList.contains('active')).toBe(true);
+    expect(btnAbout.classList.contains('active')).toBe(true);
 
     const panel = document.getElementById('aboutWorkbenchPanel');
     expect(panel.hidden).toBe(false);
-    expect(panel.getAttribute('aria-label')).toBe('机械导出');
-    expect(panel.querySelector('.eds-ws-title')?.textContent?.trim()).toBe('机械导出');
-    expect(panel.querySelector('.eds-ws-title svg[data-icon="export"]')).not.toBeNull();
+    expect(panel.getAttribute('aria-label')).toBe('关于与板卡工具');
+    expect(panel.querySelector('.eds-ws-title')?.textContent?.trim()).toBe('关于');
     expect(document.getElementById('btnExport3d')).not.toBeNull();
     expect(document.getElementById('btnOpenPanelModal')).not.toBeNull();
     expect(document.getElementById('btnOpenScalePreview')).not.toBeNull();
@@ -257,11 +231,11 @@ describe('Unified shell routing, 5-tab rail, and grouped Tools launcher', () => 
       if (Router.isFullWidth(view)) {
         expect(activeStandalone).toHaveLength(1);
         expect(document.querySelectorAll('.eds-rail-item[data-ws].active')).toHaveLength(0);
-        expect(document.getElementById('btnRailTools').classList.contains('active')).toBe(true);
+        expect(document.querySelector(`.eds-rail-item[data-rail-view="${view}"]`).classList.contains('active')).toBe(true);
       } else {
         expect(activeStandalone).toHaveLength(0);
         expect(document.querySelectorAll('.eds-rail-item[data-ws].active')).toHaveLength(1);
-        expect(document.getElementById('btnRailTools').classList.contains('active')).toBe(false);
+        expect(document.querySelectorAll('.eds-rail-item[data-rail-view].active')).toHaveLength(0);
       }
 
       const openCount = Object.values(fwStates).filter((s) => s.open).length
@@ -295,13 +269,13 @@ describe('Unified shell routing, 5-tab rail, and grouped Tools launcher', () => 
     }
   });
 
-  test('drag-reorder safely ignores legacy localStorage keys for removed rail buttons', () => {
+  test('drag-reorder preserves core workspace tab order from localStorage', () => {
     createHarness([
       'btnRailGndReturn', 'versions', 'btnRailTopology', 'physics',
       'btnRailSilkscreen', 'analytics', 'btnRailFilter', 'review', 'signoff',
     ]);
-    const navButtons = Array.from(document.querySelectorAll('.eds-rail-nav > .eds-rail-item'));
-    expect(navButtons.map((b) => b.getAttribute('data-ws'))).toEqual([
+    const wsButtons = Array.from(document.querySelectorAll('.eds-rail-nav > .eds-rail-item[data-ws]'));
+    expect(wsButtons.map((b) => b.getAttribute('data-ws'))).toEqual([
       'versions', 'physics', 'analytics', 'review', 'signoff',
     ]);
   });

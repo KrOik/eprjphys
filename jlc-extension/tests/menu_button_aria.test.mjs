@@ -191,62 +191,22 @@ describe('Workbench menus integration (#edsToolsPopover, #stdMenu, #soMoreMenuPo
     vi.stubGlobal('renderHeatmap', vi.fn());
   });
 
-  test('#edsToolsPopover supports keyboard navigation, Escape focus restoration without host Escape leak, and Tab dismissal', async () => {
+  test('direct rail tool buttons activate full-width workbenches without a popover menu', async () => {
     buildFullPanelDom();
     const { Router, bindShellChrome } = await import('panel:menu-button');
 
     Router.register('physics', { title: '物理', mount: vi.fn(), render: vi.fn(), unmount: vi.fn() });
     Router.registerFullWidth('gnd_return', { title: '地回流', bodyClass: 'gnd-standalone-active', activate: vi.fn(), deactivate: vi.fn(), isOpen: () => false });
     Router.registerFullWidth('topology', { title: '拓扑', bodyClass: 'topo-standalone-active', activate: vi.fn(), deactivate: vi.fn(), isOpen: () => false });
-    Router.registerFullWidth('mechanical_export', { title: '机械导出', bodyClass: 'about-standalone-active', activate: vi.fn(), deactivate: vi.fn(), isOpen: () => false });
+    Router.registerFullWidth('mechanical_export', { title: '关于', bodyClass: 'about-standalone-active', activate: vi.fn(), deactivate: vi.fn(), isOpen: () => false });
     Router.registerFullWidth('silkscreen', { title: '丝印', bodyClass: 'silk-standalone-active', activate: vi.fn(), deactivate: vi.fn(), isOpen: () => false });
     Router.registerFullWidth('filter', { title: '滤波', bodyClass: 'flt-standalone-active', activate: vi.fn(), deactivate: vi.fn(), isOpen: () => false });
 
     bindShellChrome();
 
-    const btnTools = document.getElementById('btnRailTools');
-    const popover = document.getElementById('edsToolsPopover');
-    expect(btnTools.getAttribute('aria-haspopup')).toBe('menu');
-    expect(btnTools.getAttribute('aria-controls')).toBe('edsToolsPopover');
-    expect(btnTools.getAttribute('aria-expanded')).toBe('false');
-    assertValidAriaMenuChildren(popover);
-
-    // Open via ArrowDown -> focuses first tool item (gnd_return)
-    btnTools.focus();
-    dispatchKey(btnTools, 'ArrowDown');
-    expect(popover.hidden).toBe(false);
-    expect(btnTools.getAttribute('aria-expanded')).toBe('true');
-    const items = [...popover.querySelectorAll('[role="menuitem"]')];
-    expect(document.activeElement).toBe(items[0]);
-
-    // ArrowDown -> second item, End -> last item, Home -> first item
-    dispatchKey(items[0], 'ArrowDown');
-    expect(document.activeElement).toBe(items[1]);
-    dispatchKey(items[1], 'End');
-    expect(document.activeElement).toBe(items[items.length - 1]);
-    dispatchKey(items[items.length - 1], 'Home');
-    expect(document.activeElement).toBe(items[0]);
-
-    // Escape closes popover, prevents default (blocking host Escape cascade), and restores focus to #btnRailTools
-    const escEv = dispatchKey(items[0], 'Escape');
-    expect(escEv.defaultPrevented).toBe(true);
-    expect(popover.hidden).toBe(true);
-    expect(btnTools.getAttribute('aria-expanded')).toBe('false');
-    expect(document.activeElement).toBe(btnTools);
-
-    // Tab closes popover without preventing default
-    dispatchKey(btnTools, 'Enter');
-    expect(popover.hidden).toBe(false);
-    const tabEv = dispatchKey(items[0], 'Tab');
-    expect(tabEv.defaultPrevented).toBe(false);
-    expect(popover.hidden).toBe(true);
-    expect(btnTools.getAttribute('aria-expanded')).toBe('false');
-
-    // Enter on first item activates gnd_return and closes popover
-    dispatchKey(btnTools, ' ');
-    expect(document.activeElement).toBe(items[0]);
-    dispatchKey(items[0], 'Enter');
-    expect(popover.hidden).toBe(true);
+    expect(document.getElementById('btnRailTools')).toBeNull();
+    expect(document.getElementById('edsToolsPopover')).toBeNull();
+    document.getElementById('btnRailGndReturn').click();
     expect(Router.current()).toBe('gnd_return');
   });
 

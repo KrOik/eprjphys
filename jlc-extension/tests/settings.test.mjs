@@ -117,22 +117,22 @@ test('path visibility and edit locks are independent for both inputs', async () 
   const eye = byId('btnToggleRepoMask');
   for (const field of [repo, board]) {
     expect(field.readOnly).toBe(true);
-    expect(field.classList.contains('eds-path-masked')).toBe(false);
+    expect(field.classList.contains('eds-path-masked')).toBe(true);
     expect(field.style.filter).toBe('');
   }
   settings.setupMaskedPathControl(repo, eye);
   settings.setupMaskedPathControl(board, byId('btnToggleBoardMask'));
   settings.setPathEditUnlocked(false);
-  expect(repo.dataset.masked).toBe('0');
+  expect(repo.dataset.masked).toBe('1');
   eye.click();
   settings.setPathEditUnlocked(true);
   expect(repo.readOnly).toBe(false);
-  expect(repo.classList.contains('eds-path-masked')).toBe(true);
-  expect(board.dataset.masked).toBe('0');
+  expect(repo.classList.contains('eds-path-masked')).toBe(false);
+  expect(board.dataset.masked).toBe('1');
   settings.setPathEditUnlocked(false);
-  expect(repo.dataset.masked).toBe('1');
-  eye.click();
   expect(repo.dataset.masked).toBe('0');
+  eye.click();
+  expect(repo.dataset.masked).toBe('1');
   expect(repo.readOnly).toBe(true);
 });
 
@@ -393,7 +393,7 @@ test('connect and settings dialogs separate project/engine controls from workspa
   expect(endpointHint?.textContent).toContain('本机使用 http://127.0.0.1:49620，远程地址必须使用 https://host:port');
   expect(endpointHint?.textContent).not.toContain('http(s)://');
   expect(connect.querySelector('#cfgPhysicsPanel')).toBeNull();
-  expect(settings.querySelector('#cfgPhysicsPanel')).toBeNull();
+  expect(settings.querySelector('#cfgPhysicsPanel')).toBeTruthy();
   for (const id of ['cfgThemeMode', 'cfgAutoAnalyze', 'cfgAutoHotReload', 'cfgBridgeTimeoutSec', 'cfgPerfModeEnabled', 'cfgWatermarkSection', 'btnClearVault']) {
     expect(settings.querySelector('#' + id), 'settings should contain #' + id).toBeTruthy();
     expect(connect.querySelector('#' + id), 'connect should not contain #' + id).toBeNull();
@@ -410,10 +410,11 @@ test('opening either dialog closes the other and watermark section is unlocked a
   expect(byId('edsSettingsBackdrop').classList.contains('open')).toBe(true);
   expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(false);
   expect(byId('cfgWatermarkSection').style.display).toBe('');
-  expect(byId('cfgWatermarkEnabled').disabled).toBe(false);
-  expect(byId('cfgWatermarkEnabled').checked).toBe(false);
-  expect(byId('cfgWatermarkClipboardEnabled').disabled).toBe(false);
-  expect(byId('cfgWatermarkClipboardEnabled').checked).toBe(false);
+  expect(byId('cfgWatermarkDetails').open).toBe(false);
+  expect(byId('cfgWatermarkImageEnabled').disabled).toBe(false);
+  expect(byId('cfgWatermarkImageEnabled').checked).toBe(false);
+  expect(byId('cfgWatermarkZeroWidthEnabled').disabled).toBe(false);
+  expect(byId('cfgWatermarkZeroWidthEnabled').checked).toBe(false);
 
   await api.openConnectDrawer();
   expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(true);
@@ -421,14 +422,14 @@ test('opening either dialog closes the other and watermark section is unlocked a
 
   vi.stubGlobal('EpWatermark', {
     getSettingsLockMode: () => 'readonly',
-    getSettingsState: () => ({ enabled: false, clipboardWatermarkEnabled: false, lockMode: 'readonly', fields: {} }),
+    getSettingsState: () => ({ enabled: false, imageEnabled: false, zeroWidthEnabled: false, clipboardWatermarkEnabled: false, lockMode: 'readonly', fields: {} }),
   });
   await api.openSettingsDrawer();
   expect(byId('edsSettingsBackdrop').classList.contains('open')).toBe(true);
   expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(false);
   expect(byId('cfgWatermarkSection').style.display).toBe('');
-  expect(byId('cfgWatermarkEnabled').disabled).toBe(true);
-  expect(byId('cfgWatermarkClipboardEnabled').disabled).toBe(true);
+  expect(byId('cfgWatermarkImageEnabled').disabled).toBe(true);
+  expect(byId('cfgWatermarkZeroWidthEnabled').disabled).toBe(true);
 });
 
 test('saving Settings dialog persists preferences without engine URL checks or project path reload prompts', async () => {
@@ -436,15 +437,14 @@ test('saving Settings dialog persists preferences without engine URL checks or p
   const setMode = vi.fn();
   const setAutoReload = vi.fn();
   const syncStatusPill = vi.fn();
-  const appRefresh = vi.fn();
   vi.stubGlobal('applyTheme', applyTheme);
   vi.stubGlobal('detectSystemTheme', () => 'dark');
   vi.stubGlobal('PhysicsPanel', { mode: () => 'standard', setMode });
   vi.stubGlobal('EpConfigBus', { setAutoReload });
   vi.stubGlobal('PerformanceGuard', { syncStatusPill });
-  vi.stubGlobal('AppStore', { refresh: appRefresh });
 
   const api = await import('panel:settings');
+  const appRefresh = vi.spyOn(api.AppStore, 'refresh');
   api.state.vcs.repoRoot = '/repo/a';
   api.state.vcs.boardPath = 'a.eprj3';
   api.state.vcs.owner = 'alice';
@@ -463,7 +463,7 @@ test('saving Settings dialog persists preferences without engine URL checks or p
   expect(byId('edsSettingsBackdrop').classList.contains('open')).toBe(false);
   expect(byId('edsConfirmBackdrop').classList.contains('open')).toBe(false);
   expect(applyTheme).toHaveBeenCalledWith('dark', 'manual');
-  expect(setMode).not.toHaveBeenCalled();
+  expect(setMode).toHaveBeenCalledWith('standard');
   expect(setAutoReload).toHaveBeenCalledWith(false);
   expect(syncStatusPill).toHaveBeenCalled();
   expect(api.state.autoAnalyzeOnLoad).toBe(false);
@@ -824,17 +824,27 @@ test('connect drawer closes immediately when clean and prompts before discarding
 
 test('settings drawer holds watermark and canvas controls in draft, guards all dismiss triggers, and commits only on Save', async () => {
   stubShellChromeDeps();
-  let persistedWm = { enabled: false, fields: { build: '', channel: '', author: 'alice', project: '', custom: '' } };
-  const setEnabled = vi.fn((next) => {
-    persistedWm = { ...persistedWm, enabled: Boolean(next) };
+  let persistedWm = { imageEnabled: false, zeroWidthEnabled: false, fields: { build: '', channel: '', author: 'alice', project: '', custom: '' } };
+  const setImageEnabled = vi.fn((next) => {
+    persistedWm = { ...persistedWm, imageEnabled: Boolean(next) };
+  });
+  const setZeroWidthEnabled = vi.fn((next) => {
+    persistedWm = { ...persistedWm, zeroWidthEnabled: Boolean(next) };
   });
   const setEncodeFields = vi.fn((patch) => {
     persistedWm = { ...persistedWm, fields: { ...persistedWm.fields, ...patch } };
   });
   vi.stubGlobal('EpWatermark', {
     getSettingsLockMode: () => 'unlocked',
-    getSettingsState: () => ({ enabled: persistedWm.enabled, lockMode: 'unlocked', fields: { ...persistedWm.fields } }),
-    setEnabled,
+    getSettingsState: () => ({
+      enabled: persistedWm.imageEnabled || persistedWm.zeroWidthEnabled,
+      imageEnabled: persistedWm.imageEnabled,
+      zeroWidthEnabled: persistedWm.zeroWidthEnabled,
+      lockMode: 'unlocked',
+      fields: { ...persistedWm.fields },
+    }),
+    setImageEnabled,
+    setZeroWidthEnabled,
     setEncodeFields,
   });
   let persistedCc = {
@@ -888,14 +898,14 @@ test('settings drawer holds watermark and canvas controls in draft, guards all d
   // Dirty close across all triggers leaves EpWatermark and canvas controls untouched
   for (const trigger of triggers) {
     await api.openSettingsDrawer();
-    const wmChk = /** @type {HTMLInputElement} */ (byId('cfgWatermarkEnabled'));
+    const wmChk = /** @type {HTMLInputElement} */ (byId('cfgWatermarkImageEnabled'));
     wmChk.checked = true;
     wmChk.dispatchEvent(new Event('change', { bubbles: true }));
     const authorInp = /** @type {HTMLInputElement} */ (byId('cfgWmAuthor'));
     authorInp.value = 'bob';
     authorInp.dispatchEvent(new Event('input', { bubbles: true }));
 
-    expect(setEnabled).not.toHaveBeenCalled();
+    expect(setImageEnabled).not.toHaveBeenCalled();
     expect(setEncodeFields).not.toHaveBeenCalled();
     expect(api.hasUnsavedSettingsDrawerChanges()).toBe(true);
 
@@ -922,13 +932,13 @@ test('settings drawer holds watermark and canvas controls in draft, guards all d
     byId('btnConfirmOk').click();
     await flushMicrotasks();
     expect(settingsBd.classList.contains('open')).toBe(false);
-    expect(setEnabled).not.toHaveBeenCalled();
+    expect(setImageEnabled).not.toHaveBeenCalled();
     expect(setEncodeFields).not.toHaveBeenCalled();
   }
 
   // Aborting perf-mode confirmation during Save does not commit canvas controls or watermark
   await api.openSettingsDrawer();
-  const wmChk = /** @type {HTMLInputElement} */ (byId('cfgWatermarkEnabled'));
+  const wmChk = /** @type {HTMLInputElement} */ (byId('cfgWatermarkImageEnabled'));
   wmChk.checked = true;
   wmChk.dispatchEvent(new Event('change', { bubbles: true }));
   const authorInp = /** @type {HTMLInputElement} */ (byId('cfgWmAuthor'));
@@ -947,14 +957,14 @@ test('settings drawer holds watermark and canvas controls in draft, guards all d
   expect(settingsBd.classList.contains('open')).toBe(true);
   expect(updateCanvasControls).not.toHaveBeenCalled();
   expect(setEncodeFields).not.toHaveBeenCalled();
-  expect(setEnabled).not.toHaveBeenCalled();
+  expect(setImageEnabled).not.toHaveBeenCalled();
 
   // Saving now (perf mode unchecked by cancel) commits both canvas controls and watermark
   await api.saveSettingsDrawer();
   expect(settingsBd.classList.contains('open')).toBe(false);
   expect(updateCanvasControls).toHaveBeenCalledWith(expect.objectContaining({ middleClick: 'zoom_out' }), { replace: true });
   expect(setEncodeFields).toHaveBeenCalledWith(expect.objectContaining({ author: 'charlie' }));
-  expect(setEnabled).toHaveBeenCalledWith(true);
+  expect(setImageEnabled).toHaveBeenCalledWith(true);
 });
 
 test('cross-dialog transitions between Connect, Settings, Engine Drawer, and Design Rules guard unsaved edits', async () => {

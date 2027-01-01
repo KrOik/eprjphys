@@ -1095,7 +1095,7 @@ describe('Unified HTML / Print PDF report export', () => {
     document.getElementById('thExportDeratingSvg').hidden = false;
     document.getElementById('thExportDeratingSvg').disabled = false;
     document.getElementById('thJoule').checked = true;
-    document.getElementById('thCurrent').value = '2.5';
+    document.getElementById('thJoule').dispatchEvent(new Event('change'));
     document.getElementById('thSolve').click();
     await vi.waitFor(() => expect(solveCalls.length).toBeGreaterThanOrEqual(1));
     await vi.waitFor(() => expect(document.getElementById('thTable').textContent).toContain('本次仅计算直流铜损。'));

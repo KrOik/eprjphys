@@ -101,7 +101,7 @@ test('rules_modal.html keeps #wbRuleSearch outside #rulesTopTabs and sets initia
   }
 });
 
-test('shell_body.html uses navigation buttons with aria-current and a Tools launcher menu instead of tablist', () => {
+test('shell_body.html uses navigation buttons with aria-current and direct rail tool buttons instead of tablist', () => {
   document.body.innerHTML = read('../iframe/src/html/shell_body.html');
   const nav = document.querySelector('.eds-rail-nav');
   expect(nav).not.toBeNull();
@@ -118,17 +118,10 @@ test('shell_body.html uses navigation buttons with aria-current and a Tools laun
     expect(btn.getAttribute('aria-current')).toBeNull();
   }
 
-  const toolsBtn = document.getElementById('btnRailTools');
-  expect(toolsBtn?.getAttribute('aria-haspopup')).toBe('menu');
-  expect(toolsBtn?.getAttribute('aria-expanded')).toBe('false');
-  expect(toolsBtn?.getAttribute('aria-controls')).toBe('edsToolsPopover');
-
-  const popover = document.getElementById('edsToolsPopover');
-  expect(popover?.getAttribute('role')).toBe('menu');
-  const toolItems = Array.from(popover?.querySelectorAll('[data-tool-view]') || []);
-  expect(toolItems.length).toBe(5);
-  for (const item of toolItems) {
-    expect(item.getAttribute('role')).toBe('menuitem');
+  expect(document.getElementById('btnRailTools')).toBeNull();
+  expect(document.getElementById('edsToolsPopover')).toBeNull();
+  for (const id of ['btnRailGndReturn', 'btnRailTopology', 'btnRailSilkscreen', 'btnRailFilter', 'btnRailRules', 'btnRailAbout']) {
+    expect(document.getElementById(id), `#${id} should exist on rail`).not.toBeNull();
   }
 });
 
@@ -365,7 +358,7 @@ test('rail buttons declare data-base-label containing visible label and Router.u
   const signoffBadge = document.getElementById('railBadgeSignoff');
   expect(signoffBadge?.textContent).toBe('2');
   expect(signoffBadge?.getAttribute('aria-hidden')).toBeNull();
-  expect(signoffBtn?.getAttribute('aria-label')).toBe('投板预检 2');
+  expect(signoffBtn?.getAttribute('aria-label')).toBe('硬件签核 2');
 
   const versionsBtn = document.querySelector('.eds-rail-item[data-ws="versions"]');
   const versionsBadge = document.getElementById('railBadgeVersions');

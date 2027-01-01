@@ -264,6 +264,7 @@ test('EpOtaCatalogs ignores opts.publicKeyRawB64 in store mode and accepts IPv6 
       Uint8Array,
       Int16Array,
       BigInt,
+      deepClone: (v) => structuredClone(v),
       localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
       window: { fetch: vi.fn() },
     };

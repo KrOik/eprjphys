@@ -1,8 +1,15 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, expect, test, vi } from 'vitest';
 
-const source = ['modal', 'geometry_utils', 'scale_preview_scene', 'scale_preview_view', 'scale_preview']
-  .map(name => readFileSync(new URL('../iframe/src/js/about_' + name + '.js', import.meta.url), 'utf8'))
+const source = [
+  'core_utils.js',
+  'about_modal.js',
+  'about_geometry_utils.js',
+  'about_scale_preview_scene.js',
+  'about_scale_preview_view.js',
+  'about_scale_preview.js',
+]
+  .map(name => readFileSync(new URL('../iframe/src/js/' + name, import.meta.url), 'utf8'))
   .join('\n');
 const loadPreview = new Function('state', 'copyTextToClipboard', source + '\nreturn AboutScalePreview;');
 const copyButton = () => document.querySelector('[data-sp-copy-size]');
