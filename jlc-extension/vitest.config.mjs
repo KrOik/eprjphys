@@ -323,6 +323,19 @@ const groups = {
     files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine'],
     exports: ['PcbCanvasEngine'],
   },
+  'panel:dc-vectors': {
+    files: [
+      'core_state', 'store', 'components', 'router',
+      'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine',
+      'pcb_viewport', 'physics_heatmap_overlays', 'physics_heatmap', 'physics_standard',
+    ],
+    exports: [
+      'state', 'PcbCanvasEngine', 'PhysicsHeatmapOverlays', 'PhysicsPanel',
+      'samplePcbViewport', 'syncCurrentVectorsToggle', 'drawCurrentVectorsOverlay',
+    ],
+    private: ['populateMenu'],
+    mocks: ['scheduleHeatmapRender'],
+  },
   'panel:readiness': {
     files: [
       'core_state', 'store', 'components', 'menu_button', 'router', 'config_hot_reload',

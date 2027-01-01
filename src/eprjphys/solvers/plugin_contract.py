@@ -838,6 +838,14 @@ def serialize_solver_result(value: Any, *, include_fields: bool = False) -> Any:
             out["y_coords_mm"] = _ndarray_to_json(value.y_coords_mm)
             out["voltage_v"] = _ndarray_to_json(value.voltage_v)
             out["current_density_a_per_mm2"] = _ndarray_to_json(value.current_density_a_per_mm2)
+            if value.current_density_x_a_per_mm2 is not None:
+                out["current_density_x_a_per_mm2"] = _ndarray_to_json(
+                    value.current_density_x_a_per_mm2
+                )
+            if value.current_density_y_a_per_mm2 is not None:
+                out["current_density_y_a_per_mm2"] = _ndarray_to_json(
+                    value.current_density_y_a_per_mm2
+                )
             out["joule_power_map_w"] = _ndarray_to_json(value.joule_power_map_w)
         return out
     if isinstance(value, DeviceThermalResult):

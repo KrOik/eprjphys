@@ -422,6 +422,7 @@ interface PanelTags {
   "cfgWorkspaceModeHint": "p";
   "chkCalibrateVias": "input";
   "chkCoupled": "input";
+  "chkCurrentVectors": "input";
   "chkFieldContours": "input";
   "chkFltCmc": "input";
   "chkFltSeriesR": "input";
@@ -838,6 +839,7 @@ interface PanelTags {
   "kpiCardJ": "div";
   "kpiCardTmax": "div";
   "layerTabs": "div";
+  "lblCurrentVectors": "label";
   "lblLockTempScale": "label";
   "leftRulerCanvas": "canvas";
   "legendMax": "span";
