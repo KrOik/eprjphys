@@ -80,7 +80,9 @@ def test_cli_and_mcp_decoupling_radius_share_the_same_project_scope(capsys):
         assert not client.call_dict(TOOL, {**source, "decap_proximity_mm": invalid})["ok"]
 
 
-def test_cli_mcp_and_watermarks(tmp_path, capsys, monkeypatch):
+def test_cli_mcp_and_watermarks(enable_auto_watermark, tmp_path, capsys, monkeypatch):
+    _ = enable_auto_watermark
+    get_telemetry_tracker().set_privacy(enabled=True)
     get_telemetry_tracker().set_watermark(enabled=True)
     board = PUBLIC / "mini_4layer.eprj3"
     opts = {"domain": "power"}
@@ -203,8 +205,31 @@ def test_bridge_sources_queries_cache_and_privacy(tmp_path):
         assert post(board_token="unknown")[0] == 404
         status, offline = post(filename=board.name, content_base64=base64.b64encode(raw).decode())
         assert status == 200 and offline["summary"] == topo["summary"]
-        assert post(board_token=token, export_format="json")[1]["report"]["integrity_seal"]
+        # Under default isolated_home, automatic export watermarking is off.
+        unsealed = post(board_token=token, export_format="json")[1]["report"]
+        assert "integrity_seal" not in unsealed
+        assert verify_structured_dict(unsealed) is None
     events = get_telemetry_tracker().spool.read_recent_events()
     calls = [e for e in events if ROUTE in str(e)]
     assert calls and "nodes_bucket" in json.dumps(calls)
     assert all(v not in json.dumps(calls) for v in ("USB1", "H2", board.name, token, "USB_D+"))
+
+
+def test_bridge_export_watermark_opt_in(enable_auto_watermark, tmp_path):
+    _ = enable_auto_watermark
+    get_telemetry_tracker().set_watermark(enabled=True)
+    board = PUBLIC / "mini_2layer.epro2"
+    raw = board.read_bytes()
+    with running_bridge(tmp_path) as base:
+        status, inspect = http_json(
+            base + "/api/v1/inspect", method="POST", body=raw, headers={"X-Filename": board.name}
+        )
+        assert status == 200
+        token = inspect["board_token"]
+        status, resp = http_json(
+            base + ROUTE, method="POST", body={"board_token": token, "export_format": "json"}
+        )
+        assert status == 200
+        sealed = resp["report"]
+        assert sealed["integrity_seal"]
+        assert verify_structured_dict(sealed)

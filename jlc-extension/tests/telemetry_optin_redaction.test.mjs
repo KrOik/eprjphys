@@ -1,14 +1,22 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 describe('EpTelemetry opt-in defaults, PRC redaction, and opt-in clipboard watermarking', () => {
+  let activeTelemetry = null;
+
   beforeEach(() => {
+    activeTelemetry = null;
     vi.resetModules();
     localStorage.clear();
     document.body.innerHTML = '';
   });
 
   afterEach(() => {
-    vi.restoreAllMocks();
+    try {
+      activeTelemetry?.destroy();
+    } finally {
+      activeTelemetry = null;
+      vi.restoreAllMocks();
+    }
   });
 
   test('EpTelemetry defaults to disabled with empty localStorage and records zero events', async () => {
@@ -16,6 +24,7 @@ describe('EpTelemetry opt-in defaults, PRC redaction, and opt-in clipboard water
     vi.stubGlobal('fetch', fetchSpy);
 
     const { EpTelemetry } = await import('panel:telemetry');
+    activeTelemetry = EpTelemetry;
     expect(EpTelemetry.isEnabled()).toBe(false);
     expect(EpTelemetry.getPrivacyState().local_enabled).toBe(false);
     expect(EpTelemetry.track('ws.switch', { next_ws: 'review' })).toBe(false);
@@ -30,6 +39,7 @@ describe('EpTelemetry opt-in defaults, PRC redaction, and opt-in clipboard water
 
   test('sanitizeStringValue redacts PRC mobile numbers and 18-digit resident IDs while preserving metrics', async () => {
     const { EpTelemetry } = await import('panel:telemetry');
+    activeTelemetry = EpTelemetry;
 
     const redactedMobile = EpTelemetry.sanitizeStringValue('call 13800138000 or +86 13912345678');
     expect(redactedMobile).not.toContain('13800138000');
@@ -49,6 +59,7 @@ describe('EpTelemetry opt-in defaults, PRC redaction, and opt-in clipboard water
 
   test('copy events leave clipboard unmodified and emit no artifact.copied unless clipboard watermarking is explicitly enabled', async () => {
     const { EpTelemetry, EpWatermark } = await import('panel:telemetry');
+    activeTelemetry = EpTelemetry;
 
     expect(EpWatermark.isClipboardWatermarkEnabled()).toBe(false);
     expect(EpWatermark.getSettingsState().clipboardWatermarkEnabled).toBe(false);
@@ -131,6 +142,7 @@ describe('EpTelemetry opt-in defaults, PRC redaction, and opt-in clipboard water
     vi.stubGlobal('isLoopbackEndpointUrl', () => true);
 
     const { EpTelemetry, EpWatermark } = await import('panel:telemetry');
+    activeTelemetry = EpTelemetry;
     expect(EpWatermark.getSettingsLockMode()).toBe('unlocked');
     expect(EpWatermark.isEnabled()).toBe(false);
 

@@ -807,14 +807,26 @@ test('bridgeRequest silently recovers from DAEMON_ABI_MISMATCH and replays seale
   expect(recoverAndWaitForReady).toHaveBeenCalledTimes(1);
   expect(attempt).toBe(3);
 
-  // Even if normalizeError formats a raw DAEMON_ABI_MISMATCH error, no ABI hash/port/path is exposed.
+  // normalizeError exposes sanitized ABI fingerprints in detail for DAEMON_ABI_MISMATCH
+  // while keeping the headline clean and redacting local file paths; DAEMON_DRAINING stays info with empty detail.
   const norm = api.normalizeError({
     error_code: 'DAEMON_ABI_MISMATCH',
     message: 'Expected abi1-111 at http://127.0.0.1:49620 C:\\Python312\\python.exe',
   });
+  expect(norm.level).toBe('warn');
   expect(norm.message).not.toContain('abi1-');
   expect(norm.message).not.toContain('49620');
-  expect(norm.detail).toBe('');
+  expect(norm.detail).toContain('abi1-111');
+  expect(norm.detail).not.toContain('Python312');
+  expect(norm.detail).not.toContain('python.exe');
+  expect(norm.hints.length).toBeGreaterThan(0);
+
+  const drainingNorm = api.normalizeError({
+    error_code: 'DAEMON_DRAINING',
+    message: 'Daemon draining at http://127.0.0.1:49620',
+  });
+  expect(drainingNorm.level).toBe('info');
+  expect(drainingNorm.detail).toBe('');
 });
 
 test('background host vacates draining daemon or active switch lock and re-registers on new instance_id', async () => {

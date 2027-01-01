@@ -1,11 +1,13 @@
   // Disposable Blob Web Worker helper for offloading base64 encoding and large
   // editor-source JSONL canonicalization off the EasyEDA main thread, with
   // chunked async fallback when Blob Workers are unavailable or blocked.
+  // BEGIN shared board load worker
   const BoardLoadWorker = (() => {
     const BASE64_WORKER_THRESHOLD_BYTES = 64 * 1024;
     const SOURCE_WORKER_THRESHOLD_CHARS = 64 * 1024;
     // Multiple of 12288 (and therefore 3) so intermediate base64 chunks never emit '=' padding.
     const FALLBACK_BASE64_SLICE_BYTES = 12288 * 128;
+    const FALLBACK_SOURCE_CHUNK_CHARS = 1024 * 1024;
     const WORKER_STARTUP_TIMEOUT_MS = 5000;
 
     function getProtocol() {
@@ -128,6 +130,35 @@
       return encodeBase64ChunkedFallback(bytes, protocol);
     }
 
+    async function sameEditorSourceChunkedFallback(a, b, protocol, opts) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (typeof protocol.sameEditorSourceStreamingStep !== 'function') {
+        return protocol.sameEditorSource(a, b);
+      }
+      const na = a.trimEnd();
+      const nb = b.trimEnd();
+      if (na === nb) return true;
+      const chunkChars = opts && typeof opts.chunkChars === 'number' && opts.chunkChars > 0
+        ? opts.chunkChars
+        : FALLBACK_SOURCE_CHUNK_CHARS;
+      const state = { ca: 0, cb: 0, compared: 0 };
+      let step = protocol.sameEditorSourceStreamingStep(na, nb, state, chunkChars);
+      while (!step.done) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        step = protocol.sameEditorSourceStreamingStep(na, nb, state, chunkChars);
+      }
+      if (step.result === true) return true;
+      if (step.result === false) return false;
+      const limit = typeof protocol.LARGE_CANONICAL_LIMIT_BYTES === 'number'
+        ? protocol.LARGE_CANONICAL_LIMIT_BYTES
+        : 2 * 1024 * 1024;
+      if (Math.max(na.length, nb.length) > limit) {
+        return false;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return protocol.sameEditorSource(a, b);
+    }
+
     async function sameEditorSource(a, b, opts) {
       const protocol = getProtocol();
       if (!protocol) return a === b;
@@ -143,14 +174,15 @@
       if (workerRes && workerRes.ok) {
         return Boolean(workerRes.result);
       }
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      return protocol.sameEditorSource(a, b);
+      return sameEditorSourceChunkedFallback(a, b, protocol, opts);
     }
 
     return {
       BASE64_WORKER_THRESHOLD_BYTES,
       SOURCE_WORKER_THRESHOLD_CHARS,
+      FALLBACK_SOURCE_CHUNK_CHARS,
       encodeBase64,
       sameEditorSource,
     };
   })();
+  // END shared board load worker

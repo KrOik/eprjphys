@@ -297,7 +297,7 @@ def test_daemon_status_stop_and_foreign_port_loopback() -> None:
 
     foreign_srv = ThreadingHTTPServer(("127.0.0.1", 0), _ForeignHandler)
     foreign_port = int(foreign_srv.server_address[1])
-    t_foreign = threading.Thread(target=foreign_srv.serve_forever, daemon=True)
+    t_foreign = threading.Thread(target=foreign_srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     t_foreign.start()
     try:
         st_foreign = status(host="127.0.0.1", port=foreign_port, timeout_s=1.0)
@@ -410,7 +410,7 @@ def test_ensure_daemon_coalesces_concurrent_spawns() -> None:
             spawn_calls += 1
         srv = ThreadingHTTPServer(("127.0.0.1", port), _MinimalDaemon)
         srv_holder.append(srv)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
     cfg = DaemonConfig(host="127.0.0.1", port=port, start_timeout_s=5.0, poll_interval_s=0.05)
     results: list[Any] = []

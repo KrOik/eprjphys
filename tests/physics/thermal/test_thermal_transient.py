@@ -7,6 +7,13 @@ import math
 import numpy as np
 import pytest
 
+from eprjphys.solvers.thermal_3d_voxel import (
+    RHO_CP_ALUMINUM_J_PER_M3K,
+    SolidHeatPatch,
+    ThermalSolid3DSpec,
+)
+
+from eprjphys.core.ir import ThermalEdgeClamp
 from eprjphys.solvers.thermal_25d import (
     CachedThermalModel,
     HeatSourceSpec,
@@ -618,4 +625,387 @@ def test_array_initial_temp_initializes_solids_3d_and_voxel_network() -> None:
     # Cooldown from 85 C should remain well above 25 C over 0.1 s
     assert tr.solid_peak_temps_c["blk"][-1] > 80.0
     assert tr.device_junction_temps_c["V1"][-1] > 80.0
+
+
+def test_transient_solids_3d_heat_patches_with_device_waveforms_power_accounting() -> None:
+    """Case A: solids_3d heat_patches + device_waveforms avoids UnboundLocalError and conserves energy."""
+    dx_mm = 4.0
+    xs = np.arange(2.0, 16.0, dx_mm, dtype=np.float64)
+    ys = np.arange(2.0, 16.0, dx_mm, dtype=np.float64)
+    layers = [ThermalLayerSpec("TopLayer", 35e-6, 0.5, z_mm=0.0)]
+    mats = ThermalMaterialProps(
+        h_conv_top_w_per_m2k=15.0,
+        h_conv_bottom_w_per_m2k=15.0,
+        include_radiation=False,
+        use_temp_dependent_convection=False,
+    )
+    hs = [HeatSourceSpec("U1", "TopLayer", (8.0, 8.0, 4.0, 4.0), power_w=1.5)]
+    patch_power_w = 3.0
+    solid_spec = ThermalSolid3DSpec(
+        name="heatsink_slab",
+        box_mm=(0.0, 0.0, 0.0, 16.0, 16.0, 4.0),
+        k_w_per_mk=200.0,
+        rho_cp_j_per_m3k=RHO_CP_ALUMINUM_J_PER_M3K,
+        adiabatic_faces=frozenset({"x_min", "x_max", "y_min", "y_max", "z_min"}),
+        fixed_temp_faces={"z_max": 25.0},
+        heat_patches=(
+            SolidHeatPatch(
+                name="patch_src",
+                power_w=patch_power_w,
+                box_mm=(4.0, 4.0, 0.0, 12.0, 12.0, 1.0),
+                face="z_min",
+            ),
+        ),
+        voxel_size_mm=(4.0, 4.0, 2.0),
+    )
+    model = CachedThermalModel.from_specs(
+        layers,
+        xs,
+        ys,
+        dx_mm,
+        dx_mm,
+        heat_sources=hs,
+        ambient_temp_c=25.0,
+        materials=mats,
+        solids_3d=(solid_spec,),
+    )
+    global_scale = 0.5
+    tr = model.solve_transient(
+        duration_s=1.0,
+        n_steps=5,
+        time_grid_mode="uniform",
+        power_scale=global_scale,
+        device_waveforms={"U1": {"type": "step", "t_on_s": 0.2, "on_scale": 2.0}},
+        record_snapshots=True,
+    )
+    expected_patch_w = patch_power_w * global_scale  # 1.5 W
+    # At t=0: step waveform for U1 is off (0.0 W), solid patch is active (1.5 W).
+    assert tr.device_powers_w["U1"][0] == pytest.approx(0.0, abs=1e-12)
+    assert tr.total_power_w[0] == pytest.approx(expected_patch_w, rel=1e-9)
+
+    assert len(tr.snapshots) == 5
+    for k, snap in enumerate(tr.snapshots, start=1):
+        t_k = float(tr.times_s[k])
+        expected_u1_w = 0.0 if t_k <= 0.2 + 1e-12 else 1.5 * global_scale * 2.0
+        expected_total_w = expected_u1_w + expected_patch_w
+
+        assert snap.solid_results["heatsink_slab"].power_in_w == pytest.approx(
+            expected_patch_w, rel=1e-9
+        )
+        assert tr.device_powers_w["U1"][k] == pytest.approx(expected_u1_w, rel=1e-9)
+        assert tr.total_power_w[k] == pytest.approx(expected_total_w, rel=1e-9)
+        assert snap.total_power_w == pytest.approx(expected_total_w, rel=1e-9)
+        tol_k = max(1.0e-7, 1.0e-4 * float(tr.total_power_w[k]))
+        assert tr.heat_balance_error_w[k] <= tol_k, (
+            f"Step {k} (t={t_k}s): err={tr.heat_balance_error_w[k]} > tol={tol_k}"
+        )
+
+
+def test_solve_transient_per_step_copper_resistivity_scaling_and_guardrails() -> None:
+    """solve_transient scales copper Joule power with local T(t), clamps cold extremes, and rejects NaN."""
+    from eprjphys.core.units import CU_ALPHA_20C
+
+    xs = np.array([5.0], dtype=np.float64)
+    ys = np.array([5.0], dtype=np.float64)
+    dx_mm = 10.0
+    dy_mm = 10.0
+    t_amb = 25.0
+    # Choose h_conv and Joule power so steady rise is ~+80 C (from 25 C to ~105 C).
+    h_conv = 25.0
+    mats = ThermalMaterialProps(
+        h_conv_top_w_per_m2k=h_conv,
+        h_conv_bottom_w_per_m2k=h_conv,
+        include_radiation=False,
+        use_temp_dependent_convection=False,
+    )
+    layers = [ThermalLayerSpec("TopLayer", 35e-6, 1.0, z_mm=0.0)]
+    model = CachedThermalModel.from_specs(
+        layers,
+        xs,
+        ys,
+        dx_mm,
+        dy_mm,
+        ambient_temp_c=t_amb,
+        materials=mats,
+        default_board_thickness_mm=1.0,
+    )
+    # Effective conductance is ~0.00485 W/K; 0.30 W base Joule with resistivity feedback reaches ~+80 C.
+    base_joule_w = 0.30
+    joule_map = np.array([[[base_joule_w]]], dtype=np.float64)
+
+    tr_scaled = model.solve_transient(
+        duration_s=120.0,
+        n_steps=40,
+        time_grid_mode="uniform",
+        joule_power_map_w=joule_map,
+        joule_ref_temp_c=t_amb,
+        initial_temp_c=t_amb,
+    )
+    tr_fixed = model.solve_transient(
+        duration_s=120.0,
+        n_steps=40,
+        time_grid_mode="uniform",
+        joule_power_map_w=joule_map,
+        joule_ref_temp_c=None,
+        initial_temp_c=t_amb,
+    )
+
+    # At t = 0, T = T_ref so initial Joule power is identical.
+    assert tr_scaled.total_power_w[0] == pytest.approx(base_joule_w, rel=1e-6)
+    assert tr_fixed.total_power_w[0] == pytest.approx(base_joule_w, rel=1e-6)
+
+    # Peak temperature rise with resistivity scaling exceeds fixed-resistivity run,
+    # and the final-step copper Joule power matches base_joule_w * (1 + alpha * (T_prev - T_ref)).
+    assert tr_scaled.peak_temp_c[-1] > tr_fixed.peak_temp_c[-1] + 10.0
+    dt_prev = float(tr_scaled.peak_temp_c[-2] - t_amb)
+    assert dt_prev > 60.0
+    expected_ratio = 1.0 + CU_ALPHA_20C * dt_prev
+    actual_ratio = float(tr_scaled.total_power_w[-1] / tr_scaled.total_power_w[0])
+    assert actual_ratio == pytest.approx(expected_ratio, rel=1e-4)
+    assert actual_ratio > 1.24
+
+    # Preconditioner reuse is preserved on uniform dt (only 1 build for 40 steps).
+    assert tr_scaled.preconditioner_builds <= 2
+
+    # Lower-bound clamping to 0.1 when T_step << T_ref prevents negative Joule power.
+    tr_clamped = model.solve_transient(
+        duration_s=1.0,
+        n_steps=4,
+        time_grid_mode="uniform",
+        joule_power_map_w=joule_map,
+        joule_ref_temp_c=500.0,
+        initial_temp_c=t_amb,
+    )
+    assert tr_clamped.total_power_w[0] == pytest.approx(0.1 * base_joule_w, rel=1e-6)
+    assert np.all(tr_clamped.total_power_w >= 0.1 * base_joule_w - 1e-12)
+
+    # Non-finite Joule maps are rejected even when joule_power_scale is 0.0.
+    bad_map = np.array([[[float("nan")]]], dtype=np.float64)
+    with pytest.raises(ValueError, match="finite"):
+        model.solve_transient(
+            duration_s=1.0,
+            n_steps=2,
+            joule_power_map_w=bad_map,
+            joule_power_scale=0.0,
+            joule_ref_temp_c=t_amb,
+        )
+
+    # Boolean / invalid resistivity parameters are rejected.
+    with pytest.raises(ValueError, match="joule_temp_coeff_per_k"):
+        model.solve_transient(
+            duration_s=1.0,
+            n_steps=2,
+            joule_power_map_w=joule_map,
+            joule_ref_temp_c=t_amb,
+            joule_temp_coeff_per_k=True,  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError, match="joule_ref_temp_c"):
+        model.solve_transient(
+            duration_s=1.0,
+            n_steps=2,
+            joule_power_map_w=joule_map,
+            joule_ref_temp_c=True,  # type: ignore[arg-type]
+        )
+
+def _make_clamped_test_model(
+    *,
+    nx: int = 16,
+    ny: int = 12,
+    include_radiation: bool = True,
+    edge_clamps: tuple[ThermalEdgeClamp, ...] | None = None,
+) -> CachedThermalModel:
+    xs = np.arange(nx, dtype=np.float64) + 0.5
+    ys = np.arange(ny, dtype=np.float64) + 0.5
+    layers = [
+        ThermalLayerSpec("TopLayer", 35e-6, 0.4, z_mm=0.0),
+        ThermalLayerSpec("BottomLayer", 35e-6, 0.6, z_mm=1.6),
+    ]
+    hs = [
+        HeatSourceSpec(
+            "U1",
+            "TopLayer",
+            (nx * 0.5, ny * 0.5, 3.0, 3.0),
+            power_w=2.0,
+            theta_jb_c_per_w=10.0,
+            theta_jc_c_per_w=8.0,
+            tj_max_c=95.0,
+            package_family="QFN",
+        ),
+    ]
+    clamps = (
+        (
+            ThermalEdgeClamp(
+                start_mm=(0.0, 0.0),
+                end_mm=(0.0, float(ny)),
+                strip_width_mm=1.2,
+                temperature_c=30.0,
+            ),
+        )
+        if edge_clamps is None
+        else edge_clamps
+    )
+    mats = ThermalMaterialProps(
+        include_radiation=include_radiation,
+        edge_clamps=clamps,
+    )
+    return CachedThermalModel.from_specs(layers, xs, ys, 1.0, 1.0, heat_sources=hs, materials=mats)
+
+
+def test_pulsed_duty_cycle_clamped_reuses_two_preconditioner_buckets() -> None:
+    """6-cycle duty_cycle waveform on a clamped board builds only 2 preconditioners (ON and OFF)."""
+    model = _make_clamped_test_model()
+    wf = {"type": "duty_cycle", "period_s": 1.0, "duty": 0.2, "on_scale": 1.0, "off_scale": 0.0}
+    tr = model.solve_transient(
+        duration_s=6.0,
+        time_grid_mode="piecewise_uniform",
+        device_waveforms={"U1": wf},
+        rad_tol_c=1.0e-4,
+        rad_max_iter=12,
+        record_snapshots=True,
+        max_snapshots=4,
+    )
+    assert tr.preconditioner_builds == 2
+    assert np.all(tr.boundary_converged)
+    for k in range(1, len(tr.times_s)):
+        tol_k = max(1.0e-7, 1.0e-4 * max(float(tr.total_power_w[k]), 1.0))
+        assert tr.heat_balance_error_w[k] <= tol_k
+    assert tr.snapshots
+    assert all(len(s.clamp_heat_w) == 1 and math.isfinite(s.clamp_heat_w[0]) for s in tr.snapshots)
+
+
+def test_multirate_transient_lru_preconditioner_cache_and_eviction() -> None:
+    """3- and 4-rate alternating step grids build <=1 preconditioner per bucket; 5-rate evicts LRU."""
+    model = _make_clamped_test_model(nx=10, ny=8)
+
+    def _build_times(dts: list[float], cycles: int) -> np.ndarray:
+        seq = dts * cycles
+        return np.concatenate(([0.0], np.cumsum(seq, dtype=np.float64)))
+
+    t3 = _build_times([0.01, 0.1, 1.0], cycles=4)
+    tr3 = model.solve_transient(time_points_s=t3, rad_tol_c=1.0e-4, rad_max_iter=10)
+    assert tr3.preconditioner_builds == 3
+    assert np.all(tr3.boundary_converged)
+
+    t4 = _build_times([0.005, 0.05, 0.5, 5.0], cycles=3)
+    tr4 = model.solve_transient(time_points_s=t4, rad_tol_c=1.0e-4, rad_max_iter=10)
+    assert tr4.preconditioner_builds == 4
+    assert np.all(tr4.boundary_converged)
+
+    # 5 distinct step-size buckets exceed the default 4-entry LRU capacity and trigger eviction.
+    t5 = _build_times([0.002, 0.02, 0.2, 2.0, 20.0], cycles=2)
+    tr5 = model.solve_transient(time_points_s=t5, rad_tol_c=1.0e-4, rad_max_iter=10)
+    assert tr5.preconditioner_builds > 5
+    assert np.all(tr5.boundary_converged)
+
+
+def test_transient_isolates_steady_state_preconditioners_and_rth_on_success_and_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """solve_transient preserves steady-state preconditioners and _last_converged_matrix, even on error."""
+    model = _make_clamped_test_model(nx=10, ny=8)
+    steady = model.solve_with_joule(rad_tol_c=1.0e-5, rad_max_iter=12)
+    assert steady.boundary_converged
+    saved_lu = model._lu_factor
+    saved_mat = model._last_converged_matrix
+    assert saved_lu is not None
+    assert saved_mat is not None
+    rth_before = model.compute_device_self_rth_c_per_w()
+    assert "U1" in rth_before and rth_before["U1"] > 0.0
+
+    t_alt = np.concatenate(([0.0], np.cumsum([0.02, 0.2, 0.02, 0.2])))
+    model.solve_transient(time_points_s=t_alt, rad_tol_c=1.0e-4, rad_max_iter=10)
+    assert model._lu_factor is saved_lu
+    assert model._last_converged_matrix is saved_mat
+    assert model.compute_device_self_rth_c_per_w() == pytest.approx(rth_before, rel=1e-12)
+
+    orig_solve = model.solve_with_joule
+    call_count = 0
+
+    def _fail_second_step(*args, **kwargs):
+        nonlocal call_count
+        call_count += 1
+        if call_count >= 2:
+            raise RuntimeError("simulated transient cancellation")
+        return orig_solve(*args, **kwargs)
+
+    monkeypatch.setattr(model, "solve_with_joule", _fail_second_step)
+    with pytest.raises(RuntimeError, match="simulated transient cancellation"):
+        model.solve_transient(time_points_s=t_alt, rad_tol_c=1.0e-4, rad_max_iter=10)
+    assert model._lu_factor is saved_lu
+    assert model._last_converged_matrix is saved_mat
+
+
+def test_edge_clamp_lazy_cache_reduced_csr_hoisting_and_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Lazy edge-clamp validation, cached CSR hoisting, transient mat_csr_solved skip, and fallback."""
+    import eprjphys.solvers.thermal_25d as t25d
+
+    # Invalid clamp must NOT raise during model construction (lazy validation on solve_with_joule).
+    bad_clamp = (
+        ThermalEdgeClamp(
+            start_mm=(0.0, 0.0),
+            end_mm=(0.0, 0.0),
+            strip_width_mm=1.0,
+            temperature_c=25.0,
+        ),
+    )
+    bad_model = _make_clamped_test_model(nx=8, ny=8, edge_clamps=bad_clamp)
+    with pytest.raises(ValueError, match="Invalid clamp dimensions"):
+        bad_model.solve_with_joule()
+
+    # Valid clamped model: np.meshgrid called only once across multiple solves.
+    model = _make_clamped_test_model(nx=12, ny=10)
+    meshgrid_calls = 0
+    orig_meshgrid = np.meshgrid
+
+    def _counting_meshgrid(*args, **kwargs):
+        nonlocal meshgrid_calls
+        meshgrid_calls += 1
+        return orig_meshgrid(*args, **kwargs)
+
+    monkeypatch.setattr(np, "meshgrid", _counting_meshgrid)
+    steady_res = model.solve_with_joule(rad_tol_c=1.0e-5, rad_max_iter=12)
+    assert meshgrid_calls == 1
+    assert model._edge_clamp_cache_value is not None
+    assert model._edge_clamp_cache_value[4] is not None  # reduced_csr_template cached
+
+    # Transient solve reuses cached edge clamps AND skips mat_csr_solved (no diags() call).
+    diags_calls = 0
+    orig_diags = t25d.diags
+
+    def _counting_diags(*args, **kwargs):
+        nonlocal diags_calls
+        diags_calls += 1
+        return orig_diags(*args, **kwargs)
+
+    monkeypatch.setattr(t25d, "diags", _counting_diags)
+    cap_vec = model._build_node_heat_capacity_j_per_k()
+    prev_dt = np.zeros(model.n_total, dtype=np.float64)
+    tr_fast = model.solve_with_joule(
+        rad_tol_c=1.0e-5,
+        rad_max_iter=12,
+        _cap_over_dt=cap_vec / 0.1,
+        _prev_delta_t=prev_dt,
+    )
+    assert meshgrid_calls == 1
+    assert diags_calls == 0
+
+    # Fallback when len(self._csr_diag_slots) != self.n_total must match bit-for-bit within tolerance.
+    fallback_model = _make_clamped_test_model(nx=12, ny=10)
+    fallback_model._csr_diag_slots = np.zeros(0, dtype=np.int64)
+    tr_fallback = fallback_model.solve_with_joule(
+        rad_tol_c=1.0e-5,
+        rad_max_iter=12,
+        _cap_over_dt=cap_vec / 0.1,
+        _prev_delta_t=prev_dt,
+    )
+    assert fallback_model._edge_clamp_cache_value is not None
+    assert fallback_model._edge_clamp_cache_value[4] is None
+    np.testing.assert_allclose(tr_fast.temperature_c, tr_fallback.temperature_c, atol=1e-9, rtol=1e-9)
+    assert tr_fast.clamp_heat_w == pytest.approx(tr_fallback.clamp_heat_w, rel=1e-9, abs=1e-9)
+    assert tr_fast.heat_balance_error_w == pytest.approx(
+        tr_fallback.heat_balance_error_w, rel=1e-7, abs=1e-9
+    )
+    assert steady_res.clamp_heat_w
 

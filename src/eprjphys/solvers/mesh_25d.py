@@ -53,15 +53,12 @@ from eprjphys.solvers.mesh_geometry import (
     coerce_via_spec,
     extract_polygonal,
     is_multilayer_pad,
-    iter_geom_parts,
-    pad_copper_layer,
     polygon_cell_areas,
     rasterize_board_copper_fill,
     rasterize_geometry,
     rasterize_part_boxes,
     rasterize_rects_and_disks_and_traces,
     rasterize_trace_supercover,
-    repair_polygon_with_holes,
     resolve_layer_z_mm,
     sub_cell_copper_fraction,
     terminal_geometry,
@@ -96,15 +93,12 @@ _coerce_layer_spec = coerce_layer_spec
 _coerce_via_spec = coerce_via_spec
 _extract_polygonal = extract_polygonal
 _is_multilayer_pad = is_multilayer_pad
-_iter_geom_parts = iter_geom_parts
-_pad_copper_layer = pad_copper_layer
 _polygon_cell_areas = polygon_cell_areas
 _rasterize_board_copper_fill = rasterize_board_copper_fill
 _rasterize_geometry = rasterize_geometry
 _rasterize_part_boxes = rasterize_part_boxes
 _rasterize_rects_and_disks_and_traces = rasterize_rects_and_disks_and_traces
 _rasterize_trace_supercover = rasterize_trace_supercover
-_repair_polygon_with_holes = repair_polygon_with_holes
 _resolve_layer_z_mm = resolve_layer_z_mm
 _sub_cell_copper_fraction = sub_cell_copper_fraction
 _terminal_geometry = terminal_geometry

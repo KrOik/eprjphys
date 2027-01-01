@@ -22,7 +22,10 @@ class ThermalState:
     model: CachedThermalModel
     result: Thermal25DResult | None = None
     joule_power_w: float = 0.0
+    supply_joule_power_w: float = 0.0
+    ground_joule_power_w: float = 0.0
     drop_mv: float | None = None
+    joule_rails_summary: tuple[dict, ...] = ()
     iterations: int = 0
     feedback_ok: bool = True
 
@@ -130,7 +133,8 @@ def initial_board_rise(model: CachedThermalModel, power_w: float) -> np.ndarray 
     if zero_conv:
         if not (mats.include_radiation and mats.emissivity > 0.0):
             return None
-        from eprjphys.solvers.thermal_25d import CELSIUS_TO_KELVIN, STEFAN_BOLTZMANN
+        from eprjphys.core.units import STEFAN_BOLTZMANN
+        from eprjphys.solvers.thermal_25d import CELSIUS_TO_KELVIN
 
         area_cells = (
             float(model.board_area_fraction.sum())

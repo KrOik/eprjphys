@@ -628,7 +628,7 @@ def test_http_bridge_ota_catalog_endpoints(tmp_path: Path):
         ota_catalog_store=catalog_store,
         quiet=True,
     )
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     base_url = f"http://127.0.0.1:{server.port}"
     try:
@@ -786,7 +786,7 @@ def test_ota_sync_rejects_non_public_hosts_ips_and_userinfo_before_connecting(tm
         ota_catalog_store=catalog_store,
         quiet=True,
     )
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     base_url = f"http://127.0.0.1:{server.port}"
     try:
@@ -944,7 +944,7 @@ def test_redirect_handler_blocks_https_downgrade_loopback_and_excess_hops():
 
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
     port = httpd.server_address[1]
-    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     t.start()
     try:
         with pytest.raises(OtaCatalogStoreError) as exc_live_meta:
@@ -1090,7 +1090,7 @@ def test_http_bridge_ota_sync_sanitizes_internal_errors(tmp_path: Path):
         ota_sync_client=sync_client,
         quiet=True,
     )
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     base_url = f"http://127.0.0.1:{server.port}"
     try:

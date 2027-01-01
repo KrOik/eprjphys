@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import time
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ import pytest
 from eprjphys.adapters.kicad_pcb import load_kicad_board, transform_kicad_model_vertices
 from eprjphys.adapters.step_mesh_loader import (
     StepCadExtraRequiredError,
+    _triangulate_planar_polygon,
     load_step_solids,
 )
 from eprjphys.core.ir import BoardGeometry, BoardOutline, Component, Pad, StackupLayer
@@ -34,6 +36,7 @@ from eprjphys.solvers.thermal_25d import (
     ThermalEdgeClamp,
     ThermalLayerSpec,
     ThermalMaterialProps,
+    build_thermal_material_props,
     extract_device_heat_sources_from_board,
     solve_thermal_25d,
     solve_transient_thermal_25d,
@@ -997,6 +1000,422 @@ def test_obj_bridge_and_transient_and_baseline_invariance() -> None:
     assert base1.solid_3d_results == []
 
 
+def test_transient_step_voxel_network_nonuniform_device_waveforms_power_accounting() -> None:
+    """Case B: STEP voxel_network with non-uniform per-device scales/waveforms conserves energy."""
+    dx_mm = 2.0
+    xs = np.arange(1.0, 20.0, dx_mm, dtype=np.float64)
+    ys = np.arange(1.0, 20.0, dx_mm, dtype=np.float64)
+    layers = [
+        ThermalLayerSpec(name="TopLayer", copper_thickness_m=35e-6, copper_fill=0.5, z_mm=0.0),
+        ThermalLayerSpec(name="BottomLayer", copper_thickness_m=35e-6, copper_fill=0.5, z_mm=-1.6),
+    ]
+    mats = ThermalMaterialProps(
+        h_conv_top_w_per_m2k=15.0,
+        h_conv_bottom_w_per_m2k=15.0,
+        include_radiation=False,
+        use_temp_dependent_convection=False,
+    )
+    box_u1 = _make_box_solid(2.0, 2.0, 0.0, 6.0, 6.0, 2.0, name="pkg_u1", refdes="U1", solid_id=0)
+    box_u2 = _make_box_solid(
+        12.0, 12.0, 0.0, 16.0, 16.0, 2.0, name="pkg_u2", refdes="U2", solid_id=1
+    )
+    spec_u1 = Solid3DThermalSpec(solids=(box_u1,), refdes="U1", power_w=1.0, target_voxel_mm=2.0)
+    spec_u2 = Solid3DThermalSpec(solids=(box_u2,), refdes="U2", power_w=2.0, target_voxel_mm=2.0)
+
+    tr = solve_transient_thermal_25d(
+        layers=layers,
+        x_coords_mm=xs,
+        y_coords_mm=ys,
+        dx_mm=dx_mm,
+        dy_mm=dx_mm,
+        duration_s=1.0,
+        n_steps=4,
+        time_grid_mode="uniform",
+        materials=mats,
+        solid_3d_specs=(spec_u1, spec_u2),
+        power_scale=1.0,
+        device_power_scale={"U1": 0.5, "U2": 2.0},
+        device_waveforms={"U1": {"type": "pulse", "t_start_s": 0.0, "pulse_width_s": 0.5}},
+        record_snapshots=True,
+    )
+
+    assert len(tr.snapshots) == 4
+    # t=0: U1 pulse active (1.0 * 0.5 = 0.5 W), U2 constant (2.0 * 2.0 = 4.0 W)
+    assert tr.device_powers_w["U1"][0] == pytest.approx(0.5, rel=1e-9)
+    assert tr.device_powers_w["U2"][0] == pytest.approx(4.0, rel=1e-9)
+    assert tr.total_power_w[0] == pytest.approx(4.5, rel=1e-9)
+
+    for k, snap in enumerate(tr.snapshots, start=1):
+        t_k = float(tr.times_s[k])
+        expected_u1_w = 0.5 if t_k <= 0.5 + 1e-12 else 0.0
+        expected_u2_w = 4.0
+        expected_total_w = expected_u1_w + expected_u2_w
+
+        assert tr.device_powers_w["U1"][k] == pytest.approx(expected_u1_w, rel=1e-9)
+        assert tr.device_powers_w["U2"][k] == pytest.approx(expected_u2_w, rel=1e-9)
+        assert tr.total_power_w[k] == pytest.approx(expected_total_w, rel=1e-9)
+        assert snap.total_power_w == pytest.approx(expected_total_w, rel=1e-9)
+
+        by_ref = {d.refdes: d for d in snap.device_results}
+        assert by_ref["U1"].power_w == pytest.approx(expected_u1_w, rel=1e-9)
+        assert by_ref["U2"].power_w == pytest.approx(expected_u2_w, rel=1e-9)
+        if expected_u1_w == 0.0:
+            assert by_ref["U1"].heat_to_board_ratio == 0.0
+
+        tol_k = max(1.0e-7, 1.0e-4 * float(tr.total_power_w[k]))
+        assert tr.heat_balance_error_w[k] <= tol_k, (
+            f"Step {k} (t={t_k}s): err={tr.heat_balance_error_w[k]} > tol={tol_k}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# 8. Vacuum zero-power radiation equilibrium & ambient sink parity
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("t_rad_c", [80.0, -40.0, 25.0])
+def test_vacuum_zero_power_step_voxel_radiation_equilibrium(t_rad_c: float) -> None:
+    """Zero-power STEP 3D voxel solid + PCB in vacuum must equilibrate to T_rad."""
+    dx_mm = 2.0
+    xs = np.arange(1.0, 12.0, dx_mm)
+    ys = np.arange(1.0, 12.0, dx_mm)
+    t_amb_c = 25.0
+
+    layers = [
+        ThermalLayerSpec(name="TopLayer", copper_thickness_m=35e-6, copper_fill=1.0, z_mm=0.0),
+        ThermalLayerSpec(name="BottomLayer", copper_thickness_m=35e-6, copper_fill=1.0, z_mm=-1.6),
+    ]
+    mats = build_thermal_material_props(
+        ambient_temp_c=t_amb_c,
+        convection="vacuum",
+        radiation=True,
+        emissivity=0.85,
+        radiation_sink_temp_c=t_rad_c,
+    )
+    housing = _make_box_solid(3.0, 3.0, 0.0, 9.0, 9.0, 3.0, name="plastic_housing", solid_id=0)
+    spec = Solid3DThermalSpec(
+        solids=(housing,),
+        refdes="U_RAD",
+        power_w=0.0,
+        material_overrides={
+            "plastic_housing": SolidMaterialProps(
+                "plastic_housing",
+                k_w_per_mk=0.25,
+                rho_cp_j_per_m3k=1.5e6,
+                emissivity=0.85,
+            ),
+        },
+        target_voxel_mm=1.0,
+        adiabatic_exterior=False,
+    )
+
+    res = solve_thermal_25d(
+        layers=layers,
+        x_coords_mm=xs,
+        y_coords_mm=ys,
+        dx_mm=dx_mm,
+        dy_mm=dx_mm,
+        ambient_temp_c=t_amb_c,
+        materials=mats,
+        solid_3d_specs=(spec,),
+        rad_tol_c=1e-6,
+    )
+
+    assert res.boundary_converged
+    assert abs(res.peak_temp_c - t_rad_c) < 1e-3
+    assert abs(res.mean_temp_c - t_rad_c) < 1e-3
+    assert len(res.solid_3d_results) == 1
+    s3d = res.solid_3d_results[0]
+    assert abs(s3d.peak_temp_c - t_rad_c) < 1e-3
+    assert abs(s3d.mean_temp_c - t_rad_c) < 1e-3
+    assert res.heat_balance_error_w < 1e-9
+
+
+def test_step_voxel_ambient_radiation_sink_parity() -> None:
+    """Explicit T_rad == T_amb (d_rad == 0) matches default radiation_sink_temp_c=None."""
+    dx_mm = 2.0
+    xs = np.arange(1.0, 12.0, dx_mm)
+    ys = np.arange(1.0, 12.0, dx_mm)
+    t_amb_c = 25.0
+
+    layers = [
+        ThermalLayerSpec(name="TopLayer", copper_thickness_m=35e-6, copper_fill=1.0, z_mm=0.0),
+        ThermalLayerSpec(name="BottomLayer", copper_thickness_m=35e-6, copper_fill=1.0, z_mm=-1.6),
+    ]
+    body = _make_box_solid(3.0, 3.0, 0.0, 9.0, 9.0, 3.0, name="epoxy_body", solid_id=0)
+    spec = Solid3DThermalSpec(
+        solids=(body,),
+        refdes="U_AMB",
+        power_w=1.0,
+        material_overrides={
+            "epoxy_body": SolidMaterialProps(
+                "epoxy_body",
+                k_w_per_mk=0.8,
+                rho_cp_j_per_m3k=1.8e6,
+                emissivity=0.85,
+            ),
+        },
+        target_voxel_mm=1.0,
+        adiabatic_exterior=False,
+    )
+
+    mats_default = build_thermal_material_props(
+        ambient_temp_c=t_amb_c,
+        convection="horizontal",
+        radiation=True,
+        emissivity=0.85,
+        radiation_sink_temp_c=None,
+    )
+    mats_explicit = build_thermal_material_props(
+        ambient_temp_c=t_amb_c,
+        convection="horizontal",
+        radiation=True,
+        emissivity=0.85,
+        radiation_sink_temp_c=t_amb_c,
+    )
+    res_default = solve_thermal_25d(
+        layers=layers,
+        x_coords_mm=xs,
+        y_coords_mm=ys,
+        dx_mm=dx_mm,
+        dy_mm=dx_mm,
+        ambient_temp_c=t_amb_c,
+        materials=mats_default,
+        solid_3d_specs=(spec,),
+        rad_tol_c=1e-6,
+    )
+    res_explicit = solve_thermal_25d(
+        layers=layers,
+        x_coords_mm=xs,
+        y_coords_mm=ys,
+        dx_mm=dx_mm,
+        dy_mm=dx_mm,
+        ambient_temp_c=t_amb_c,
+        materials=mats_explicit,
+        solid_3d_specs=(spec,),
+        rad_tol_c=1e-6,
+    )
+
+    assert res_default.boundary_converged and res_explicit.boundary_converged
+    assert res_explicit.peak_temp_c == pytest.approx(res_default.peak_temp_c, abs=1e-9)
+    assert res_explicit.solid_3d_results[0].peak_temp_c == pytest.approx(
+        res_default.solid_3d_results[0].peak_temp_c, abs=1e-9
+    )
+    assert res_explicit.solid_3d_results[0].mean_temp_c == pytest.approx(
+        res_default.solid_3d_results[0].mean_temp_c, abs=1e-9
+    )
+    assert res_explicit.heat_balance_error_w < 1e-6
+
+
+# ---------------------------------------------------------------------------
+# 6. Planar polygon ear-clipping correctness, STEP manifold & performance
+# ---------------------------------------------------------------------------
+
+
+def _polygon_area_3d(pts_3d: np.ndarray, normal: np.ndarray) -> float:
+    """Compute unsigned area of a planar 3D polygon via Newell's method."""
+    n_hat = normal / np.linalg.norm(normal)
+    nxt = np.roll(pts_3d, -1, axis=0)
+    return abs(0.5 * float(np.dot(np.cross(pts_3d, nxt).sum(axis=0), n_hat)))
+
+
+def _make_convex_polygon_3d(n: int) -> np.ndarray:
+    angles = np.linspace(0.0, 2.0 * math.pi, n, endpoint=False)
+    return np.column_stack((15.0 * np.cos(angles), 15.0 * np.sin(angles), np.zeros(n)))
+
+
+def _make_concave_filleted_polygon_3d(n: int) -> np.ndarray:
+    angles = np.linspace(0.0, 2.0 * math.pi, n, endpoint=False)
+    radii = np.full(n, 20.0)
+    for center in (n // 8, 3 * n // 8, 5 * n // 8, 7 * n // 8):
+        radii[center % n] = 13.0
+    return np.column_stack((radii * np.cos(angles), radii * np.sin(angles), np.zeros(n)))
+
+
+def _make_thin_c_bracket_polygon_3d(n: int) -> np.ndarray:
+    half = n // 2
+    theta_out = np.linspace(-5.0 * math.pi / 6.0, 5.0 * math.pi / 6.0, half)
+    theta_in = np.linspace(5.0 * math.pi / 6.0, -5.0 * math.pi / 6.0, n - half)
+    r_out = 20.0
+    r_in = 19.2
+    xs = np.concatenate([r_out * np.cos(theta_out), r_in * np.cos(theta_in)])
+    ys = np.concatenate([r_out * np.sin(theta_out), r_in * np.sin(theta_in)])
+    return np.column_stack((xs, ys, np.zeros(n)))
+
+
+def _make_concave_flange_polygon_3d(n: int) -> np.ndarray:
+    angles = np.linspace(0.0, 2.0 * math.pi, n, endpoint=False)
+    radii = np.where(np.arange(n) % 2 == 0, 20.0, 16.0)
+    return np.column_stack((radii * np.cos(angles), radii * np.sin(angles), np.zeros(n)))
+
+
+def _make_collinear_edge_polygon_3d() -> np.ndarray:
+    # L-shaped concave polygon with multiple collinear points along edges
+    pts = [
+        (0.0, 0.0, 0.0),
+        (5.0, 0.0, 0.0),
+        (10.0, 0.0, 0.0),
+        (15.0, 0.0, 0.0),
+        (20.0, 0.0, 0.0),
+        (20.0, 4.0, 0.0),
+        (20.0, 8.0, 0.0),
+        (14.0, 8.0, 0.0),
+        (8.0, 8.0, 0.0),
+        (8.0, 14.0, 0.0),
+        (8.0, 20.0, 0.0),
+        (4.0, 20.0, 0.0),
+        (0.0, 20.0, 0.0),
+        (0.0, 10.0, 0.0),
+    ]
+    return np.asarray(pts, dtype=np.float64)
+
+
+def _assert_valid_triangulation(
+    pts_3d: np.ndarray,
+    expected_normal: np.ndarray,
+    tris: list[tuple[int, int, int]],
+    *,
+    allow_zero_area_tris: bool = False,
+) -> None:
+    n = pts_3d.shape[0]
+    assert len(tris) == n - 2
+    n_hat = expected_normal / np.linalg.norm(expected_normal)
+    signed_area_sum = 0.0
+    for i0, i1, i2 in tris:
+        assert 0 <= i0 < n and 0 <= i1 < n and 0 <= i2 < n
+        assert len({i0, i1, i2}) == 3
+        cross = np.cross(pts_3d[i1] - pts_3d[i0], pts_3d[i2] - pts_3d[i0])
+        signed_area = 0.5 * float(np.dot(cross, n_hat))
+        if allow_zero_area_tris:
+            assert signed_area >= -1e-12
+        else:
+            assert signed_area > 0.0
+        signed_area_sum += signed_area
+    expected_area = _polygon_area_3d(pts_3d, expected_normal)
+    assert math.isclose(signed_area_sum, expected_area, rel_tol=1e-6, abs_tol=1e-9)
+
+
+def _build_step_extruded_prism(pts_2d: np.ndarray, height: float, solid_name: str = "concave_prism") -> bytes:
+    """Build an ISO 10303-21 MANIFOLD_SOLID_BREP prism from a CCW 2D polygon."""
+    n = pts_2d.shape[0]
+    lines = [
+        "ISO-10303-21;",
+        "HEADER;",
+        "FILE_DESCRIPTION(('Concave prism STEP test'),'2;1');",
+        "FILE_NAME('prism.step','2026-01-01T00:00:00',(''),(''),'','','');",
+        "FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF'));",
+        "ENDSEC;",
+        "DATA;",
+    ]
+    cur = 1
+
+    def _add(body: str) -> int:
+        nonlocal cur
+        eid = cur
+        cur += 1
+        lines.append(f"#{eid} = {body};")
+        return eid
+
+    bot_ids = [_add(f"CARTESIAN_POINT('',({float(x)},{float(y)},0.0))") for x, y in pts_2d]
+    top_ids = [_add(f"CARTESIAN_POINT('',({float(x)},{float(y)},{height}))") for x, y in pts_2d]
+
+    face_ids: list[int] = []
+
+    def _add_face(loop_pt_ids: list[int], normal: tuple[float, float, float]) -> None:
+        loop_refs = ",".join(f"#{pid}" for pid in loop_pt_ids)
+        pl_id = _add(f"POLY_LOOP('',({loop_refs}))")
+        fb_id = _add(f"FACE_OUTER_BOUND('',#{pl_id},.T.)")
+        n_dir = _add(f"DIRECTION('',({normal[0]},{normal[1]},{normal[2]}))")
+        ax_id = _add(f"AXIS2_PLACEMENT_3D('',#{loop_pt_ids[0]},#{n_dir},$)")
+        plane_id = _add(f"PLANE('',#{ax_id})")
+        face_ids.append(_add(f"ADVANCED_FACE('',(#{fb_id}),#{plane_id},.T.)"))
+
+    # Bottom face (-z, reversed loop for outward normal) and top face (+z)
+    _add_face(list(reversed(bot_ids)), (0.0, 0.0, -1.0))
+    _add_face(list(top_ids), (0.0, 0.0, 1.0))
+
+    # Side quad faces
+    for k in range(n):
+        k_next = (k + 1) % n
+        dx = float(pts_2d[k_next, 0] - pts_2d[k, 0])
+        dy = float(pts_2d[k_next, 1] - pts_2d[k, 1])
+        length = math.hypot(dx, dy)
+        nx, ny = dy / length, -dx / length
+        _add_face([bot_ids[k], bot_ids[k_next], top_ids[k_next], top_ids[k]], (nx, ny, 0.0))
+
+    shell_id = _add(f"CLOSED_SHELL('',({','.join(f'#{fid}' for fid in face_ids)}))")
+    _add(f"MANIFOLD_SOLID_BREP('{solid_name}',#{shell_id})")
+    lines.extend(["ENDSEC;", "END-ISO-10303-21;"])
+    return "\n".join(lines).encode("utf-8")
+
+
+def test_triangulate_planar_polygon_shapes_winding_and_collinear() -> None:
+    normal_pos = np.array([0.0, 0.0, 1.0])
+    normal_neg = np.array([0.0, 0.0, -1.0])
+
+    # 1. Convex polygon
+    convex_pts = _make_convex_polygon_3d(64)
+    _assert_valid_triangulation(convex_pts, normal_pos, _triangulate_planar_polygon(convex_pts, normal_pos))
+
+    # 2. Concave filleted/notched polygon
+    filleted_pts = _make_concave_filleted_polygon_3d(64)
+    _assert_valid_triangulation(filleted_pts, normal_pos, _triangulate_planar_polygon(filleted_pts, normal_pos))
+
+    # 3. Thin-walled C-bracket
+    c_bracket_pts = _make_thin_c_bracket_polygon_3d(60)
+    _assert_valid_triangulation(c_bracket_pts, normal_pos, _triangulate_planar_polygon(c_bracket_pts, normal_pos))
+
+    # 4. Reversed winding (CW vertices with +Z normal, and CCW vertices with -Z normal)
+    reversed_pts = c_bracket_pts[::-1].copy()
+    _assert_valid_triangulation(reversed_pts, normal_pos, _triangulate_planar_polygon(reversed_pts, normal_pos))
+    _assert_valid_triangulation(c_bracket_pts, normal_neg, _triangulate_planar_polygon(c_bracket_pts, normal_neg))
+
+    # 5. Collinear-edge concave polygon
+    collinear_pts = _make_collinear_edge_polygon_3d()
+    _assert_valid_triangulation(
+        collinear_pts,
+        normal_pos,
+        _triangulate_planar_polygon(collinear_pts, normal_pos),
+        allow_zero_area_tris=True,
+    )
+
+    # 6. Degenerate all-collinear fallback terminates cleanly with n - 2 triangles
+    degen_pts = np.array([[float(i), 0.0, 0.0] for i in range(6)], dtype=np.float64)
+    degen_tris = _triangulate_planar_polygon(degen_pts, normal_pos)
+    assert len(degen_tris) == 4
+
+
+def test_step_loader_concave_c_bracket_prism_is_manifold() -> None:
+    pts_3d = _make_thin_c_bracket_polygon_3d(40)
+    height = 3.5
+    raw = _build_step_extruded_prism(pts_3d[:, :2], height=height, solid_name="c_bracket_al")
+    res = load_step_solids(raw, prefer_ocp=False)
+    assert res.warnings == []
+    assert len(res.solids) == 1
+    solid = res.solids[0]
+    assert solid.is_manifold
+    expected_vol = _polygon_area_3d(pts_3d, np.array([0.0, 0.0, 1.0])) * height
+    assert math.isclose(solid.volume_mm3, expected_vol, rel_tol=1e-5)
+
+
+def test_triangulate_planar_polygon_performance_regression() -> None:
+    normal = np.array([0.0, 0.0, 1.0])
+
+    c_bracket_200 = _make_thin_c_bracket_polygon_3d(200)
+    t0 = time.perf_counter()
+    tris_c = _triangulate_planar_polygon(c_bracket_200, normal)
+    dt_c = time.perf_counter() - t0
+    _assert_valid_triangulation(c_bracket_200, normal, tris_c)
+    assert dt_c < 0.25, f"200-vertex C-bracket triangulation took {dt_c * 1000:.1f} ms"
+
+    flange_1000 = _make_concave_flange_polygon_3d(1000)
+    t1 = time.perf_counter()
+    tris_f = _triangulate_planar_polygon(flange_1000, normal)
+    dt_f = time.perf_counter() - t1
+    _assert_valid_triangulation(flange_1000, normal, tris_f)
+    assert dt_f < 0.25, f"1000-vertex concave flange triangulation took {dt_f * 1000:.1f} ms"
+
+
 def test_tim_interface_spec_matches_canonical_thermal_interface_spec() -> None:
     """ThermalInterfaceSpec(t_tim_m=0.2e-3) and TimInterfaceSpec(thickness_mm=0.2) agree exactly."""
     from eprjphys.solvers.thermal_3d_voxel import (
@@ -1177,4 +1596,3 @@ def test_compatibility_facade_reexports_and_material_validation() -> None:
         SolidMaterialProps(name="bad_rcp", rho_cp_j_per_m3k=-1.0)
     with pytest.raises(ValueError, match="emissivity"):
         SolidMaterialProps(name="bad_eps", emissivity=1.5)
-

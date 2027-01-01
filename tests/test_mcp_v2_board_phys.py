@@ -498,6 +498,9 @@ async def test_remaining_board_power_signal_studies_and_error_handling() -> None
 
     server = _build_server(bridge_server=bridge)
     async with open_client_session(server) as session:
+        from _demo_board_helpers import find_usb_diff_pair
+
+        usb_pair = find_usb_diff_pair()
         # Resolve via board_token on board_readiness!
         readiness = await session.call_tool(
             "eprjphys_board_readiness",
@@ -563,16 +566,16 @@ async def test_remaining_board_power_signal_studies_and_error_handling() -> None
             ("eprjphys_signal_coverage", {"board_ref": board_ref, "pixel_mm": 1.0}),
             (
                 "eprjphys_signal_impedance_tolerance",
-                {"board_ref": board_ref, "nets": ["PA0", "PA1"]},
+                {"board_ref": board_ref, "nets": list(usb_pair)},
             ),
-            ("eprjphys_signal_waveform", {"board_ref": board_ref, "nets": ["PA0"]}),
+            ("eprjphys_signal_waveform", {"board_ref": board_ref, "nets": [usb_pair[0]]}),
             ("eprjphys_signal_crosstalk", {"board_ref": board_ref}),
             ("eprjphys_signal_exposure", {"board_ref": board_ref}),
             (
                 "eprjphys_signal_tradeoff",
-                {"board_ref": board_ref, "config": {"pair": ["PA0", "PA1"]}},
+                {"board_ref": board_ref, "config": {"pair": list(usb_pair)}},
             ),
-            ("eprjphys_signal_netlist", {"board_ref": board_ref, "nets": ["PA0"]}),
+            ("eprjphys_signal_netlist", {"board_ref": board_ref, "nets": [usb_pair[0]]}),
             (
                 "eprjphys_signal_return_study",
                 {
@@ -1118,7 +1121,7 @@ async def test_signal_waveform_defaults_no_spectrum_inline_and_preserves_explici
         assert default_sc.get("truncated") is not True
         inline_text = default_res.content[0].text  # type: ignore[union-attr]
         assert len(inline_text) <= MAX_INLINE_CHARS
-        assert len(default_sc["lanes"]) == 1
+        assert len(default_sc["lanes"]) == len(baseline["lanes"]) >= 1
         lane = default_sc["lanes"][0]
         assert "spectrum" not in lane
 

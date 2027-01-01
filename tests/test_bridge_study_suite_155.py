@@ -8,7 +8,11 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+import pytest
+
 from eprjphys.server.http_bridge import BridgeServer
+
+pytestmark = pytest.mark.integration
 
 
 def _post_json(base: str, path: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -27,10 +31,11 @@ def _post_json(base: str, path: str, payload: dict[str, Any]) -> tuple[int, dict
         return err.code, json.loads(err.read().decode("utf-8"))
 
 
+@pytest.mark.integration
 def test_wave155_deep_pde_routes_roundtrip() -> None:
     srv = BridgeServer(("127.0.0.1", 0))
     base = f"http://127.0.0.1:{srv.server_address[1]}"
-    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     th.start()
     try:
         code, r1 = _post_json(base, "/api/v1/study/multicond-fvm-2d", {"n_conductors": 3})
