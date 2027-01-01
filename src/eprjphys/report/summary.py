@@ -1598,14 +1598,9 @@ def render_offline_html_summary(summary: HotspotSummary, out_path: Path) -> Path
     temp_card_cls = "bad" if temp_sev == "error" else ("warn" if temp_sev == "warn" else "muted")
     rp_card_cls = "warn" if summary.return_path_crossings > 0 else "good"
 
-    doc = f"""<!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>EprjPhys PCB 预检摘要 - {html.escape(summary.board_name)}</title>
-  <style>
-    :root {{
+    from eprjphys.report.html_shell import render_html_shell
+
+    styles = """    :root {
       --bg: #f8fafc;
       --surface: #ffffff;
       --border: #e2e8f0;
@@ -1618,9 +1613,9 @@ def render_offline_html_summary(summary: HotspotSummary, out_path: Path) -> Path
       --warn-bg: #fef3c7;
       --bad: #b91c1c;
       --bad-bg: #fee2e2;
-    }}
-    @media (prefers-color-scheme: dark) {{
-      :root {{
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
         --bg: #0f172a;
         --surface: #1e293b;
         --border: #334155;
@@ -1633,10 +1628,10 @@ def render_offline_html_summary(summary: HotspotSummary, out_path: Path) -> Path
         --warn-bg: rgba(245, 158, 11, 0.18);
         --bad: #f87171;
         --bad-bg: rgba(239, 68, 68, 0.18);
-      }}
-    }}
-    * {{ box-sizing: border-box; }}
-    body {{
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
       font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
       max-width: 1040px;
       margin: 0 auto;
@@ -1645,8 +1640,8 @@ def render_offline_html_summary(summary: HotspotSummary, out_path: Path) -> Path
       color: var(--text);
       line-height: 1.5;
       font-variant-numeric: tabular-nums;
-    }}
-    header {{
+    }
+    header {
       display: flex;
       flex-wrap: wrap;
       justify-content: space-between;
@@ -1655,78 +1650,77 @@ def render_offline_html_summary(summary: HotspotSummary, out_path: Path) -> Path
       border-bottom: 1px solid var(--border);
       padding-bottom: 14px;
       margin-bottom: 18px;
-    }}
-    h1 {{ margin: 0; font-size: 1.35rem; }}
-    h2 {{ margin: 0 0 12px; font-size: 1.05rem; }}
-    .pill {{
+    }
+    h1 { margin: 0; font-size: 1.35rem; }
+    h2 { margin: 0 0 12px; font-size: 1.05rem; }
+    .pill {
       display: inline-block;
       padding: 3px 10px;
       border-radius: 999px;
       font-size: 0.8rem;
       font-weight: 600;
-    }}
-    .pill.good {{ background: var(--good-bg); color: var(--good); }}
-    .pill.warn {{ background: var(--warn-bg); color: var(--warn); }}
-    .pill.bad {{ background: var(--bad-bg); color: var(--bad); }}
-    .panel {{
+    }
+    .pill.good { background: var(--good-bg); color: var(--good); }
+    .pill.warn { background: var(--warn-bg); color: var(--warn); }
+    .pill.bad { background: var(--bad-bg); color: var(--bad); }
+    .panel {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 16px;
       margin-bottom: 16px;
-    }}
-    .grid {{
+    }
+    .grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
       gap: 12px;
       margin-bottom: 16px;
-    }}
-    .card {{
+    }
+    .card {
       background: var(--surface);
       border: 1px solid var(--border);
       border-top: 3px solid var(--border);
       border-radius: 10px;
       padding: 14px 16px;
-    }}
-    .card.good {{ border-top-color: var(--good); }}
-    .card.warn {{ border-top-color: var(--warn); }}
-    .card.bad {{ border-top-color: var(--bad); }}
-    .label {{ font-size: 0.82rem; color: var(--muted); }}
-    .val {{ font-size: 1.45rem; font-weight: 700; margin-top: 4px; }}
-    .sub {{ font-size: 0.82rem; color: var(--muted); margin-top: 4px; }}
-    .overview {{
+    }
+    .card.good { border-top-color: var(--good); }
+    .card.warn { border-top-color: var(--warn); }
+    .card.bad { border-top-color: var(--bad); }
+    .label { font-size: 0.82rem; color: var(--muted); }
+    .val { font-size: 1.45rem; font-weight: 700; margin-top: 4px; }
+    .sub { font-size: 0.82rem; color: var(--muted); margin-top: 4px; }
+    .overview {
       padding: 12px 14px;
       background: var(--surface);
       border: 1px solid var(--border);
       border-left: 4px solid var(--accent);
       border-radius: 8px;
       margin-bottom: 16px;
-    }}
-    .overview.sev-bad {{ border-left-color: var(--bad); }}
-    .overview.sev-warn {{ border-left-color: var(--warn); }}
-    .overview.sev-good {{ border-left-color: var(--good); }}
-    ul.findings {{ list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }}
-    ul.findings li {{
+    }
+    .overview.sev-bad { border-left-color: var(--bad); }
+    .overview.sev-warn { border-left-color: var(--warn); }
+    .overview.sev-good { border-left-color: var(--good); }
+    ul.findings { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+    ul.findings li {
       display: flex;
       gap: 10px;
       align-items: baseline;
       padding: 8px 10px;
       border: 1px solid var(--border);
       border-radius: 6px;
-    }}
-    ul.findings li.empty {{ color: var(--muted); }}
-    .finding-idx {{
+    }
+    ul.findings li.empty { color: var(--muted); }
+    .finding-idx {
       font-size: 0.78rem;
       font-weight: 700;
       color: var(--accent);
       min-width: 24px;
-    }}
-    .table-wrap {{ overflow-x: auto; }}
-    table {{ width: 100%; border-collapse: collapse; font-size: 0.88rem; }}
-    th, td {{ padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; }}
-    th {{ color: var(--muted); font-weight: 600; }}
-    code {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
-    .note {{
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+    th { color: var(--muted); font-weight: 600; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .note {
       margin-top: 16px;
       padding: 10px 14px;
       border-left: 3px solid var(--warn);
@@ -1734,18 +1728,17 @@ def render_offline_html_summary(summary: HotspotSummary, out_path: Path) -> Path
       border-radius: 6px;
       font-size: 0.85rem;
       color: var(--text);
-    }}
-    @media print {{
-      body {{ background: #fff; color: #000; padding: 0; }}
-      .panel, .card {{ break-inside: avoid; }}
-    }}
-  </style>
-</head>
-<body>
-  <header>
-    <h1>EprjPhys 板级预检摘要：{html.escape(summary.board_name)}</h1>
-    <span class="pill {verdict_cls}">{verdict_text}</span>
-  </header>
+    }
+    @media print {
+      body { background: #fff; color: #000; padding: 0; }
+      .panel, .card { break-inside: avoid; }
+    }"""
+
+    header_html = (
+        f"\n    <h1>EprjPhys 板级预检摘要：{html.escape(summary.board_name)}</h1>\n"
+        f'    <span class="pill {verdict_cls}">{verdict_text}</span>\n  '
+    )
+    main_html = f"""
   {overview_html}
   <div class="grid">
     <div class="card {drop_card_cls}">
@@ -1772,9 +1765,13 @@ def render_offline_html_summary(summary: HotspotSummary, out_path: Path) -> Path
   </section>
   {junction_section}
   <p class="note">{html.escape(summary.modeling_scope_note)}</p>
-</body>
-</html>
 """
+    doc = render_html_shell(
+        title=f"EprjPhys PCB 预检摘要 - {summary.board_name}",
+        styles=styles,
+        header_html=header_html,
+        main_html=main_html,
+    )
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(doc, encoding="utf-8", newline="\n")
     return out_path

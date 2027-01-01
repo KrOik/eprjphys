@@ -23,6 +23,7 @@ from eprjphys.core.ir import (
     TraceSegment,
     Via,
 )
+from eprjphys.core.payload import PREC_J
 from eprjphys.core.progressive import (
     ProgressiveTracker,
     ThroughputCalibrator,
@@ -31,7 +32,7 @@ from eprjphys.core.progressive import (
 )
 from eprjphys.core.telemetry import reset_default_tracker
 from eprjphys.orchestration.bridge_cache import CachedBoardEntry
-from eprjphys.orchestration.rail_scan import scan_all_rails
+from eprjphys.orchestration.rail_scan import RailScanItem, scan_all_rails
 from eprjphys.server.http_bridge import BridgeServer
 from eprjphys.services.power_service import run_power_triage
 from eprjphys.solvers import BoardDiscretization, RailSolveSpec, solve_multirail_pdn
@@ -611,6 +612,147 @@ def test_http_scan_rails_endpoint_surfaces_shared_ground_and_reuses_grid():
         thread.join(timeout=5)
 
 
+def test_rail_scan_item_peak_j_optional_default_and_quantization():
+    base_kwargs = dict(
+        rank=1,
+        net="5V",
+        health_level="ok",
+        severity_score=0.2,
+        nominal_voltage_v=5.0,
+        current_a=1.0,
+        max_drop_mv=10.0,
+        max_drop_limit_mv=250.0,
+        ir_drop_ratio=0.04,
+        voltage_drop_pct=0.2,
+        peak_temp_c=None,
+        peak_temp_rise_c=None,
+        via_max_utilization=0.1,
+        overloaded_vias_count=0,
+        source_refs=["J1"],
+        sink_refs=["U1"],
+    )
+    item_default = RailScanItem(**base_kwargs)
+    assert item_default.peak_j_a_per_mm2 is None
+    assert "peak_j_a_per_mm2" not in item_default.to_dict()
+
+    item_with_j = RailScanItem(**base_kwargs, peak_j_a_per_mm2=12.34567)
+    d = item_with_j.to_dict()
+    assert "peak_j_a_per_mm2" in d
+    assert d["peak_j_a_per_mm2"] == round(12.34567, PREC_J)
+    assert PREC_J == 3
+
+
+def test_scan_all_rails_emits_peak_j_in_deltas_final_report_and_shared_ground():
+    board, intent = _make_shared_ground_two_rail_board(i_5v=2.0, i_3v3=1.5, budget_mv=80.0)
+    tracker = ProgressiveTracker(
+        estimate_rail_scan_stages(board, rail_count=2, include_loop_gnd=True),
+        calibrator=ThroughputCalibrator(),
+    )
+    callback_rows: list[dict] = []
+
+    with progressive_tracker_scope(tracker):
+        report = scan_all_rails(
+            board,
+            intent=intent,
+            dx_mm=1.0,
+            include_loop_gnd=True,
+            on_rail_done=callback_rows.append,
+        )
+
+    # Phase 1 emits 2 rails and Phase 2 (shared-ground pass) re-emits the 2 updated rails.
+    assert len(callback_rows) == 4
+    delta_by_net: dict[str, float] = {}
+    for row in callback_rows:
+        assert "peak_j_a_per_mm2" in row
+        val = row["peak_j_a_per_mm2"]
+        assert isinstance(val, float) and math.isfinite(val) and val > 0.0
+        assert val == round(val, PREC_J)
+        if row["net"] in delta_by_net:
+            assert val == delta_by_net[row["net"]]
+        else:
+            delta_by_net[row["net"]] = val
+    assert set(delta_by_net) == {"5V", "3V3"}
+
+    _, deltas = tracker.deltas_since(0)
+    rail_item_deltas = [d for d in deltas if d.get("item_key") == "rail_item"]
+    assert len(rail_item_deltas) >= 2
+    for delta in rail_item_deltas:
+        rail_payload = delta["patch"]["rail"]
+        assert rail_payload["peak_j_a_per_mm2"] == delta_by_net[rail_payload["net"]]
+
+    # Shared-ground pass mutates RailScanItem in place and must preserve peak_j_a_per_mm2
+    assert report.shared_ground is not None
+    report_dict = report.to_dict()
+    assert len(report_dict["rails"]) == 2
+    for rail_row in report_dict["rails"]:
+        assert "peak_j_a_per_mm2" in rail_row
+        assert rail_row["peak_j_a_per_mm2"] == delta_by_net[rail_row["net"]]
+        assert "gnd_bounce_mv" in rail_row
+
+
+def test_http_scan_rails_peak_j_matches_analyze_endpoint():
+    board, intent = _make_shared_ground_two_rail_board(i_5v=2.0, i_3v3=1.5, budget_mv=80.0)
+    server = BridgeServer(("127.0.0.1", 0))
+    host, port = server.server_address[:2]
+    token = "tok_peak_j_equiv"
+    entry = CachedBoardEntry(
+        board_token=token,
+        filename=board.name,
+        board=board,
+        intent=intent,
+        draft_intent=intent,
+        intent_source="intent_file",
+    )
+    server.board_cache._entries[token] = entry
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        def _post_json(path: str, body: dict) -> dict:
+            req = urllib.request.Request(
+                f"http://{host}:{port}{path}",
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                assert resp.status == 200
+                return json.loads(resp.read().decode("utf-8"))
+
+        scan_payload = _post_json(
+            "/api/v1/scan-rails",
+            {"board_token": token, "dx_mm": 1.0, "coupled": False, "include_loop_gnd": False},
+        )
+        assert scan_payload["ok"] is True
+        assert len(scan_payload["rails"]) == 2
+        for rail_row in scan_payload["rails"]:
+            assert "peak_j_a_per_mm2" in rail_row
+            scan_j = rail_row["peak_j_a_per_mm2"]
+            assert isinstance(scan_j, (int, float)) and math.isfinite(scan_j) and scan_j > 0.0
+            assert scan_j == round(scan_j, PREC_J)
+
+            analyze_payload = _post_json(
+                "/api/v1/analyze",
+                {
+                    "board_token": token,
+                    "net": rail_row["net"],
+                    "voltage_v": rail_row["nominal_voltage_v"],
+                    "current_a": rail_row["current_a"],
+                    "dx_mm": 1.0,
+                    "coupled": False,
+                    "include_loop_gnd": False,
+                    "skip_return_path": True,
+                    "skip_board_audits": True,
+                    "top_n": 1,
+                },
+            )
+            assert analyze_payload["ok"] is True
+            assert scan_j == analyze_payload["summary"]["peak_j_a_per_mm2"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
 def _make_hot_and_cool_shared_ground_board() -> tuple[BoardGeometry, PowerIntent]:
     """Two rails sharing a solid GND plane: hot 6.0 A 5V_HIGH and cool 0.05 A 3V3_LOW."""
     stackup = [
@@ -800,4 +942,3 @@ def test_masked_rail_thermal_peaks_handles_invalid_masks_and_missing_thermal():
     mask[0, 1, 2] = True
     nan_th = _DummyThermal(np.full((2, 3, 4), np.nan), np.full((2, 3, 4), np.inf))
     assert _masked_rail_thermal_peaks(mask, nan_th) == (None, None)
-

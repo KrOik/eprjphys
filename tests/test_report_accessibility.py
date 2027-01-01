@@ -545,3 +545,385 @@ def test_report_keyboard_interactions_in_chromium(tmp_path: Path) -> None:
             assert after_scroll > before_scroll
 
         browser.close()
+
+
+class _SecondaryReportParser(HTMLParser):
+    """HTMLParser collecting WCAG 2.2 structural facts for shared-shell reports."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.html_attrs: dict[str, str | None] = {}
+        self.has_viewport_meta = False
+        self.skip_links: list[dict[str, str | None]] = []
+        self.header_count = 0
+        self.main_count = 0
+        self.main_ids: list[str | None] = []
+        self.footer_count = 0
+        self.h1_count = 0
+        self.h1_in_header_count = 0
+        self.empty_b_count = 0
+        self.heat_scale_spans: list[dict[str, str | None]] = []
+        self.buttons_by_id: dict[str, dict[str, str | None]] = {}
+        self.canvas_by_id: dict[str, dict[str, str | None]] = {}
+        self.output_by_id: dict[str, dict[str, str | None]] = {}
+        self.tables_wrapped: list[bool] = []
+        self.tbody_wrapped_by_id: dict[str, bool] = {}
+        self.content_outside_main: list[str] = []
+
+        self._in_header = False
+        self._in_main = False
+        self._table_wrap_depth = 0
+        self._div_stack: list[bool] = []
+        self._current_table_wrapped = False
+        self._in_b = False
+        self._b_text: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = dict(attrs)
+        cls_tokens = set((attr_map.get("class") or "").split())
+
+        if tag == "html":
+            self.html_attrs = attr_map
+        elif tag == "meta" and attr_map.get("name") == "viewport":
+            self.has_viewport_meta = True
+        elif tag == "a" and attr_map.get("href") == "#main-content":
+            self.skip_links.append(attr_map)
+        elif tag == "header":
+            self.header_count += 1
+            self._in_header = True
+        elif tag == "main":
+            self.main_count += 1
+            self.main_ids.append(attr_map.get("id"))
+            self._in_main = True
+        elif tag == "footer":
+            self.footer_count += 1
+        elif tag == "h1":
+            self.h1_count += 1
+            if self._in_header:
+                self.h1_in_header_count += 1
+        elif tag == "b":
+            self._in_b = True
+            self._b_text = []
+        elif tag == "span" and "heat-scale" in cls_tokens:
+            self.heat_scale_spans.append(attr_map)
+        elif tag == "div":
+            is_wrap = "table-wrap" in cls_tokens
+            self._div_stack.append(is_wrap)
+            if is_wrap:
+                self._table_wrap_depth += 1
+            if not self._in_main and ({"overview", "grid"} & cls_tokens):
+                self.content_outside_main.append(f"div.{','.join(sorted(cls_tokens))}")
+        elif tag == "section" and "panel" in cls_tokens and not self._in_main:
+            self.content_outside_main.append("section.panel")
+        elif tag == "p" and "note" in cls_tokens and not self._in_main:
+            self.content_outside_main.append("p.note")
+        elif tag == "table":
+            self._current_table_wrapped = self._table_wrap_depth > 0
+            self.tables_wrapped.append(self._current_table_wrapped)
+        elif tag == "tbody":
+            tbody_id = attr_map.get("id")
+            if tbody_id:
+                self.tbody_wrapped_by_id[tbody_id] = self._current_table_wrapped
+        elif tag == "button":
+            btn_id = attr_map.get("id")
+            if btn_id:
+                self.buttons_by_id[btn_id] = attr_map
+        elif tag == "canvas":
+            cid = attr_map.get("id")
+            if cid:
+                self.canvas_by_id[cid] = attr_map
+        elif tag == "output":
+            oid = attr_map.get("id")
+            if oid:
+                self.output_by_id[oid] = attr_map
+
+    def handle_data(self, data: str) -> None:
+        if self._in_b:
+            self._b_text.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "header":
+            self._in_header = False
+        elif tag == "main":
+            self._in_main = False
+        elif tag == "div" and self._div_stack:
+            if self._div_stack.pop():
+                self._table_wrap_depth -= 1
+        elif tag == "b" and self._in_b:
+            if "".join(self._b_text).strip() == "":
+                self.empty_b_count += 1
+            self._in_b = False
+            self._b_text = []
+
+
+def _sample_stitch_report_payload() -> dict[str, object]:
+    import base64
+    import struct
+
+    nx, ny = 24, 16
+    raw = bytearray()
+    for y in range(ny):
+        for x in range(nx):
+            if x == 0 and y == 0:
+                val = 65535  # 无铜
+            elif x == 1 and y == 0:
+                val = 65534  # 不可达
+            else:
+                val = int(round((0.5 + 0.15 * x + 0.1 * y) * 100))
+            raw.extend(struct.pack("<H", val))
+
+    return {
+        "board": "stitch_a11y_board",
+        "unserved_count": 1,
+        "exempt_count": 0,
+        "uncovered_mm2": 3.25,
+        "unstitchable_mm2": 0.50,
+        "warnings": [],
+        "layers": [
+            {
+                "net": "GND",
+                "layer": "BottomLayer",
+                "coverage_ratio": 0.92,
+                "uncovered_mm2": 3.25,
+                "unstitchable_mm2": 0.50,
+            }
+        ],
+        "targets": [
+            {
+                "net": "CLK_100M",
+                "x_mm": 12.5,
+                "y_mm": 8.0,
+                "ends": [
+                    {
+                        "served": False,
+                        "layer": "TopLayer",
+                        "ref_layer": "BottomLayer",
+                        "ground_net": "GND",
+                        "distance_mm": 4.2,
+                    }
+                ],
+            }
+        ],
+        "maps": [
+            {
+                "kind": "return_distance_mm",
+                "net": "GND",
+                "layer": "BottomLayer",
+                "nx": nx,
+                "ny": ny,
+                "dx_mm": 0.5,
+                "origin_mm": [0.0, 0.0],
+                "target_mm": 2.0,
+                "data": base64.b64encode(bytes(raw)).decode("ascii"),
+            }
+        ],
+        "holes": [],
+    }
+
+
+def test_stitch_report_accessibility_structure() -> None:
+    from eprjphys.report.design_tokens import EDS_TOKENS_CSS
+    from eprjphys.report.html_report import render_stitch_report
+
+    doc = render_stitch_report(_sample_stitch_report_payload())
+    parser = _SecondaryReportParser()
+    parser.feed(doc)
+
+    assert parser.html_attrs.get("lang") == "zh-CN"
+    assert parser.has_viewport_meta
+    assert len(parser.skip_links) == 1
+    assert parser.header_count == 1
+    assert parser.main_count == 1
+    assert parser.main_ids == ["main-content"]
+    assert parser.h1_count == 1
+    assert parser.h1_in_header_count == 1
+    assert parser.empty_b_count == 0
+    assert len(parser.heat_scale_spans) == 1
+    assert parser.heat_scale_spans[0].get("aria-hidden") == "true"
+
+    # All four tables must be wrapped in .table-wrap
+    assert len(parser.tables_wrapped) == 4
+    assert all(parser.tables_wrapped)
+    for tbody_id in ("benefit", "spots", "layers", "ends"):
+        assert parser.tbody_wrapped_by_id.get(tbody_id) is True
+
+    # Canvas and live probe output attributes
+    canvas = parser.canvas_by_id["field"]
+    assert canvas.get("role") == "img"
+    assert canvas.get("tabindex") == "0"
+    assert (canvas.get("aria-label") or "").strip() != ""
+    assert parser.output_by_id["probe"].get("aria-live") == "polite"
+
+    # Shared a11y CSS, verbatim EDS tokens, keyboard handler, single script, offline guarantee
+    assert EDS_TOKENS_CSS in doc
+    assert ":focus-visible" in doc
+    assert "--int-focus" in doc
+    assert "--int-focus-ring" in doc
+    assert ".sr-only" in doc
+    assert ".table-wrap" in doc
+    assert "canvas.onkeydown" in doc
+    assert len(re.findall(r"<script\b", doc)) == 1
+    assert "http://" not in doc.lower()
+    assert "https://" not in doc.lower()
+
+
+def test_integrity_report_accessibility_structure() -> None:
+    from eprjphys.report.design_tokens import EDS_TOKENS_CSS
+    from eprjphys.report.integrity import render_html
+
+    doc = render_html({"action": "margins", "rails": []})
+    parser = _SecondaryReportParser()
+    parser.feed(doc)
+
+    assert parser.html_attrs.get("lang") == "zh-CN"
+    assert parser.html_attrs.get("data-theme") == "light"
+    assert parser.has_viewport_meta
+    assert len(parser.skip_links) == 1
+    assert parser.header_count == 1
+    assert parser.main_count == 1
+    assert parser.main_ids == ["main-content"]
+    assert parser.footer_count == 1
+    assert parser.h1_count == 1
+    assert parser.h1_in_header_count == 1
+
+    # Buttons must declare type="button" and #theme starts with aria-pressed="false"
+    assert parser.buttons_by_id["theme"].get("type") == "button"
+    assert parser.buttons_by_id["theme"].get("aria-pressed") == "false"
+    assert parser.buttons_by_id["print"].get("type") == "button"
+
+    # Styles and script sync checks
+    assert EDS_TOKENS_CSS in doc
+    assert ".pi-study header h1" in doc
+    assert ":focus-visible" in doc
+    assert "setAttribute('aria-pressed'" in doc
+    assert "http://" not in doc.lower()
+    assert "https://" not in doc.lower()
+
+
+def test_summary_report_accessibility_structure(tmp_path: Path) -> None:
+    from eprjphys.report.summary import HotspotSummary, render_offline_html_summary
+
+    summary = HotspotSummary(
+        board_name="summary_a11y_board",
+        max_ir_drop_mv=32.5,
+        steady_temp_c=68.4,
+        island_cell_count=2,
+        return_path_crossings=1,
+        nominal_voltage_v=3.3,
+        overall_summary="存在 1 处高速线跨分割。",
+        top_findings=["CLK_100M 在 TopLayer 跨过 GND 分割缝。"],
+        device_junctions=[
+            {
+                "refdes": "U1",
+                "layer": "TopLayer",
+                "power_w": 1.2,
+                "junction_temp_c": 88.5,
+                "over_temp": False,
+            }
+        ],
+    )
+    out = render_offline_html_summary(summary, tmp_path / "summary.html")
+    doc = out.read_text(encoding="utf-8")
+    parser = _SecondaryReportParser()
+    parser.feed(doc)
+
+    assert parser.html_attrs.get("lang") == "zh-CN"
+    assert parser.has_viewport_meta
+    assert len(parser.skip_links) == 1
+    assert parser.header_count == 1
+    assert parser.main_count == 1
+    assert parser.main_ids == ["main-content"]
+    assert parser.h1_count == 1
+    assert parser.h1_in_header_count == 1
+    assert parser.content_outside_main == []
+    assert parser.tables_wrapped == [True]
+
+    # Existing light, dark, and print CSS preserved alongside shared a11y CSS
+    assert "@media (prefers-color-scheme: dark)" in doc
+    assert "@media print" in doc
+    assert ":focus-visible" in doc
+    assert ".table-wrap" in doc
+    assert ".sr-only" in doc
+    assert "http://" not in doc.lower()
+    assert "https://" not in doc.lower()
+
+
+@pytest.mark.browser
+def test_secondary_reports_keyboard_and_reflow_in_chromium(tmp_path: Path) -> None:
+    from eprjphys.report.html_report import render_stitch_report
+    from eprjphys.report.integrity import render_html
+
+    chrome = Path("/usr/bin/google-chrome")
+    if not chrome.exists():
+        pytest.skip("google-chrome not installed")
+    playwright = pytest.importorskip("playwright.sync_api")
+
+    stitch_path = tmp_path / "stitch.html"
+    stitch_path.write_text(
+        render_stitch_report(_sample_stitch_report_payload()), encoding="utf-8"
+    )
+    integrity_path = tmp_path / "integrity.html"
+    integrity_path.write_text(
+        render_html(
+            {
+                "action": "margins",
+                "bandwidth": "full",
+                "status": "PASS",
+                "profiles": [],
+                "budgets": [],
+                "warnings": [],
+                "dc": None,
+                "noise": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch(
+            executable_path=str(chrome),
+            headless=True,
+            args=["--no-sandbox"],
+        )
+
+        # 1. Stitch report keyboard probe and dynamic aria-label
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        page.goto(stitch_path.as_uri(), wait_until="load")
+
+        canvas = page.locator("#field")
+        label = canvas.get_attribute("aria-label") or ""
+        assert "GND" in label and "BottomLayer" in label
+        canvas.focus()
+        page.keyboard.press("Home")
+        probe_home = page.locator("#probe").inner_text()
+        assert "mm" in probe_home
+
+        page.keyboard.press("ArrowRight")
+        probe_right = page.locator("#probe").inner_text()
+        assert probe_right != probe_home and "mm" in probe_right
+
+        page.keyboard.press("Shift+ArrowLeft")
+        probe_shift = page.locator("#probe").inner_text()
+        assert probe_shift != probe_right and "mm" in probe_shift
+
+        # 2. Stitch report 320px viewport reflow: tables scroll inside .table-wrap, no body overflow
+        page.set_viewport_size({"width": 320, "height": 640})
+        doc_overflow = page.evaluate(
+            "document.documentElement.scrollWidth - document.documentElement.clientWidth"
+        )
+        assert doc_overflow <= 1
+
+        # 3. Integrity report theme toggle synchronizes aria-pressed with dataset.theme
+        page.set_viewport_size({"width": 1280, "height": 900})
+        page.goto(integrity_path.as_uri(), wait_until="load")
+        theme_btn = page.locator("#theme")
+        assert theme_btn.get_attribute("aria-pressed") == "false"
+        assert page.evaluate("document.documentElement.dataset.theme") == "light"
+        theme_btn.click()
+        assert theme_btn.get_attribute("aria-pressed") == "true"
+        assert page.evaluate("document.documentElement.dataset.theme") == "dark"
+        theme_btn.click()
+        assert theme_btn.get_attribute("aria-pressed") == "false"
+        assert page.evaluate("document.documentElement.dataset.theme") == "light"
+
+        browser.close()

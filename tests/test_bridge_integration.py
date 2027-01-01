@@ -1234,6 +1234,106 @@ def test_phase2_http_bridge_what_if_recheck_report_scan_and_intent(
         assert rjson["filename"].endswith(".html")
         assert "<!doctype html>" in rjson["html"].lower()
 
+        # 5b. POST /api/v1/report/physics (HTML direct download + JSON alias + cached reuse + coupled thermal)
+        st_phtml, hdrs_phtml, body_phtml = _http(
+            f"{base_url}/api/v1/report/physics",
+            method="POST",
+            data=json.dumps(
+                {
+                    "board_token": tok_after,
+                    "net": "VCC_3V3",
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_phtml == 200
+        assert "text/html" in hdrs_phtml.get("content-type", "")
+        cd_phtml = hdrs_phtml.get("content-disposition", "")
+        assert "attachment" in cd_phtml
+        assert "eprjphys_report_" in cd_phtml and "VCC_3V3.html" in cd_phtml
+        phtml_str = body_phtml.decode("utf-8")
+        assert 'id="btn-print-report"' in phtml_str
+        assert "http://" not in phtml_str and "https://" not in phtml_str
+
+        st_pjson, _, body_pjson = _http(
+            f"{base_url}/api/report/physics",
+            method="POST",
+            data=json.dumps(
+                {
+                    "board_token": tok_after,
+                    "net": "VCC_3V3",
+                    "coupled": True,
+                    "ambient_temp_c": 30.0,
+                    "format": "json",
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_pjson == 200
+        pjson = json.loads(body_pjson.decode("utf-8"))
+        assert pjson["ok"] is True
+        assert pjson["filename"].startswith("eprjphys_report_")
+        assert pjson["filename"].endswith("_VCC_3V3.html")
+        assert "<!doctype html>" in pjson["html"].lower()
+        assert 'id="btn-print-report"' in pjson["html"]
+        assert "30.0" in pjson["html"]
+
+        # Verify cached bundle is reused without calling run_board_analysis when force_refresh=False
+        from unittest.mock import patch
+
+        with patch(
+            "eprjphys.server.bridge.handlers_whatif.run_board_analysis",
+            side_effect=AssertionError("should reuse cached bundle"),
+        ):
+            st_cached, _, body_cached = _http(
+                f"{base_url}/api/v1/report/physics",
+                method="POST",
+                data=json.dumps(
+                    {
+                        "board_token": tok_after,
+                        "net": "VCC_3V3",
+                        "coupled": True,
+                        "format": "json",
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            assert st_cached == 200
+            cached_json = json.loads(body_cached.decode("utf-8"))
+            assert cached_json["ok"] is True
+            assert 'id="btn-print-report"' in cached_json["html"]
+
+        # Verify force_refresh=True triggers run_board_analysis
+        import eprjphys.server.bridge.handlers_whatif as hw_mod
+
+        orig_run = hw_mod.run_board_analysis
+        run_calls = 0
+
+        def _counting_run(*args, **kwargs):
+            nonlocal run_calls
+            run_calls += 1
+            return orig_run(*args, **kwargs)
+
+        with patch(
+            "eprjphys.server.bridge.handlers_whatif.run_board_analysis",
+            side_effect=_counting_run,
+        ):
+            st_ref, _, _ = _http(
+                f"{base_url}/api/v1/report/physics",
+                method="POST",
+                data=json.dumps(
+                    {
+                        "board_token": tok_after,
+                        "net": "VCC_3V3",
+                        "force_refresh": True,
+                        "format": "json",
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            assert st_ref == 200
+            assert run_calls == 1
+
         # 6. POST /api/v1/scan-rails (and alias /api/scan-rails)
         st_scan, _, body_scan = _http(
             f"{base_url}/api/v1/scan-rails",
