@@ -75,6 +75,7 @@ from eprjphys.solvers.thermal_25d import (
     extract_board_end_heat_sinks,
     extract_board_thermal_vias,
     extract_device_heat_sources_from_board,
+    merge_interconnect_config,
     plate_rayleigh,
 )
 from eprjphys.solvers.thermal_25d import (
@@ -1484,11 +1485,34 @@ def _devices(board, raw):
             "theta_ja_c_per_w",
             "theta_jb_c_per_w",
             "theta_jc_c_per_w",
+            "theta_jc_bottom_c_per_w",
+            "psi_jt_c_per_w",
+            "psi_jb_c_per_w",
             "heatsink_rth_c_per_w",
             "tj_max_c",
         ):
             if item.get(key) is not None:
                 options[key] = _number(item[key], key, 0.001, 10000)
+        raw_ic_mode = item.get("interconnect_mode")
+        if raw_ic_mode is not None:
+            if raw_ic_mode not in ("auto", "legacy_2r"):
+                raise ValueError(f"{ref} interconnect_mode 仅支持 auto 或 legacy_2r")
+            options["interconnect_mode"] = raw_ic_mode
+        raw_ic = item.get("interconnect")
+        if raw_ic is not None:
+            if not isinstance(raw_ic, Mapping):
+                raise ValueError(f"{ref} interconnect 必须为对象")
+            from pydantic import ValidationError as _PydanticValidationError
+
+            from eprjphys.orchestration.thermal_schemas import InterconnectConfigInput
+
+            try:
+                ic_model = InterconnectConfigInput.model_validate(dict(raw_ic))
+            except _PydanticValidationError as exc:
+                raise ValueError(f"{ref} interconnect 参数无效: {exc}") from exc
+            ic_clean = ic_model.model_dump(mode="json", exclude_none=True)
+            if ic_clean:
+                options["interconnect"] = ic_clean
         has_amps = item.get("operating_current_a") is not None
         has_output = item.get("output_current_a") is not None
         if has_amps and has_output:
@@ -1666,6 +1690,16 @@ def _assess_device(row, info, raw, notes):
             junction_temp_c=None,
             margin_c=None,
             over_temp=False,
+            network_topology="surface",
+            case_top_temp_c=None,
+            heat_to_epad_w=None,
+            heat_to_leads_w=None,
+            heat_to_balls_inner_w=None,
+            heat_to_balls_outer_w=None,
+            psi_jt_implied_c_per_w=None,
+            psi_jb_implied_c_per_w=None,
+            psi_jt_spec_c_per_w=None,
+            psi_jb_spec_c_per_w=None,
         )
         # A prescribed pad heat flux does not determine a load current, but
         # the explicitly supplied operating current still has a rating.
@@ -1681,6 +1715,19 @@ def _assess_device(row, info, raw, notes):
         row["tj_max_c"] = None
         row["tj_operating_max_c"] = None
         row["tj_abs_max_c"] = None
+        row["network_topology"] = "surface"
+        for mn_key in (
+            "case_top_temp_c",
+            "heat_to_epad_w",
+            "heat_to_leads_w",
+            "heat_to_balls_inner_w",
+            "heat_to_balls_outer_w",
+            "psi_jt_implied_c_per_w",
+            "psi_jb_implied_c_per_w",
+            "psi_jt_spec_c_per_w",
+            "psi_jb_spec_c_per_w",
+        ):
+            row[mn_key] = None
     # Five-dimensional independent status on trial device row
     base_status = dict(info.get("status") or {})
     if power_source == "user_manual":
@@ -1797,7 +1844,9 @@ def _stage(data, stage, include_thermal_resistance=None):
 
 
 def thermal_trial(board, data, get_grid, dc=None, *, pinout=None, stage=None,
-                  include_thermal_resistance=None, geometry_hash=None, force_refresh=False):
+                  include_thermal_resistance=None, geometry_hash=None, force_refresh=False,
+                  intent: PowerIntent | None = None, scenario_key: str | None = None,
+                  volume_key: str | None = None):
     """Solve temperature alone or return a complete study, reusing the last working point."""
     from eprjphys.core.vault_crypto import vault_key_fingerprint
     from eprjphys.orchestration.board_cache import compute_geometry_hash
@@ -1806,12 +1855,21 @@ def thermal_trial(board, data, get_grid, dc=None, *, pinout=None, stage=None,
     stage = _stage(data, stage, include_thermal_resistance)
     tolerance = _number(data.get("mesh_tolerance_c", 1.0), "网格温差容差", 0.01, 5)
     metadata_board = _merge_pinout_into_components(board, pinout)
-    signature = (vault_key_fingerprint(), geometry_hash or compute_geometry_hash(board),
+    geom_hash = geometry_hash or compute_geometry_hash(board)
+    signature = (vault_key_fingerprint(), geom_hash,
                  _components_digest(board), _active_grid_budget())
+    resolved_scenario_key = volume_key or scenario_key or compute_thermal_scenario_key(
+        board,
+        data,
+        dc,
+        geometry_hash=geom_hash,
+        pinout=pinout,
+        intent=intent,
+    )
     projection = []
     trial = _thermal_trial(board, data, get_grid, dc, metadata_board, signature=signature,
                            resistance=stage != "temperature", projection=projection,
-                           refresh=force_refresh)
+                           refresh=force_refresh, scenario_key=resolved_scenario_key)
     selected = {r["refdes"]: r for r in trial["devices"]}
     is_transient = data.get("mode", "steady") == "transient"
     mesh_pending = (not is_transient) and stage == "temperature" and data.get("mesh_check", False)
@@ -2316,6 +2374,8 @@ def _trial_heat_sources(board, devices, raw, metadata):
                 item.get(k) is not None
                 for k in (
                     "theta_jb_c_per_w", "theta_jc_c_per_w", "theta_ja_c_per_w",
+                    "theta_jc_bottom_c_per_w", "psi_jt_c_per_w", "psi_jb_c_per_w",
+                    "interconnect", "interconnect_mode",
                     "tj_max_c", "heatsink_rth_c_per_w",
                     "heatsink_fin_height_mm", "heatsink_fin_density_per_cm",
                 )
@@ -2381,6 +2441,32 @@ def _trial_heat_sources(board, devices, raw, metadata):
             if isinstance(hs_fp, (list, tuple)) and len(hs_fp) == 2
             else None
         )
+        dev = by_ref[ref]
+        is_2r = kind == "package_2r"
+        ic_mode = dev.interconnect_mode or raw_item.get("interconnect_mode")
+        if is_2r:
+            if (
+                ic_mode == "legacy_2r"
+                or source.pad_groups is None
+                or source.pad_groups.package_kind == "generic"
+            ):
+                jesd51_coupling = True
+            else:
+                jesd51_coupling = bool(source.jesd51_footprint_coupling)
+            merged_ic = merge_interconnect_config(source.interconnect, dev.interconnect)
+            rjc_bot = (
+                dev.theta_jc_bottom_c_per_w
+                if dev.theta_jc_bottom_c_per_w is not None
+                else source.theta_jc_bottom_c_per_w
+            )
+            psi_jt = dev.psi_jt_c_per_w if dev.psi_jt_c_per_w is not None else source.psi_jt_c_per_w
+            psi_jb = dev.psi_jb_c_per_w if dev.psi_jb_c_per_w is not None else source.psi_jb_c_per_w
+            pad_groups = source.pad_groups
+        else:
+            jesd51_coupling = False
+            merged_ic = None
+            rjc_bot = psi_jt = psi_jb = None
+            pad_groups = None
         sources[i] = replace(
             source,
             contact_wkb_hex=contact.wkb_hex,
@@ -2388,8 +2474,11 @@ def _trial_heat_sources(board, devices, raw, metadata):
             theta_jb_c_per_w=jb,
             theta_jc_c_per_w=jc,
             theta_ja_c_per_w=None,
-            tj_max_c=None if kind == "pad_flux" else by_ref[ref].tj_max_c,
-            heatsink_rth_c_per_w=by_ref[ref].heatsink_rth_c_per_w,
+            theta_jc_bottom_c_per_w=rjc_bot,
+            psi_jt_c_per_w=psi_jt,
+            psi_jb_c_per_w=psi_jb,
+            tj_max_c=None if kind == "pad_flux" else dev.tj_max_c,
+            heatsink_rth_c_per_w=dev.heatsink_rth_c_per_w,
             heatsink_fin_height_mm=(
                 float(raw_item["heatsink_fin_height_mm"])
                 if raw_item.get("heatsink_fin_height_mm") is not None
@@ -2428,15 +2517,18 @@ def _trial_heat_sources(board, devices, raw, metadata):
                 if raw_item.get("heatsink_rho_cp_j_per_m3k") is not None
                 else source.heatsink_rho_cp_j_per_m3k
             ),
-            jesd51_footprint_coupling=kind == "package_2r",
-            epad_region=source.epad_region if kind == "package_2r" else None,
-            package_family=by_ref[ref].package_family or metadata.get(ref, {}).get("family"),
+            jesd51_footprint_coupling=jesd51_coupling,
+            epad_region=source.epad_region if is_2r else None,
+            pad_groups=pad_groups,
+            interconnect=merged_ic,
+            package_family=dev.package_family or metadata.get(ref, {}).get("family"),
         )
     return sources, kinds, areas
 
 
 def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=False,
-                   signature=None, projection=None, resistance=True, refresh=False):
+                   signature=None, projection=None, resistance=True, refresh=False,
+                   scenario_key: str | None = None, volume_key: str | None = None):
     """Map trial devices without updating the stored intent or the IR analysis."""
     for flag in (
         "radiation",
@@ -2541,12 +2633,13 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
     edges = data.get("edge_cooling", data.get("board_end_cooling", True))
     conductances = data.get("connector_conductance_w_per_k")
     key = None
+    canonical_dc = _canonical_dc_key(dc)
     if not comparison:
         key = _json_digest((
             signature, dx, xx.tobytes().hex(), yy.tobytes().hex(),
             ambient, materials, connectors, edges, conductances, raw_chassis,
             data.get("vias", True), data.get("copper", True),
-            [replace(s, power_w=1.) for s in sources], dc,
+            [replace(s, power_w=1.) for s in sources], canonical_dc,
         ))
 
     def build():
@@ -2581,21 +2674,34 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
             init_temp_c: np.ndarray | float | None = ambient
             init_junc_temp_c: Mapping[str, float] | float | None = None
             joule_map_w: np.ndarray | None = None
+            joule_ref_temp_c: np.ndarray | float | None = None
             iterations = 0
             feedback_ok = True
             joule_power_w = 0.0
+            supply_joule_power_w = 0.0
+            ground_joule_power_w = 0.0
             drop_mv = None
+            joule_rails_summary: list[dict[str, Any]] = []
+            return_net: str | None = None
+            return_notes: tuple[str, ...] = ()
 
             if tr_opts.initial_state == "steady_preheat":
                 if dc:
-                    from .thermal_feedback import solve_feedback
+                    from .thermal_feedback import solve_feedback_rails
 
-                    ir, preheat_res, iterations, feedback_ok = solve_feedback(
-                        board, dc, grid, model, ambient
-                    )
-                    joule_map_w = ir.joule_power_map_w
-                    joule_power_w = float(ir.joule_power_map_w.sum()) + preheat_res.ground_joule_power_w
-                    drop_mv = 1000 * ir.max_ir_drop_v
+                    fb = solve_feedback_rails(board, dc, grid, model, ambient)
+                    preheat_res = fb.result
+                    iterations = fb.iterations
+                    feedback_ok = fb.converged
+                    joule_map_w = np.asarray(fb.total_joule_map_w, dtype=np.float64)
+                    joule_ref_temp_c = preheat_res.temperature_c
+                    joule_power_w = fb.joule_power_w
+                    supply_joule_power_w = fb.supply_joule_power_w
+                    ground_joule_power_w = fb.ground_joule_power_w
+                    drop_mv = fb.drop_mv
+                    joule_rails_summary = list(fb.rail_losses)
+                    return_net = preheat_res.return_net
+                    return_notes = tuple(preheat_res.return_notes)
                 else:
                     init_delta = initial_board_rise(model, sum(power.values()))
                     preheat_res = model.solve_with_joule(
@@ -2615,26 +2721,81 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                     init_junc_temp_c = scalar_t0
                 if dc:
                     from eprjphys.solvers.dc_ir_25d import CachedDCIRModel
+                    from eprjphys.solvers.loop_ir import build_return_model
 
-                    dc_copy = dict(dc)
-                    dc_copy.pop("include_loop_gnd", None)
-                    dc_copy.pop("gnd_net", None)
-                    rail = CachedDCIRModel.from_board(
-                        board,
-                        **dc_copy,
-                        dx_mm=grid.dx_mm,
-                        dy_mm=grid.dx_mm,
-                        max_grid_cells=grid.max_grid_cells,
-                        discretization=grid,
-                        ignore_disconnected_sinks=True,
-                    )
+                    from .thermal_feedback import _normalize_dc_specs
+
                     t_init_val = float(init_temp_c) if isinstance(init_temp_c, (int, float)) else ambient
-                    ir = rail.solve_with_temperature(
-                        temp_c=np.full(rail.copper_mask.shape, t_init_val, dtype=float)
-                    )
-                    joule_map_w = ir.joule_power_map_w
-                    joule_power_w = float(ir.joule_power_map_w.sum())
-                    drop_mv = 1000 * ir.max_ir_drop_v
+                    return_nets: list[str] = []
+                    return_notes_acc: list[str] = []
+                    max_drop = 0.0
+                    for raw_dc in _normalize_dc_specs(dc):
+                        dc_copy = dict(raw_dc)
+                        include_ground = bool(dc_copy.pop("include_loop_gnd", False))
+                        ground_net = dc_copy.pop("gnd_net", None)
+                        rail = CachedDCIRModel.from_board(
+                            board,
+                            **dc_copy,
+                            dx_mm=grid.dx_mm,
+                            dy_mm=grid.dx_mm,
+                            max_grid_cells=grid.max_grid_cells,
+                            discretization=grid,
+                            ignore_disconnected_sinks=True,
+                        )
+                        temp_arr = np.full(rail.copper_mask.shape, t_init_val, dtype=float)
+                        ir = rail.solve_with_temperature(temp_c=temp_arr)
+                        rail_supply_w = float(ir.joule_power_map_w.sum())
+                        rail_drop_mv = 1000.0 * float(ir.max_ir_drop_v)
+                        max_drop = max(max_drop, rail_drop_mv)
+                        rail_map = np.asarray(ir.joule_power_map_w, dtype=np.float64)
+                        joule_map_w = rail_map if joule_map_w is None else joule_map_w + rail_map
+                        supply_joule_power_w += rail_supply_w
+                        rail_ground_w = 0.0
+                        rail_ret_net: str | None = None
+                        rail_ret_notes: tuple[str, ...] = ()
+                        if include_ground:
+                            path, ground = build_return_model(
+                                board,
+                                power=ir,
+                                **dc_copy,
+                                gnd_net=ground_net,
+                                max_grid_cells=grid.max_grid_cells,
+                            )
+                            ground_ir = ground.solve_with_temperature(temp_c=temp_arr)
+                            joule_map_w = joule_map_w + np.asarray(
+                                ground_ir.joule_power_map_w, dtype=np.float64
+                            )
+                            rail_ground_w = float(ground_ir.joule_power_w)
+                            ground_joule_power_w += rail_ground_w
+                            rail_ret_net = path.net
+                            if rail_ret_net and rail_ret_net not in return_nets:
+                                return_nets.append(rail_ret_net)
+                            rail_ret_notes = tuple(path.notes)
+                            for note in rail_ret_notes:
+                                if note not in return_notes_acc:
+                                    return_notes_acc.append(note)
+                        joule_rails_summary.append(
+                            {
+                                "net": str(dc_copy["net"]),
+                                "current_a": float(dc_copy["total_current_a"]),
+                                "supply_joule_power_w": rail_supply_w,
+                                "ground_joule_power_w": rail_ground_w,
+                                "joule_power_w": rail_supply_w + rail_ground_w,
+                                "drop_mv": rail_drop_mv,
+                                "include_loop_gnd": include_ground,
+                                "return_net": rail_ret_net,
+                                "ground_return_estimated": bool(rail_ret_notes),
+                                "return_notes": list(rail_ret_notes),
+                            }
+                        )
+                    if joule_map_w is not None and not np.isfinite(joule_map_w).all():
+                        raise ValueError("焦耳热功率场无效，请核对边界和电流")
+                    joule_ref_temp_c = t_init_val
+                    joule_power_w = supply_joule_power_w + ground_joule_power_w
+                    drop_mv = max_drop
+                    if return_nets:
+                        return_net = return_nets[0] if len(return_nets) == 1 else ", ".join(return_nets)
+                        return_notes = tuple(return_notes_acc)
 
             default_wf = (
                 tr_opts.waveform.model_dump(mode="json", exclude_none=True)
@@ -2671,6 +2832,7 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                 joule_power_map_w=joule_map_w,
                 device_waveforms=device_waveforms or None,
                 joule_power_scale=joule_scale,
+                joule_ref_temp_c=joule_ref_temp_c,
                 initial_temp_c=init_temp_c,
                 initial_junction_temp_c=init_junc_temp_c,
                 junction_capacitance_j_per_k=junc_caps if junc_caps else None,
@@ -2681,6 +2843,18 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                 max_snapshots=tr_opts.max_snapshots,
             )
             result = tr_res.final_result
+            result.ground_joule_power_w = ground_joule_power_w
+            result.return_net = return_net
+            result.return_notes = return_notes
+            all_converged = bool(np.all(tr_res.boundary_converged))
+            step_tols = np.maximum(
+                1.0e-7, 1.0e-4 * np.asarray(tr_res.total_power_w, dtype=np.float64)
+            )
+            step_errs = np.asarray(tr_res.heat_balance_error_w, dtype=np.float64)
+            all_balanced = bool(
+                np.all(np.isfinite(step_errs)) and np.all(np.abs(step_errs) <= step_tols)
+            )
+            max_bal_err = float(np.max(np.abs(step_errs))) if step_errs.size else 0.0
             self_rth_map = {}
             matrix = None
         else:
@@ -2700,13 +2874,19 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                                 initial_delta = predicted
                     model.set_device_powers(power)
                 if dc:
-                    from .thermal_feedback import solve_feedback
+                    from .thermal_feedback import solve_feedback_rails
 
-                    ir, result, state.iterations, state.feedback_ok = solve_feedback(
+                    fb = solve_feedback_rails(
                         board, dc, grid, model, ambient, initial_delta=initial_delta
                     )
-                    state.joule_power_w = float(ir.joule_power_map_w.sum()) + result.ground_joule_power_w
-                    state.drop_mv = 1000 * ir.max_ir_drop_v
+                    result = fb.result
+                    state.iterations = fb.iterations
+                    state.feedback_ok = fb.converged
+                    state.joule_power_w = fb.joule_power_w
+                    state.supply_joule_power_w = fb.supply_joule_power_w
+                    state.ground_joule_power_w = fb.ground_joule_power_w
+                    state.drop_mv = fb.drop_mv
+                    state.joule_rails_summary = fb.rail_losses
                 else:
                     if initial_delta is None:
                         initial_delta = initial_board_rise(model, sum(power.values()))
@@ -2719,6 +2899,9 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                 result = state.result
             iterations, feedback_ok = state.iterations, state.feedback_ok
             joule_power_w, drop_mv = state.joule_power_w, state.drop_mv
+            supply_joule_power_w = state.supply_joule_power_w
+            ground_joule_power_w = state.ground_joule_power_w
+            joule_rails_summary = list(state.joule_rails_summary)
             self_rth_map = model.compute_device_self_rth_c_per_w() if resistance else {}
             matrix = None
             if resistance and model.thermal_resistance_matrix is not None:
@@ -2743,12 +2926,16 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
             notes.append(f"底面自然对流 Ra≈{ra_down:.2g}，低于关联式验证范围，换热量为外推估算")
     if connectors and conductances is None:
         notes.append("端子至环境热导为估计值")
-    if not result.boundary_converged or not feedback_ok:
+    boundary_converged = all_converged if tr_res is not None else bool(result.boundary_converged)
+    if not boundary_converged or not feedback_ok:
         notes.append("热边界或电热反馈未收敛")
-    heat_balance_ok = (
-        math.isfinite(result.heat_balance_error_w)
-        and abs(result.heat_balance_error_w) <= max(1e-7, 1e-4 * result.total_power_w)
-    )
+    if tr_res is not None:
+        heat_balance_ok = all_balanced
+    else:
+        heat_balance_ok = (
+            math.isfinite(result.heat_balance_error_w)
+            and abs(result.heat_balance_error_w) <= max(1e-7, 1e-4 * result.total_power_w)
+        )
     if not heat_balance_ok:
         notes.append("热平衡误差过大")
     if not np.isfinite(result.temperature_c).all():
@@ -2769,6 +2956,9 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
             is_passive=is_passive,
             theta_jb=source.theta_jb_c_per_w,
             theta_jc=source.theta_jc_c_per_w,
+            theta_jc_bottom=source.theta_jc_bottom_c_per_w,
+            psi_jt=source.psi_jt_c_per_w,
+            psi_jb=source.psi_jb_c_per_w,
             region=list(source.region),
             heat_source_kind=source_kinds[device.refdes],
             source_area_mm2=source_areas[device.refdes],
@@ -2829,7 +3019,7 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         row["junction_rise_c"] = (
             row["junction_temp_c"] - ambient if row["junction_temp_c"] is not None else None
         )
-        if not (result.boundary_converged and feedback_ok and heat_balance_ok):
+        if not (boundary_converged and feedback_ok and heat_balance_ok):
             row["status"]["verification_status"] = "unverified"
         rows.append(row)
     if len(rows) != len(devices):
@@ -2864,27 +3054,45 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
     fields = []
     displayed = result.peak_map_c if result.peak_map_c is not None else result.temperature_c
     origin_mm = [float(xx[0] - dx / 2), float(yy[0] - dx / 2)]
-    if not comparison:
-        geom_key = (
-            str(signature[1])
-            if isinstance(signature, tuple) and len(signature) >= 2 and signature[1]
-            else ""
-        )
+    solids_data = _extract_solid_volumes(result)
+    geom_key = (
+        str(signature[1])
+        if isinstance(signature, tuple) and len(signature) >= 2 and signature[1]
+        else ""
+    )
+    resolved_scenario_key = str(volume_key or scenario_key or "").strip()
+    resolved_volume_key: str | None = resolved_scenario_key or None
+    if not comparison and resolved_scenario_key:
+        cached_snapshots: list[dict[str, Any]] | None = None
+        if tr_res is not None and tr_res.snapshots:
+            cached_snapshots = []
+            for s_time, s_res in zip(tr_res.snapshot_times_s, tr_res.snapshots, strict=True):
+                s_disp = s_res.peak_map_c if s_res.peak_map_c is not None else s_res.temperature_c
+                cached_snapshots.append(
+                    {
+                        "time_s": float(s_time),
+                        "temperature_c": np.asarray(s_disp, dtype=np.float32).copy(),
+                        "solids": _extract_solid_volumes(s_res),
+                    }
+                )
         _store_spatial_volume(
-            geom_key,
+            resolved_scenario_key,
+            geometry_hash=geom_key,
             layer_names=tuple(layer_names),
             layer_z_mm=tuple(layer_z_mm),
             origin_mm=(origin_mm[0], origin_mm[1]),
             dx_mm=float(dx),
             nx=len(xx),
             ny=len(yy),
-            temperature_c=np.asarray(displayed, dtype=np.float64).copy(),
+            temperature_c=np.asarray(displayed, dtype=np.float32).copy(),
             board_mask=(
                 np.asarray(board_area_frac > 0.0, dtype=bool).copy()
                 if np.any(board_area_frac > 0.0)
                 else None
             ),
             ambient_temp_c=float(ambient),
+            solids=solids_data,
+            snapshots=cached_snapshots,
         )
     for i in layer_indices:
         temp = displayed[i]
@@ -2931,6 +3139,8 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         if not s_res.refdes
     )
     out_payload = dict(
+        geometry_hash=geom_key,
+        scenario_key=resolved_scenario_key,
         devices=rows,
         fields=fields,
         layer_names=list(layer_names),
@@ -2964,8 +3174,9 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         ),
         device_power_w=device_power_w,
         joule_power_w=joule_power_w,
-        ground_joule_power_w=result.ground_joule_power_w,
-        supply_joule_power_w=joule_power_w - result.ground_joule_power_w,
+        ground_joule_power_w=ground_joule_power_w if dc else result.ground_joule_power_w,
+        supply_joule_power_w=supply_joule_power_w if dc else (joule_power_w - result.ground_joule_power_w),
+        joule_rails=joule_rails_summary,
         return_net=result.return_net,
         ground_return_estimated=bool(result.return_notes),
         return_notes=list(result.return_notes),
@@ -3007,12 +3218,11 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         h_conv_bottom_w_per_m2k=round(result.mean_h_conv_bottom_w_per_m2k, 2),
         bottom_rayleigh=ra_down,
     )
+    if resolved_volume_key is not None:
+        out_payload["volume_key"] = resolved_volume_key
+    if solids_data and not comparison:
+        out_payload["solid_voxels"] = _serialize_solid_voxels(solids_data)
     if tr_res is not None:
-        all_converged = bool(np.all(tr_res.boundary_converged))
-        step_tols = np.maximum(1.0e-7, 1.0e-4 * np.asarray(tr_res.total_power_w, dtype=np.float64))
-        step_errs = np.asarray(tr_res.heat_balance_error_w, dtype=np.float64)
-        all_balanced = bool(np.all(np.isfinite(step_errs)) and np.all(step_errs <= step_tols))
-        max_bal_err = float(np.max(step_errs)) if step_errs.size else 0.0
         peak_over_time = float(np.max(tr_res.peak_temp_c))
         snap_payloads = []
         snap_min = float("inf")
@@ -3026,19 +3236,21 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
             snap_min = min(snap_min, s_min)
             snap_max = max(snap_max, float(s_res.peak_temp_c))
             s_fields = [
-                dict(layer=layer_names[i], temp_c=np.round(s_disp[i].ravel(), 4).tolist())
+                dict(layer=layer_names[i], z_mm=layer_z_mm[i], temp_c=np.round(s_disp[i].ravel(), 4).tolist())
                 for i in layer_indices
             ]
-            snap_payloads.append(
-                dict(
-                    time_s=float(s_time),
-                    peak_temp_c=float(s_res.peak_temp_c),
-                    min_temp_c=s_min,
-                    mean_temp_c=float(s_res.mean_temp_c),
-                    total_power_w=float(s_res.total_power_w),
-                    fields=s_fields,
-                )
+            s_solids = _extract_solid_volumes(s_res)
+            snap_item = dict(
+                time_s=float(s_time),
+                peak_temp_c=float(s_res.peak_temp_c),
+                min_temp_c=s_min,
+                mean_temp_c=float(s_res.mean_temp_c),
+                total_power_w=float(s_res.total_power_w),
+                fields=s_fields,
             )
+            if s_solids and not comparison:
+                snap_item["solid_voxels"] = _serialize_solid_voxels(s_solids)
+            snap_payloads.append(snap_item)
         if not math.isfinite(snap_min):
             snap_min = min_temp_c
         if not math.isfinite(snap_max):
@@ -3094,16 +3306,188 @@ _THERMAL_CACHE_LOCK = threading.Lock()
 _THERMAL_CATALOG_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _THERMAL_TRIAL_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _THERMAL_SPATIAL_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_THERMAL_SPATIAL_LATEST_BY_GEOM: dict[str, str] = {}
 _MAX_CATALOG_CACHE = 24
 _MAX_TRIAL_CACHE = 16
+_MAX_SPATIAL_CACHE_BYTES = 128 * 1024 * 1024  # 128 MiB ceiling for cached 3D/transient volumes
 _MAX_CACHED_TRIAL_FIELD_SAMPLES = 1_000_000
 MIN_SPATIAL_SAMPLES = 2
 MAX_SPATIAL_SAMPLES = 512
 
 
+def _extract_solid_volumes(res: Any) -> list[dict[str, Any]]:
+    """Extract float32 3D solid voxel arrays from both solid_results and solid_3d_results."""
+    solids: list[dict[str, Any]] = []
+    solid_map = getattr(res, "solid_results", None)
+    if isinstance(solid_map, Mapping):
+        for name, sres in solid_map.items():
+            centers = getattr(sres, "centers_mm", None)
+            sizes = getattr(sres, "cell_sizes_mm", None)
+            temps = getattr(sres, "temperatures_c", None)
+            if centers is None or sizes is None or temps is None:
+                continue
+            c_arr = np.asarray(centers, dtype=np.float32)
+            s_arr = np.asarray(sizes, dtype=np.float32)
+            t_arr = np.asarray(temps, dtype=np.float32).ravel()
+            if c_arr.ndim != 2 or c_arr.shape[1] != 3 or c_arr.shape[0] == 0 or t_arr.size != c_arr.shape[0]:
+                continue
+            half = 0.5 * s_arr
+            aabb_min = np.min(c_arr - half, axis=0)
+            aabb_max = np.max(c_arr + half, axis=0)
+            solid_name = str(getattr(sres, "name", None) or name)
+            solids.append(
+                {
+                    "solid_id": solid_name,
+                    "name": solid_name,
+                    "refdes": None,
+                    "kind": "voxel_solid",
+                    "centers_mm": c_arr.copy(),
+                    "cell_sizes_mm": s_arr.copy(),
+                    "temperatures_c": t_arr.copy(),
+                    "aabb_min_mm": (float(aabb_min[0]), float(aabb_min[1]), float(aabb_min[2])),
+                    "aabb_max_mm": (float(aabb_max[0]), float(aabb_max[1]), float(aabb_max[2])),
+                    "peak_temp_c": float(getattr(sres, "peak_temp_c", float(np.max(t_arr)))),
+                    "mean_temp_c": float(getattr(sres, "mean_temp_c", float(np.mean(t_arr)))),
+                    "min_temp_c": float(getattr(sres, "min_temp_c", float(np.min(t_arr)))),
+                }
+            )
+    mesh_list = getattr(res, "solid_3d_results", None)
+    if isinstance(mesh_list, (list, tuple)):
+        for idx, mres in enumerate(mesh_list):
+            centers = getattr(mres, "centers_mm", None)
+            sizes = getattr(mres, "cell_sizes_mm", None)
+            temps = getattr(mres, "temperatures_c", None)
+            if centers is None or sizes is None or temps is None:
+                continue
+            c_arr = np.asarray(centers, dtype=np.float32)
+            s_arr = np.asarray(sizes, dtype=np.float32)
+            t_arr = np.asarray(temps, dtype=np.float32).ravel()
+            if c_arr.ndim != 2 or c_arr.shape[1] != 3 or c_arr.shape[0] == 0 or t_arr.size != c_arr.shape[0]:
+                continue
+            half = 0.5 * s_arr
+            aabb_min = np.min(c_arr - half, axis=0)
+            aabb_max = np.max(c_arr + half, axis=0)
+            refdes = str(getattr(mres, "refdes", "") or f"SOLID3D_{idx + 1}")
+            snames = tuple(str(n) for n in (getattr(mres, "solid_names", ()) or ()))
+            solids.append(
+                {
+                    "solid_id": refdes,
+                    "name": snames[0] if len(snames) == 1 else refdes,
+                    "refdes": refdes,
+                    "solid_names": snames,
+                    "kind": "mesh_solid_3d",
+                    "centers_mm": c_arr.copy(),
+                    "cell_sizes_mm": s_arr.copy(),
+                    "temperatures_c": t_arr.copy(),
+                    "aabb_min_mm": (float(aabb_min[0]), float(aabb_min[1]), float(aabb_min[2])),
+                    "aabb_max_mm": (float(aabb_max[0]), float(aabb_max[1]), float(aabb_max[2])),
+                    "peak_temp_c": float(getattr(mres, "peak_temp_c", float(np.max(t_arr)))),
+                    "mean_temp_c": float(getattr(mres, "mean_temp_c", float(np.mean(t_arr)))),
+                    "min_temp_c": float(np.min(t_arr)),
+                }
+            )
+    return solids
+
+
+def _serialize_solid_voxels(solids: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Serialize float32 3D solid voxel volumes into compact JSON-ready dicts."""
+    out: list[dict[str, Any]] = []
+    for s in solids:
+        c_arr = np.asarray(s["centers_mm"], dtype=np.float32)
+        s_arr = np.asarray(s["cell_sizes_mm"], dtype=np.float32)
+        t_arr = np.asarray(s["temperatures_c"], dtype=np.float32).ravel()
+        out.append(
+            {
+                "solid_id": s["solid_id"],
+                "name": s["name"],
+                "refdes": s.get("refdes"),
+                "kind": s.get("kind", "voxel_solid"),
+                "voxel_count": int(t_arr.size),
+                "aabb_min_mm": [round(float(v), 4) for v in s["aabb_min_mm"]],
+                "aabb_max_mm": [round(float(v), 4) for v in s["aabb_max_mm"]],
+                "peak_temp_c": round(float(s["peak_temp_c"]), 2),
+                "mean_temp_c": round(float(s["mean_temp_c"]), 2),
+                "min_temp_c": round(float(s["min_temp_c"]), 2),
+                "centers_mm": np.round(c_arr.ravel(), 4).tolist(),
+                "cell_sizes_mm": np.round(s_arr.ravel(), 4).tolist(),
+                "temperatures_c": np.round(t_arr, 2).tolist(),
+            }
+        )
+    return out
+
+
+def _deserialize_solid_voxels(raw_list: Any) -> list[dict[str, Any]]:
+    """Reconstruct float32 3D solid voxel volumes from serialized dicts."""
+    if not isinstance(raw_list, (list, tuple)):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw_list:
+        if not isinstance(item, Mapping):
+            continue
+        c_raw = item.get("centers_mm")
+        s_raw = item.get("cell_sizes_mm")
+        t_raw = item.get("temperatures_c")
+        if c_raw is None or s_raw is None or t_raw is None:
+            continue
+        t_arr = np.asarray(t_raw, dtype=np.float32).ravel()
+        n = int(t_arr.size)
+        if n == 0:
+            continue
+        c_arr = np.asarray(c_raw, dtype=np.float32).reshape(n, 3)
+        s_arr = np.asarray(s_raw, dtype=np.float32).reshape(n, 3)
+        half = 0.5 * s_arr
+        aabb_min = np.min(c_arr - half, axis=0)
+        aabb_max = np.max(c_arr + half, axis=0)
+        sid = str(item.get("solid_id") or item.get("name") or "solid")
+        out.append(
+            {
+                "solid_id": sid,
+                "name": str(item.get("name") or sid),
+                "refdes": item.get("refdes"),
+                "kind": str(item.get("kind") or "voxel_solid"),
+                "centers_mm": c_arr,
+                "cell_sizes_mm": s_arr,
+                "temperatures_c": t_arr,
+                "aabb_min_mm": (float(aabb_min[0]), float(aabb_min[1]), float(aabb_min[2])),
+                "aabb_max_mm": (float(aabb_max[0]), float(aabb_max[1]), float(aabb_max[2])),
+                "peak_temp_c": float(item.get("peak_temp_c", float(np.max(t_arr)))),
+                "mean_temp_c": float(item.get("mean_temp_c", float(np.mean(t_arr)))),
+                "min_temp_c": float(item.get("min_temp_c", float(np.min(t_arr)))),
+            }
+        )
+    return out
+
+
+def _estimate_volume_bytes(entry: Mapping[str, Any]) -> int:
+    """Estimate memory footprint in bytes for LRU ceiling enforcement."""
+    total = 0
+    temp = entry.get("temperature_c")
+    if isinstance(temp, np.ndarray):
+        total += int(temp.nbytes)
+    mask = entry.get("board_mask")
+    if isinstance(mask, np.ndarray):
+        total += int(mask.nbytes)
+    for solid in entry.get("solids") or ():
+        for k in ("centers_mm", "cell_sizes_mm", "temperatures_c"):
+            arr = solid.get(k)
+            if isinstance(arr, np.ndarray):
+                total += int(arr.nbytes)
+    for snap in entry.get("snapshots") or ():
+        stemp = snap.get("temperature_c")
+        if isinstance(stemp, np.ndarray):
+            total += int(stemp.nbytes)
+        for solid in snap.get("solids") or ():
+            for k in ("centers_mm", "cell_sizes_mm", "temperatures_c"):
+                arr = solid.get(k)
+                if isinstance(arr, np.ndarray):
+                    total += int(arr.nbytes)
+    return total
+
+
 def _store_spatial_volume(
-    geometry_hash: str,
+    scenario_key: str,
     *,
+    geometry_hash: str = "",
     layer_names: tuple[str, ...],
     layer_z_mm: tuple[float, ...],
     origin_mm: tuple[float, float],
@@ -3113,29 +3497,85 @@ def _store_spatial_volume(
     temperature_c: np.ndarray,
     board_mask: np.ndarray | None = None,
     ambient_temp_c: float = 25.0,
+    solids: list[dict[str, Any]] | None = None,
+    snapshots: list[dict[str, Any]] | None = None,
 ) -> None:
+    key = str(scenario_key or "").strip()
+    if not key:
+        return
     if temperature_c.ndim != 3 or temperature_c.size == 0 or nx <= 0 or ny <= 0 or dx_mm <= 0:
         return
     if int(temperature_c.size) > _MAX_CACHED_TRIAL_FIELD_SAMPLES * 4:
         return
-    key = geometry_hash or "__latest__"
-    entry = {
-        "geometry_hash": geometry_hash,
+    norm_solids: list[dict[str, Any]] = []
+    for s in solids or ():
+        norm_solids.append(
+            {
+                **s,
+                "centers_mm": np.asarray(s["centers_mm"], dtype=np.float32),
+                "cell_sizes_mm": np.asarray(s["cell_sizes_mm"], dtype=np.float32),
+                "temperatures_c": np.asarray(s["temperatures_c"], dtype=np.float32).ravel(),
+            }
+        )
+    norm_snapshots: list[dict[str, Any]] = []
+    for snap in snapshots or ():
+        s_solids = [
+            {
+                **ss,
+                "centers_mm": np.asarray(ss["centers_mm"], dtype=np.float32),
+                "cell_sizes_mm": np.asarray(ss["cell_sizes_mm"], dtype=np.float32),
+                "temperatures_c": np.asarray(ss["temperatures_c"], dtype=np.float32).ravel(),
+            }
+            for ss in (snap.get("solids") or ())
+        ]
+        norm_snapshots.append(
+            {
+                "time_s": float(snap["time_s"]),
+                "temperature_c": np.asarray(snap["temperature_c"], dtype=np.float32),
+                "solids": s_solids,
+            }
+        )
+    clean_geom = str(geometry_hash or "").strip()
+    entry: dict[str, Any] = {
+        "scenario_key": key,
+        "volume_key": key,
+        "geometry_hash": clean_geom,
         "layer_names": tuple(str(n) for n in layer_names),
         "layer_z_mm": tuple(float(z) for z in layer_z_mm),
         "origin_mm": (float(origin_mm[0]), float(origin_mm[1])),
         "dx_mm": float(dx_mm),
         "nx": int(nx),
         "ny": int(ny),
-        "temperature_c": temperature_c,
-        "board_mask": board_mask,
+        "temperature_c": np.asarray(temperature_c, dtype=np.float32),
+        "board_mask": np.asarray(board_mask, dtype=bool) if board_mask is not None else None,
         "ambient_temp_c": float(ambient_temp_c),
+        "solids": norm_solids,
+        "snapshots": norm_snapshots,
     }
+    entry["_bytes"] = _estimate_volume_bytes(entry)
     with _THERMAL_CACHE_LOCK:
         _THERMAL_SPATIAL_CACHE[key] = entry
         _THERMAL_SPATIAL_CACHE.move_to_end(key)
-        while len(_THERMAL_SPATIAL_CACHE) > _MAX_TRIAL_CACHE:
-            _THERMAL_SPATIAL_CACHE.popitem(last=False)
+        if clean_geom:
+            _THERMAL_SPATIAL_LATEST_BY_GEOM[clean_geom] = key
+        total_bytes = sum(int(v.get("_bytes", 0)) for v in _THERMAL_SPATIAL_CACHE.values())
+        while len(_THERMAL_SPATIAL_CACHE) > _MAX_TRIAL_CACHE or (
+            total_bytes > _MAX_SPATIAL_CACHE_BYTES and len(_THERMAL_SPATIAL_CACHE) > 1
+        ):
+            evicted_key, evicted_val = _THERMAL_SPATIAL_CACHE.popitem(last=False)
+            total_bytes -= int(evicted_val.get("_bytes", 0))
+            ev_geom = evicted_val.get("geometry_hash")
+            if ev_geom and _THERMAL_SPATIAL_LATEST_BY_GEOM.get(ev_geom) == evicted_key:
+                # Re-point to the newest remaining entry for this geometry if any.
+                replacement = None
+                for rk in reversed(_THERMAL_SPATIAL_CACHE):
+                    if _THERMAL_SPATIAL_CACHE[rk].get("geometry_hash") == ev_geom:
+                        replacement = rk
+                        break
+                if replacement is not None:
+                    _THERMAL_SPATIAL_LATEST_BY_GEOM[ev_geom] = replacement
+                else:
+                    _THERMAL_SPATIAL_LATEST_BY_GEOM.pop(ev_geom, None)
 
 
 def _volume_from_trial_payload(payload: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -3181,11 +3621,49 @@ def _volume_from_trial_payload(payload: Mapping[str, Any]) -> dict[str, Any] | N
             layer_z.append(float(top_z[idx]))
         else:
             layer_z.append(float(idx))
-        grids.append(np.asarray(raw, dtype=np.float64).reshape(ny, nx))
+        grids.append(np.asarray(raw, dtype=np.float32).reshape(ny, nx))
     if not grids:
         return None
+    raw_mask = payload.get("board_mask")
+    mask_arr: np.ndarray | None = None
+    if isinstance(raw_mask, np.ndarray) and raw_mask.shape == (ny, nx):
+        mask_arr = np.asarray(raw_mask, dtype=bool)
+    elif isinstance(raw_mask, (list, tuple)):
+        try:
+            cand = np.asarray(raw_mask, dtype=bool).reshape(ny, nx)
+            mask_arr = cand
+        except ValueError:
+            mask_arr = None
+    snapshots: list[dict[str, Any]] = []
+    tr_block = payload.get("transient")
+    if isinstance(tr_block, Mapping) and isinstance(tr_block.get("snapshots"), list):
+        for snap in tr_block["snapshots"]:
+            if not isinstance(snap, Mapping):
+                continue
+            s_fields = snap.get("fields")
+            if not isinstance(s_fields, list) or not s_fields:
+                continue
+            s_grids: list[np.ndarray] = []
+            for sf in s_fields:
+                if not isinstance(sf, Mapping):
+                    continue
+                sraw = sf.get("temp_c")
+                if isinstance(sraw, (list, tuple)) and len(sraw) == nx * ny:
+                    s_grids.append(np.asarray(sraw, dtype=np.float32).reshape(ny, nx))
+            if len(s_grids) == len(grids):
+                snapshots.append(
+                    {
+                        "time_s": float(snap.get("time_s", 0.0)),
+                        "temperature_c": np.stack(s_grids, axis=0),
+                        "solids": _deserialize_solid_voxels(snap.get("solid_voxels")),
+                    }
+                )
+    scen_val = str(payload.get("scenario_key") or payload.get("volume_key") or "").strip()
+    vol_val = str(payload.get("volume_key") or payload.get("scenario_key") or "").strip()
     return {
-        "geometry_hash": str(payload.get("geometry_hash") or ""),
+        "scenario_key": scen_val,
+        "volume_key": vol_val,
+        "geometry_hash": str(payload.get("geometry_hash") or "").strip(),
         "layer_names": tuple(layer_names),
         "layer_z_mm": tuple(layer_z),
         "origin_mm": (float(origin[0]), float(origin[1])),
@@ -3193,27 +3671,71 @@ def _volume_from_trial_payload(payload: Mapping[str, Any]) -> dict[str, Any] | N
         "nx": nx,
         "ny": ny,
         "temperature_c": np.stack(grids, axis=0),
-        "board_mask": None,
+        "board_mask": mask_arr,
         "ambient_temp_c": float(payload.get("ambient_temp_c", 25.0)),
+        "solids": _deserialize_solid_voxels(payload.get("solid_voxels")),
+        "snapshots": snapshots,
     }
 
 
-def resolve_cached_thermal_volume(geometry_hash: str | None = None) -> dict[str, Any] | None:
-    """Resolve the cached multilayer thermal volume from _THERMAL_SPATIAL_CACHE or _THERMAL_TRIAL_CACHE."""
-    with _THERMAL_CACHE_LOCK:
-        if geometry_hash:
-            hit = _THERMAL_SPATIAL_CACHE.get(geometry_hash)
-            if hit is not None:
-                _THERMAL_SPATIAL_CACHE.move_to_end(geometry_hash)
+def resolve_cached_thermal_volume(
+    geometry_hash: str | None = None,
+    *,
+    volume_key: str | None = None,
+    scenario_key: str | None = None,
+) -> dict[str, Any] | None:
+    """Resolve the cached multilayer/3D thermal volume by exact volume/scenario key or strict geometry hash."""
+    geom = str(geometry_hash or "").strip()
+    if volume_key is not None or scenario_key is not None:
+        vk = str(volume_key or "").strip() if volume_key is not None else None
+        sk = str(scenario_key or "").strip() if scenario_key is not None else None
+        if vk is not None and sk is not None and vk != sk:
+            return None
+        scen = vk if vk is not None else (sk or "")
+        if not scen:
+            return None
+        with _THERMAL_CACHE_LOCK:
+            hit = _THERMAL_SPATIAL_CACHE.get(scen)
+            if hit is not None and (not geom or hit.get("geometry_hash") == geom):
+                _THERMAL_SPATIAL_CACHE.move_to_end(scen)
                 return hit
-        elif _THERMAL_SPATIAL_CACHE:
-            last_key = next(reversed(_THERMAL_SPATIAL_CACHE))
-            return _THERMAL_SPATIAL_CACHE[last_key]
-        # Fallback: inspect _THERMAL_TRIAL_CACHE (most recent first) for direct cache hits.
+            # Fallback: inspect _THERMAL_TRIAL_CACHE (most recent first) for exact scenario/volume match.
+            for key in reversed(_THERMAL_TRIAL_CACHE):
+                vol = _volume_from_trial_payload(_THERMAL_TRIAL_CACHE[key])
+                if (
+                    vol is not None
+                    and (vol["scenario_key"] == scen or vol["volume_key"] == scen)
+                    and bool(vol["geometry_hash"])
+                    and (not geom or vol["geometry_hash"] == geom)
+                ):
+                    return vol
+        return None
+
+    if not geom:
+        return None
+    with _THERMAL_CACHE_LOCK:
+        latest_key = _THERMAL_SPATIAL_LATEST_BY_GEOM.get(geom)
+        if latest_key and latest_key in _THERMAL_SPATIAL_CACHE:
+            _THERMAL_SPATIAL_CACHE.move_to_end(latest_key)
+            return _THERMAL_SPATIAL_CACHE[latest_key]
+        hit = _THERMAL_SPATIAL_CACHE.get(geom)
+        if hit is not None:
+            _THERMAL_SPATIAL_CACHE.move_to_end(geom)
+            return hit
+        for key in reversed(_THERMAL_SPATIAL_CACHE):
+            entry = _THERMAL_SPATIAL_CACHE[key]
+            if entry.get("geometry_hash") == geom:
+                _THERMAL_SPATIAL_CACHE.move_to_end(key)
+                return entry
+        # Fallback: inspect _THERMAL_TRIAL_CACHE (most recent first) for strict non-empty match.
         for key in reversed(_THERMAL_TRIAL_CACHE):
             vol = _volume_from_trial_payload(_THERMAL_TRIAL_CACHE[key])
-            if vol is not None and (
-                not geometry_hash or not vol["geometry_hash"] or vol["geometry_hash"] == geometry_hash
+            if vol is None or not vol["geometry_hash"]:
+                continue
+            if (
+                vol["geometry_hash"] == geom
+                or (vol["scenario_key"] and vol["scenario_key"] == geom)
+                or (vol["volume_key"] and vol["volume_key"] == geom)
             ):
                 return vol
     return None
@@ -3290,30 +3812,354 @@ def _round_temp(val: float | None) -> float | None:
     return round(float(val), 2)
 
 
-def thermal_probe_point(
-    volume_or_trial: Mapping[str, Any],
+def _select_volume_frame(
+    vol: Mapping[str, Any],
+    *,
+    time_s: float | None = None,
+    snapshot_index: int | None = None,
+) -> tuple[np.ndarray, list[dict[str, Any]], dict[str, Any] | None]:
+    """Select base or transient snapshot frame (with linear time interpolation when between snapshots)."""
+    if time_s is not None and snapshot_index is not None:
+        raise ValueError("不能同时指定 time_s 和 snapshot_index")
+    base_temps = vol["temperature_c"]
+    base_solids = list(vol.get("solids") or ())
+    if time_s is None and snapshot_index is None:
+        return base_temps, base_solids, None
+
+    snapshots = vol.get("snapshots") or ()
+    if not snapshots:
+        raise ValueError("当前热分析结果不包含瞬态快照数据")
+
+    if snapshot_index is not None:
+        if isinstance(snapshot_index, bool) or not isinstance(snapshot_index, int):
+            raise ValueError("snapshot_index 必须为整数")
+        if snapshot_index < 0 or snapshot_index >= len(snapshots):
+            raise ValueError(
+                f"snapshot_index 超出范围: {snapshot_index} (有效范围 0~{len(snapshots) - 1})"
+            )
+        snap = snapshots[snapshot_index]
+        return (
+            snap["temperature_c"],
+            list(snap.get("solids") or ()),
+            {
+                "time_s": round(float(snap["time_s"]), 6),
+                "snapshot_index": snapshot_index,
+                "time_interpolation": "exact",
+            },
+        )
+
+    assert time_s is not None
+    if isinstance(time_s, bool) or not math.isfinite(float(time_s)):
+        raise ValueError("time_s 必须为有限数值")
+    t_req = float(time_s)
+    times = [float(s["time_s"]) for s in snapshots]
+    if len(snapshots) == 1 or t_req <= times[0]:
+        snap = snapshots[0]
+        mode = "exact" if abs(t_req - times[0]) <= 1e-9 else "clamped"
+        return (
+            snap["temperature_c"],
+            list(snap.get("solids") or ()),
+            {
+                "requested_time_s": round(t_req, 6),
+                "time_s": round(times[0], 6),
+                "snapshot_index": 0,
+                "time_interpolation": mode,
+            },
+        )
+    if t_req >= times[-1]:
+        idx = len(snapshots) - 1
+        snap = snapshots[idx]
+        mode = "exact" if abs(t_req - times[-1]) <= 1e-9 else "clamped"
+        return (
+            snap["temperature_c"],
+            list(snap.get("solids") or ()),
+            {
+                "requested_time_s": round(t_req, 6),
+                "time_s": round(times[-1], 6),
+                "snapshot_index": idx,
+                "time_interpolation": mode,
+            },
+        )
+    lo = 0
+    for i in range(len(times) - 1):
+        if times[i] <= t_req <= times[i + 1]:
+            lo = i
+            break
+    hi = lo + 1
+    t0, t1 = times[lo], times[hi]
+    if abs(t_req - t0) <= 1e-9:
+        snap = snapshots[lo]
+        return (
+            snap["temperature_c"],
+            list(snap.get("solids") or ()),
+            {
+                "requested_time_s": round(t_req, 6),
+                "time_s": round(t0, 6),
+                "snapshot_index": lo,
+                "time_interpolation": "exact",
+            },
+        )
+    if abs(t_req - t1) <= 1e-9:
+        snap = snapshots[hi]
+        return (
+            snap["temperature_c"],
+            list(snap.get("solids") or ()),
+            {
+                "requested_time_s": round(t_req, 6),
+                "time_s": round(t1, 6),
+                "snapshot_index": hi,
+                "time_interpolation": "exact",
+            },
+        )
+    alpha = (t_req - t0) / max(1e-12, t1 - t0)
+    s0, s1 = snapshots[lo], snapshots[hi]
+    interp_temps = (
+        (1.0 - alpha) * np.asarray(s0["temperature_c"], dtype=np.float64)
+        + alpha * np.asarray(s1["temperature_c"], dtype=np.float64)
+    ).astype(np.float32)
+    solids0 = {s["solid_id"]: s for s in (s0.get("solids") or ())}
+    solids1 = {s["solid_id"]: s for s in (s1.get("solids") or ())}
+    interp_solids: list[dict[str, Any]] = []
+    for sid, sd0 in solids0.items():
+        sd1 = solids1.get(sid)
+        if sd1 is not None and sd0["temperatures_c"].shape == sd1["temperatures_c"].shape:
+            t_interp = (
+                (1.0 - alpha) * sd0["temperatures_c"].astype(np.float64)
+                + alpha * sd1["temperatures_c"].astype(np.float64)
+            ).astype(np.float32)
+            interp_solids.append(
+                {
+                    **sd0,
+                    "temperatures_c": t_interp,
+                    "peak_temp_c": float(np.max(t_interp)),
+                    "mean_temp_c": float(np.mean(t_interp)),
+                    "min_temp_c": float(np.min(t_interp)),
+                }
+            )
+        else:
+            interp_solids.append(sd0)
+    return (
+        interp_temps,
+        interp_solids,
+        {
+            "requested_time_s": round(t_req, 6),
+            "time_s": round(t_req, 6),
+            "snapshot_indices": [lo, hi],
+            "snapshot_times_s": [round(t0, 6), round(t1, 6)],
+            "interpolation_weight": round(float(alpha), 4),
+            "time_interpolation": "linear",
+        },
+    )
+
+
+def _sample_solid_voxel(
+    solids: list[dict[str, Any]],
     x_mm: float,
     y_mm: float,
-) -> dict[str, Any]:
-    """Sample all solved copper layers at (x_mm, y_mm) with bilinear interpolation."""
-    vol = _coerce_volume(volume_or_trial)
-    x = float(x_mm)
-    y = float(y_mm)
+    z_mm: float,
+) -> dict[str, Any] | None:
+    """Return voxel temperature and solid metadata if (x, y, z) falls inside a 3D solid voxel."""
+    if not solids:
+        return None
+    tol = 1.0e-5
+    best: tuple[float, dict[str, Any]] | None = None
+    for s in solids:
+        bmin = s["aabb_min_mm"]
+        bmax = s["aabb_max_mm"]
+        if (
+            x_mm < bmin[0] - tol
+            or x_mm > bmax[0] + tol
+            or y_mm < bmin[1] - tol
+            or y_mm > bmax[1] + tol
+            or z_mm < bmin[2] - tol
+            or z_mm > bmax[2] + tol
+        ):
+            continue
+        centers = s["centers_mm"]
+        half = 0.5 * s["cell_sizes_mm"] + tol
+        dx = np.abs(centers[:, 0] - x_mm)
+        dy = np.abs(centers[:, 1] - y_mm)
+        dz = np.abs(centers[:, 2] - z_mm)
+        hits = np.flatnonzero((dx <= half[:, 0]) & (dy <= half[:, 1]) & (dz <= half[:, 2]))
+        if hits.size == 0:
+            continue
+        dist2 = dx[hits] ** 2 + dy[hits] ** 2 + dz[hits] ** 2
+        local_idx = int(hits[int(np.argmin(dist2))])
+        d2 = float(np.min(dist2))
+        if best is None or d2 < best[0]:
+            c = centers[local_idx]
+            sz = s["cell_sizes_mm"][local_idx]
+            best = (
+                d2,
+                {
+                    "temp_c": float(s["temperatures_c"][local_idx]),
+                    "solid_id": s["solid_id"],
+                    "solid_name": s["name"],
+                    "refdes": s.get("refdes"),
+                    "voxel_index": local_idx,
+                    "voxel_center_mm": [round(float(c[0]), 4), round(float(c[1]), 4), round(float(c[2]), 4)],
+                    "voxel_size_mm": [round(float(sz[0]), 4), round(float(sz[1]), 4), round(float(sz[2]), 4)],
+                },
+            )
+    return best[1] if best is not None else None
+
+
+def _sample_board_at_z(
+    vol: Mapping[str, Any],
+    temps: np.ndarray,
+    x_mm: float,
+    y_mm: float,
+    z_mm: float,
+) -> tuple[float | None, dict[str, Any] | None]:
+    """Sample PCB copper layers at arbitrary z_mm via exact layer hit or linear Z interpolation."""
+    layer_z = [float(z) for z in vol["layer_z_mm"]]
+    layer_names = vol["layer_names"]
+    if not layer_z:
+        return None, None
+    order = sorted(range(len(layer_z)), key=lambda i: layer_z[i])
+    z_lo_all = layer_z[order[0]]
+    z_hi_all = layer_z[order[-1]]
+    tol = 1.0e-4
+    if z_mm < z_lo_all - tol or z_mm > z_hi_all + tol:
+        return None, None
     ox, oy = vol["origin_mm"]
     dx = vol["dx_mm"]
     nx = vol["nx"]
     ny = vol["ny"]
-    temps = vol["temperature_c"]
+    mask = vol.get("board_mask")
+    for idx in order:
+        if abs(z_mm - layer_z[idx]) <= tol:
+            val = _bilinear_sample_grid(temps[idx], nx, ny, ox, oy, dx, x_mm, y_mm, mask)
+            if val is None:
+                return None, None
+            return val, {
+                "source": "pcb_layer",
+                "interpolation": "exact",
+                "layer": layer_names[idx],
+                "z_mm": round(layer_z[idx], 4),
+            }
+    lo_idx = order[0]
+    hi_idx = order[-1]
+    for a, b in zip(order, order[1:], strict=False):
+        if layer_z[a] <= z_mm <= layer_z[b]:
+            lo_idx, hi_idx = a, b
+            break
+    t_lo = _bilinear_sample_grid(temps[lo_idx], nx, ny, ox, oy, dx, x_mm, y_mm, mask)
+    t_hi = _bilinear_sample_grid(temps[hi_idx], nx, ny, ox, oy, dx, x_mm, y_mm, mask)
+    if t_lo is None or t_hi is None:
+        return None, None
+    dz = max(1.0e-9, layer_z[hi_idx] - layer_z[lo_idx])
+    alpha = (z_mm - layer_z[lo_idx]) / dz
+    val = (1.0 - alpha) * t_lo + alpha * t_hi
+    return val, {
+        "source": "pcb_interlayer",
+        "interpolation": "linear_z",
+        "lower_layer": layer_names[lo_idx],
+        "upper_layer": layer_names[hi_idx],
+        "lower_z_mm": round(layer_z[lo_idx], 4),
+        "upper_z_mm": round(layer_z[hi_idx], 4),
+        "weight": round(float(alpha), 4),
+    }
+
+
+def _sample_point_3d(
+    vol: Mapping[str, Any],
+    temps: np.ndarray,
+    solids: list[dict[str, Any]],
+    x_mm: float,
+    y_mm: float,
+    z_mm: float,
+) -> tuple[float | None, str, dict[str, Any] | None]:
+    """Sample a 3D point checking coupled 3D solid voxels first, then PCB layers/interlayer Z."""
+    solid_hit = _sample_solid_voxel(solids, x_mm, y_mm, z_mm)
+    if solid_hit is not None:
+        return float(solid_hit["temp_c"]), "solid_3d", solid_hit
+    board_val, board_meta = _sample_board_at_z(vol, temps, x_mm, y_mm, z_mm)
+    if board_val is not None and board_meta is not None:
+        return float(board_val), str(board_meta["source"]), board_meta
+    return None, "out_of_bounds", None
+
+
+def _sample_solids_cross_section(
+    solids: list[dict[str, Any]],
+    xs: list[float],
+    ys: list[float],
+) -> list[dict[str, Any]]:
+    """Sample 3D solid voxel slices along the vertical plane defined by (xs, ys)."""
+    if not solids or not xs:
+        return []
+    x_min_seg, x_max_seg = min(xs), max(xs)
+    y_min_seg, y_max_seg = min(ys), max(ys)
+    out: list[dict[str, Any]] = []
+    for s in solids:
+        bmin = s["aabb_min_mm"]
+        bmax = s["aabb_max_mm"]
+        if (
+            x_max_seg < bmin[0] - 1e-5
+            or x_min_seg > bmax[0] + 1e-5
+            or y_max_seg < bmin[1] - 1e-5
+            or y_min_seg > bmax[1] + 1e-5
+        ):
+            continue
+        z_levels = np.unique(np.round(s["centers_mm"][:, 2].astype(np.float64), 4))
+        rows: list[dict[str, Any]] = []
+        any_hit = False
+        for zv in z_levels:
+            z_f = float(zv)
+            row_temps: list[float | None] = []
+            row_hit = False
+            for xk, yk in zip(xs, ys, strict=True):
+                hit = _sample_solid_voxel([s], xk, yk, z_f)
+                if hit is not None:
+                    row_temps.append(_round_temp(hit["temp_c"]))
+                    row_hit = True
+                    any_hit = True
+                else:
+                    row_temps.append(None)
+            if row_hit:
+                rows.append({"z_mm": round(z_f, 4), "temp_c": row_temps})
+        if any_hit:
+            out.append(
+                {
+                    "solid_id": s["solid_id"],
+                    "solid_name": s["name"],
+                    "refdes": s.get("refdes"),
+                    "z_min_mm": round(float(bmin[2]), 4),
+                    "z_max_mm": round(float(bmax[2]), 4),
+                    "rows": rows,
+                }
+            )
+    return out
+
+
+def thermal_probe_point(
+    volume_or_trial: Mapping[str, Any],
+    x_mm: float,
+    y_mm: float,
+    *,
+    z_mm: float | None = None,
+    time_s: float | None = None,
+    snapshot_index: int | None = None,
+) -> dict[str, Any]:
+    """Sample all solved copper layers (and optional 3D solid / arbitrary Z / transient frame) at (x, y)."""
+    vol = _coerce_volume(volume_or_trial)
+    x = float(x_mm)
+    y = float(y_mm)
+    temps, solids, time_meta = _select_volume_frame(vol, time_s=time_s, snapshot_index=snapshot_index)
+    ox, oy = vol["origin_mm"]
+    dx = vol["dx_mm"]
+    nx = vol["nx"]
+    ny = vol["ny"]
     mask = vol.get("board_mask")
     layers_out: list[dict[str, Any]] = []
     valid_temps: list[tuple[float, float]] = []
     for idx, lname in enumerate(vol["layer_names"]):
-        z_mm = float(vol["layer_z_mm"][idx])
+        lz_mm = float(vol["layer_z_mm"][idx])
         val = _bilinear_sample_grid(temps[idx], nx, ny, ox, oy, dx, x, y, mask)
         t_rounded = _round_temp(val)
-        layers_out.append({"layer": lname, "z_mm": round(z_mm, 4), "temp_c": t_rounded})
+        layers_out.append({"layer": lname, "z_mm": round(lz_mm, 4), "temp_c": t_rounded})
         if val is not None:
-            valid_temps.append((z_mm, val))
+            valid_temps.append((lz_mm, val))
     in_bounds = len(valid_temps) > 0
     top_temp = _round_temp(valid_temps[0][1]) if in_bounds else None
     bottom_temp = _round_temp(valid_temps[-1][1]) if in_bounds else None
@@ -3325,7 +4171,7 @@ def thermal_probe_point(
         delta_z = round(dt, 2)
         if dz > 1e-6:
             grad_z = round(dt / dz, 2)
-    return {
+    out: dict[str, Any] = {
         "x_mm": round(x, 4),
         "y_mm": round(y, 4),
         "in_bounds": in_bounds,
@@ -3335,6 +4181,25 @@ def thermal_probe_point(
         "delta_z_c": delta_z,
         "grad_z_c_per_mm": grad_z,
     }
+    if vol.get("volume_key"):
+        out["volume_key"] = vol["volume_key"]
+    if time_meta is not None:
+        out.update(time_meta)
+    if z_mm is not None:
+        if isinstance(z_mm, bool) or not math.isfinite(float(z_mm)):
+            raise ValueError("z_mm 必须为有限数值")
+        zf = float(z_mm)
+        val_3d, source, meta = _sample_point_3d(vol, temps, solids, x, y, zf)
+        out["z_mm"] = round(zf, 4)
+        out["temp_c"] = _round_temp(val_3d)
+        out["sample_source"] = source
+        if val_3d is not None:
+            out["in_bounds"] = True
+        if source == "solid_3d" and meta is not None:
+            out["solid"] = {k: v for k, v in meta.items() if k != "temp_c"}
+        elif meta is not None:
+            out["z_interpolation"] = meta
+    return out
 
 
 def _resolve_layer_index(layer_names: tuple[str, ...], layer: str | int | None) -> int:
@@ -3360,45 +4225,101 @@ def thermal_line_profile(
     *,
     layer: str | int | None = None,
     n_samples: int = 64,
+    z_mm: float | None = None,
+    time_s: float | None = None,
+    snapshot_index: int | None = None,
 ) -> dict[str, Any]:
-    """Sample a 1D temperature profile along segment (x0, y0) -> (x1, y1) on one copper layer."""
+    """Sample a 1D temperature profile along segment (x0, y0) -> (x1, y1) on one copper layer or at z_mm."""
     vol = _coerce_volume(volume_or_trial)
     n = _validate_n_samples(n_samples)
     x0, y0, x1, y1 = float(x0_mm), float(y0_mm), float(x1_mm), float(y1_mm)
-    layer_idx = _resolve_layer_index(vol["layer_names"], layer)
+    temps, solids, time_meta = _select_volume_frame(vol, time_s=time_s, snapshot_index=snapshot_index)
     ox, oy = vol["origin_mm"]
     dx = vol["dx_mm"]
     nx = vol["nx"]
     ny = vol["ny"]
-    grid = vol["temperature_c"][layer_idx]
     mask = vol.get("board_mask")
     length_mm = math.hypot(x1 - x0, y1 - y0)
     s_mm: list[float] = []
     temp_c: list[float | None] = []
     finite_vals: list[float] = []
-    for k in range(n):
-        u = k / (n - 1)
-        xk = x0 + (x1 - x0) * u
-        yk = y0 + (y1 - y0) * u
-        s_mm.append(round(length_mm * u, 3))
-        val = _bilinear_sample_grid(grid, nx, ny, ox, oy, dx, xk, yk, mask)
-        temp_c.append(_round_temp(val))
-        if val is not None:
-            finite_vals.append(val)
-    return {
-        "x0_mm": round(x0, 4),
-        "y0_mm": round(y0, 4),
-        "x1_mm": round(x1, 4),
-        "y1_mm": round(y1, 4),
-        "length_mm": round(length_mm, 3),
-        "n_samples": n,
-        "layer": vol["layer_names"][layer_idx],
-        "z_mm": round(float(vol["layer_z_mm"][layer_idx]), 4),
-        "s_mm": s_mm,
-        "temp_c": temp_c,
-        "min_temp_c": _round_temp(min(finite_vals)) if finite_vals else None,
-        "max_temp_c": _round_temp(max(finite_vals)) if finite_vals else None,
-    }
+    solid_ids_seen: set[str] = set()
+    sources_list: list[str] = []
+    z_interp_meta: dict[str, Any] | None = None
+
+    if z_mm is not None:
+        if isinstance(z_mm, bool) or not math.isfinite(float(z_mm)):
+            raise ValueError("z_mm 必须为有限数值")
+        zf = float(z_mm)
+        for k in range(n):
+            u = k / (n - 1)
+            xk = x0 + (x1 - x0) * u
+            yk = y0 + (y1 - y0) * u
+            s_mm.append(round(length_mm * u, 3))
+            val, src, meta = _sample_point_3d(vol, temps, solids, xk, yk, zf)
+            temp_c.append(_round_temp(val))
+            sources_list.append(src)
+            if val is not None:
+                finite_vals.append(val)
+            if src == "solid_3d" and meta is not None:
+                solid_ids_seen.add(str(meta["solid_id"]))
+            elif z_interp_meta is None and meta is not None and src in ("pcb_layer", "pcb_interlayer"):
+                z_interp_meta = meta
+        layer_label = (
+            str(z_interp_meta["layer"])
+            if z_interp_meta is not None and z_interp_meta.get("layer")
+            else f"z={round(zf, 4)}mm"
+        )
+        out: dict[str, Any] = {
+            "x0_mm": round(x0, 4),
+            "y0_mm": round(y0, 4),
+            "x1_mm": round(x1, 4),
+            "y1_mm": round(y1, 4),
+            "length_mm": round(length_mm, 3),
+            "n_samples": n,
+            "layer": layer_label,
+            "z_mm": round(zf, 4),
+            "s_mm": s_mm,
+            "temp_c": temp_c,
+            "min_temp_c": _round_temp(min(finite_vals)) if finite_vals else None,
+            "max_temp_c": _round_temp(max(finite_vals)) if finite_vals else None,
+            "sample_sources": sources_list,
+        }
+        if solid_ids_seen:
+            out["solid_ids"] = sorted(solid_ids_seen)
+        if z_interp_meta is not None:
+            out["z_interpolation"] = z_interp_meta
+    else:
+        layer_idx = _resolve_layer_index(vol["layer_names"], layer)
+        grid = temps[layer_idx]
+        for k in range(n):
+            u = k / (n - 1)
+            xk = x0 + (x1 - x0) * u
+            yk = y0 + (y1 - y0) * u
+            s_mm.append(round(length_mm * u, 3))
+            val = _bilinear_sample_grid(grid, nx, ny, ox, oy, dx, xk, yk, mask)
+            temp_c.append(_round_temp(val))
+            if val is not None:
+                finite_vals.append(val)
+        out = {
+            "x0_mm": round(x0, 4),
+            "y0_mm": round(y0, 4),
+            "x1_mm": round(x1, 4),
+            "y1_mm": round(y1, 4),
+            "length_mm": round(length_mm, 3),
+            "n_samples": n,
+            "layer": vol["layer_names"][layer_idx],
+            "z_mm": round(float(vol["layer_z_mm"][layer_idx]), 4),
+            "s_mm": s_mm,
+            "temp_c": temp_c,
+            "min_temp_c": _round_temp(min(finite_vals)) if finite_vals else None,
+            "max_temp_c": _round_temp(max(finite_vals)) if finite_vals else None,
+        }
+    if vol.get("volume_key"):
+        out["volume_key"] = vol["volume_key"]
+    if time_meta is not None:
+        out.update(time_meta)
+    return out
 
 
 def thermal_cross_section(
@@ -3409,16 +4330,19 @@ def thermal_cross_section(
     y1_mm: float,
     *,
     n_samples: int = 32,
+    z_mm: float | None = None,
+    time_s: float | None = None,
+    snapshot_index: int | None = None,
 ) -> dict[str, Any]:
-    """Sample a 2D T(s, z) cross-section slice along (x0, y0) -> (x1, y1) across all copper layers."""
+    """Sample a 2D T(s, z) cross-section slice along (x0, y0) -> (x1, y1) across all copper layers & 3D solids."""
     vol = _coerce_volume(volume_or_trial)
     n = _validate_n_samples(n_samples)
     x0, y0, x1, y1 = float(x0_mm), float(y0_mm), float(x1_mm), float(y1_mm)
+    temps, solids, time_meta = _select_volume_frame(vol, time_s=time_s, snapshot_index=snapshot_index)
     ox, oy = vol["origin_mm"]
     dx = vol["dx_mm"]
     nx = vol["nx"]
     ny = vol["ny"]
-    temps = vol["temperature_c"]
     mask = vol.get("board_mask")
     length_mm = math.hypot(x1 - x0, y1 - y0)
     us = [k / (n - 1) for k in range(n)]
@@ -3442,7 +4366,13 @@ def thermal_cross_section(
                 "temp_c": row,
             }
         )
-    return {
+    solids_out = _sample_solids_cross_section(solids, xs, ys)
+    for sd in solids_out:
+        for srow in sd["rows"]:
+            for tv in srow["temp_c"]:
+                if tv is not None:
+                    finite_vals.append(float(tv))
+    out: dict[str, Any] = {
         "x0_mm": round(x0, 4),
         "y0_mm": round(y0, 4),
         "x1_mm": round(x1, 4),
@@ -3454,12 +4384,58 @@ def thermal_cross_section(
         "min_temp_c": _round_temp(min(finite_vals)) if finite_vals else None,
         "max_temp_c": _round_temp(max(finite_vals)) if finite_vals else None,
     }
+    if solids_out:
+        out["solids"] = solids_out
+    if z_mm is not None:
+        if isinstance(z_mm, bool) or not math.isfinite(float(z_mm)):
+            raise ValueError("z_mm 必须为有限数值")
+        zf = float(z_mm)
+        z_temps: list[float | None] = []
+        z_sources: list[str] = []
+        z_solid_ids: set[str] = set()
+        for xk, yk in zip(xs, ys, strict=True):
+            val, src, meta = _sample_point_3d(vol, temps, solids, xk, yk, zf)
+            z_temps.append(_round_temp(val))
+            z_sources.append(src)
+            if val is not None:
+                finite_vals.append(val)
+            if src == "solid_3d" and meta is not None:
+                z_solid_ids.add(str(meta["solid_id"]))
+        out["z_mm"] = round(zf, 4)
+        out["z_slice"] = {
+            "z_mm": round(zf, 4),
+            "temp_c": z_temps,
+            "sample_sources": z_sources,
+            **({"solid_ids": sorted(z_solid_ids)} if z_solid_ids else {}),
+        }
+        out["min_temp_c"] = _round_temp(min(finite_vals)) if finite_vals else None
+        out["max_temp_c"] = _round_temp(max(finite_vals)) if finite_vals else None
+    if vol.get("volume_key"):
+        out["volume_key"] = vol["volume_key"]
+    if time_meta is not None:
+        out.update(time_meta)
+    return out
+
+
+def _clone_solid_voxels(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    return [
+        {
+            **{k: v for k, v in s.items() if k not in ("centers_mm", "cell_sizes_mm", "temperatures_c")},
+            "centers_mm": list(s.get("centers_mm") or ()),
+            "cell_sizes_mm": list(s.get("cell_sizes_mm") or ()),
+            "temperatures_c": list(s.get("temperatures_c") or ()),
+        }
+        for s in raw
+        if isinstance(s, Mapping)
+    ]
 
 
 def _clone_trial_response(payload: Mapping[str, Any]) -> dict[str, Any]:
     """Clone a cached thermal trial dict without recursive deepcopy overhead on large 2D float lists."""
     out = {
-        k: (v if k in ("fields", "transient") else copy.deepcopy(v))
+        k: (v if k in ("fields", "transient", "solid_voxels") else copy.deepcopy(v))
         for k, v in payload.items()
     }
     if isinstance(payload.get("fields"), list):
@@ -3471,6 +4447,8 @@ def _clone_trial_response(payload: Mapping[str, Any]) -> dict[str, Any]:
             }
             for f in payload["fields"]
         ]
+    if isinstance(payload.get("solid_voxels"), list):
+        out["solid_voxels"] = _clone_solid_voxels(payload["solid_voxels"])
     if isinstance(payload.get("transient"), Mapping):
         tr_src = payload["transient"]
         tr_copy = {
@@ -3480,11 +4458,20 @@ def _clone_trial_response(payload: Mapping[str, Any]) -> dict[str, Any]:
         if isinstance(tr_src.get("snapshots"), list):
             tr_copy["snapshots"] = [
                 {
-                    **{sk: sv for sk, sv in snap.items() if sk != "fields"},
+                    **{sk: sv for sk, sv in snap.items() if sk not in ("fields", "solid_voxels")},
                     "fields": [
-                        {"layer": sf["layer"], "temp_c": list(sf["temp_c"])}
+                        {
+                            "layer": sf["layer"],
+                            **({"z_mm": float(sf["z_mm"])} if "z_mm" in sf and sf["z_mm"] is not None else {}),
+                            "temp_c": list(sf["temp_c"]),
+                        }
                         for sf in (snap.get("fields") or ())
                     ],
+                    **(
+                        {"solid_voxels": _clone_solid_voxels(snap["solid_voxels"])}
+                        if isinstance(snap.get("solid_voxels"), list)
+                        else {}
+                    ),
                 }
                 for snap in tr_src["snapshots"]
             ]
@@ -3558,6 +4545,7 @@ def clear_thermal_study_cache() -> None:
         _THERMAL_CATALOG_CACHE.clear()
         _THERMAL_TRIAL_CACHE.clear()
         _THERMAL_SPATIAL_CACHE.clear()
+        _THERMAL_SPATIAL_LATEST_BY_GEOM.clear()
         _OPERATORS.clear()
 
 
@@ -3596,6 +4584,70 @@ def cached_thermal_catalog(
     return computed
 
 
+def _canonical_dc_key(dc: Any) -> Any:
+    """Return an order-independent canonical representation of single- or multi-rail DC inputs."""
+    if dc is None:
+        return None
+    if isinstance(dc, Mapping):
+        return [dict(dc)]
+    if isinstance(dc, (list, tuple)):
+        return sorted(
+            (dict(r) if isinstance(r, Mapping) else r for r in dc),
+            key=lambda r: str(r.get("net") or "") if isinstance(r, Mapping) else str(r),
+        )
+    return dc
+
+
+def compute_thermal_scenario_key(
+    board,
+    data: Mapping[str, Any] | None = None,
+    dc=None,
+    *,
+    geometry_hash: str,
+    pinout: Any = None,
+    intent: PowerIntent | None = None,
+) -> str:
+    """Compute one shared composite scenario digest for thermal trial and spatial caches."""
+    from eprjphys.core.vault_crypto import vault_key_fingerprint
+
+    raw_data = data if data is not None else {}
+    trial_params = {
+        k: v
+        for k, v in raw_data.items()
+        if k not in {
+            "stage", "include_thermal_resistance", "priority", "supersede_key",
+            "board_token", "force_refresh", "target_client_id", "target_document_uuid",
+            "response_detail",
+        }
+    }
+    if "airflow" not in trial_params and "airflow_m_per_s" in trial_params:
+        trial_params["airflow"] = trial_params.pop("airflow_m_per_s")
+    if isinstance(trial_params.get("devices"), list) and all(
+        isinstance(d, Mapping) for d in trial_params["devices"]
+    ):
+        trial_params["devices"] = sorted(
+            trial_params["devices"], key=lambda d: str(d.get("refdes") or "")
+        )
+    if isinstance(trial_params.get("joule_rails"), list) and all(
+        isinstance(r, Mapping) for r in trial_params["joule_rails"]
+    ):
+        trial_params["joule_rails"] = sorted(
+            trial_params["joule_rails"], key=lambda r: str(r.get("net") or "")
+        )
+    return _json_digest(
+        {
+            "v": vault_key_fingerprint(),
+            "g": geometry_hash,
+            "c": _components_digest(board),
+            "p": _pinout_digest(pinout),
+            "i": _intent_digest(intent),
+            "b": _active_grid_budget(),
+            "t": trial_params,
+            "dc": _canonical_dc_key(dc),
+        }
+    )
+
+
 def cached_thermal_trial(
     board,
     data: Mapping[str, Any],
@@ -3614,39 +4666,16 @@ def cached_thermal_trial(
     The keyword overrides data["stage"]. "resistance" and "full" populate
     the same complete entry. A preview defers any requested grid refinement.
     """
-    from eprjphys.core.vault_crypto import vault_key_fingerprint
-
     stage = _stage(data, stage, include_thermal_resistance)
-    trial_params = {
-        k: v
-        for k, v in data.items()
-        if k not in {
-            "stage", "include_thermal_resistance", "priority", "supersede_key",
-            "board_token", "force_refresh", "target_client_id", "target_document_uuid",
-            "response_detail",
-        }
-    }
-    if "airflow" not in trial_params and "airflow_m_per_s" in trial_params:
-        trial_params["airflow"] = trial_params.pop("airflow_m_per_s")
-    if isinstance(trial_params.get("devices"), list) and all(
-        isinstance(d, Mapping) for d in trial_params["devices"]
-    ):
-        trial_params["devices"] = sorted(
-            trial_params["devices"], key=lambda d: str(d.get("refdes") or "")
-        )
-    key = _json_digest(
-        {
-            "v": vault_key_fingerprint(),
-            "g": geometry_hash,
-            "c": _components_digest(board),
-            "p": _pinout_digest(pinout),
-            "i": _intent_digest(intent),
-            "b": _active_grid_budget(),
-            "t": trial_params,
-            "dc": dc,
-        }
+    scenario_key = compute_thermal_scenario_key(
+        board,
+        data,
+        dc,
+        geometry_hash=geometry_hash,
+        pinout=pinout,
+        intent=intent,
     )
-    full_key = key
+    full_key = scenario_key
     preview_key = full_key + ":temperature"
     preview = stage == "temperature"
     key = preview_key if preview else full_key
@@ -3657,8 +4686,18 @@ def cached_thermal_trial(
                 if hit is not None:
                     _THERMAL_TRIAL_CACHE.move_to_end(candidate)
                     return _clone_trial_response(hit)
-    computed = thermal_trial(board, dict(data), get_grid, dc, pinout=pinout, stage=stage,
-                             geometry_hash=geometry_hash, force_refresh=force_refresh)
+    computed = thermal_trial(
+        board,
+        dict(data),
+        get_grid,
+        dc,
+        pinout=pinout,
+        stage=stage,
+        geometry_hash=geometry_hash,
+        force_refresh=force_refresh,
+        intent=intent,
+        scenario_key=scenario_key,
+    )
     field_samples = sum(len(f.get("temp_c") or ()) for f in computed.get("fields") or ())
     if isinstance(computed.get("transient"), Mapping):
         field_samples += sum(

@@ -237,6 +237,7 @@ def test_bridge_board_cache_fallback_rejects_c_handles() -> None:
         assert exc.value.data["error_code"] == "BOARD_NOT_FOUND"
 
 
+@pytest.mark.integration
 def test_bridge_server_board_cache_fallback_reads_summary_and_net_with_vault_isolation(
     tmp_path: Path,
 ) -> None:
@@ -488,6 +489,7 @@ async def test_dynamic_schema_spill_is_session_scoped() -> None:
         assert chunk_b.structured_content["error_code"] == "ARTIFACT_NOT_FOUND"
 
 
+@pytest.mark.integration
 def test_modern_http_session_binding_resolution_and_fail_closed_isolation() -> None:
     """Modern HTTP requests resolve cached session state only with a verified explicit client ID."""
     rt = McpRuntimeContext()

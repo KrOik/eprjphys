@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import importlib.util
 import json
 import time
@@ -123,8 +124,11 @@ def run_doctor(*, verify_browser: bool = False) -> dict[str, Any]:
     }
 
 
-def run_bench(*, reference_json: Path | str | None = None) -> dict[str, Any]:
-    """Run the built-in analytical vs FVM, JLC impedance, 2R junction, and optional ref suites."""
+_BUILTIN_BENCH_CACHE: tuple[dict[str, Any], bool] | None = None
+
+
+def _run_builtin_bench() -> tuple[dict[str, Any], bool]:
+    """Run the deterministic built-in analytical vs FVM, JLC impedance, and 2R calibration suites."""
     nx, ny = 51, 5
     length_mm, width_mm, current_a = 50.0, 2.0, 3.0
     dx_m = mm_to_m(length_mm) / (nx - 1)
@@ -222,6 +226,23 @@ def run_bench(*, reference_json: Path | str | None = None) -> dict[str, Any]:
         out["proximity_2d_pair_ac_loss_calibration"] = None
         out["skfem_3d_thick_copper_calibration"] = None
         out["skfem_3d_filled_via_calibration"] = None
+
+    return out, overall_passed
+
+
+def run_bench(
+    *,
+    reference_json: Path | str | None = None,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    """Run the built-in analytical vs FVM, JLC impedance, 2R junction, and optional ref suites."""
+    global _BUILTIN_BENCH_CACHE
+    if force_refresh or _BUILTIN_BENCH_CACHE is None:
+        _BUILTIN_BENCH_CACHE = _run_builtin_bench()
+
+    cached_out, cached_passed = _BUILTIN_BENCH_CACHE
+    out = copy.deepcopy(cached_out)
+    overall_passed = cached_passed
 
     if reference_json is not None:
         ref_path = Path(reference_json)
@@ -440,6 +461,7 @@ def run_analyze(
     gnd_net: str | None = None,
     roi_zoom: bool = False,
     roi_bc_mode: str = "flux_matched",
+    refine_3d_rois: bool = False,
     calibrate_vias: bool = False,
     port_radius_mm: float | None = None,
     roi_dx_mm: float | None = None,
@@ -504,6 +526,7 @@ def run_report(
     gnd_net: str | None = None,
     roi_zoom: bool = False,
     roi_bc_mode: str = "flux_matched",
+    refine_3d_rois: bool = False,
     calibrate_vias: bool = False,
     port_radius_mm: float | None = None,
     roi_dx_mm: float | None = None,
@@ -735,6 +758,7 @@ def run_patch(
     gnd_net: str | None = None,
     roi_zoom: bool = False,
     roi_bc_mode: str = "flux_matched",
+    refine_3d_rois: bool = False,
     calibrate_vias: bool = False,
     port_radius_mm: float | None = None,
     roi_dx_mm: float | None = None,

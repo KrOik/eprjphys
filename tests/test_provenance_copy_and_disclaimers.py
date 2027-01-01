@@ -397,3 +397,88 @@ def test_repo_passes_check_ui_spec_copy_guards() -> None:
         index_text = iframe_index.read_text(encoding="utf-8")
         assert "ansys_independent_verified" not in index_text
         assert "Ansys独立已验" not in index_text
+
+
+def test_guide_legacy_ui_copy_lint_flags_banned_terms_and_stale_drawer_paths(
+    tmp_path: Path,
+) -> None:
+    _minimal_clean_repo(tmp_path)
+
+    _write(
+        tmp_path,
+        "docs/guide/getting-started/stale-sample.md",
+        "\n".join(
+            [
+                "切换到标准版可隐藏高级工具。",
+                "切换到高级版可查看全部字段。",
+                "在设置中修改工作台布局。",
+                "点击全板体检开始分析。",
+                "在设置 → 检测服务中测试连通性。",
+                "在设置 → 求解器引擎端口中修改端口。",
+                "打开工作台设置抽屉 → 保存并连接。",
+                '<span id="第一步-选择标准版或高级版工作台布局"></span> <!-- eds-allow: copy -->',
+            ]
+        )
+        + "\n",
+    )
+
+    with load_script_module(
+        REPO_ROOT / "scripts" / "check_ui_spec.py", module_name="check_ui_spec_guide_legacy"
+    ) as lint:
+        report = lint.check_ui_spec(tmp_path)
+        assert not report["ok"]
+        violations = report["violations"]
+        assert all(v["rule"] == "FORBIDDEN_COPY" for v in violations)
+        sample_lines = sorted(
+            {
+                v["line"]
+                for v in violations
+                if v["path"] == "docs/guide/getting-started/stale-sample.md"
+            }
+        )
+        # Lines 1..7 contain unescaped banned terms or stale drawer paths; line 8 is escaped.
+        assert sample_lines == [1, 2, 3, 4, 5, 6, 7]
+        assert lint.main(["--root", str(tmp_path)]) == 1
+
+
+def test_repo_guides_pass_legacy_ui_copy_lint() -> None:
+    with load_script_module(
+        REPO_ROOT / "scripts" / "check_ui_spec.py", module_name="check_ui_spec_repo_guides"
+    ) as lint:
+        guide_targets = [
+            p
+            for p in lint.collect_repo_copy_targets(REPO_ROOT)
+            if p.suffix.lower() == ".md"
+            and p.relative_to(REPO_ROOT).as_posix().startswith("docs/guide/")
+        ]
+        assert guide_targets, "Expected docs/guide markdown targets"
+
+        legacy_violations: list[tuple[str, int, str]] = []
+        for path in guide_targets:
+            rel = path.relative_to(REPO_ROOT).as_posix()
+            text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+            for lineno, line in enumerate(text.split("\n"), start=1):
+                if lint.ALLOW_COPY_MARKER in line:
+                    continue
+                for phrase in lint._guide_legacy_ui_hits(line):
+                    legacy_violations.append((rel, lineno, phrase))
+        assert legacy_violations == [], f"Legacy UI copy found in docs/guide: {legacy_violations}"
+
+        key_rewritten_pages = (
+            "docs/guide/getting-started/quickstart.md",
+            "docs/guide/getting-started/shortcuts.md",
+            "docs/guide/interface/layout-and-inspector.md",
+            "docs/guide/interface/panel-preferences.md",
+            "docs/guide/interface/engine-modal.md",
+            "docs/guide/interface/connect-and-sync.md",
+            "docs/guide/rules/telemetry-and-watermark.md",
+            "docs/guide/automation/troubleshooting-faq.md",
+            "docs/guide/physics/whatif-preview.md",
+        )
+        for rel in key_rewritten_pages:
+            path = REPO_ROOT / rel
+            violations = lint.lint_repo_copy(
+                rel, path.read_text(encoding="utf-8"), path.suffix.lower()
+            )
+            assert violations == [], f"Unexpected copy lint violations in {rel}: {violations}"
+

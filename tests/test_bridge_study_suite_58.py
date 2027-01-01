@@ -16,7 +16,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
+import pytest
+
 from eprjphys.server.http_bridge import BridgeServer
+
+pytestmark = pytest.mark.integration
 
 
 @contextmanager
@@ -53,6 +57,7 @@ def _post_json(url: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         return err.code, json.loads(err.read().decode("utf-8"))
 
 
+@pytest.mark.integration
 def test_wave58_parallel_bus_endpoint() -> None:
     server = BridgeServer(("127.0.0.1", 0))
     with _serve(server) as base_url:
@@ -73,6 +78,7 @@ def test_wave58_parallel_bus_endpoint() -> None:
         assert res["power_rel_err"] < 1e-12
 
 
+@pytest.mark.integration
 def test_wave58_serpentine_delay_endpoint() -> None:
     server = BridgeServer(("127.0.0.1", 0))
     with _serve(server) as base_url:
@@ -87,6 +93,7 @@ def test_wave58_serpentine_delay_endpoint() -> None:
         assert res["delay_speedup_ps"] > 0.0
 
 
+@pytest.mark.integration
 def test_wave58_soldermask_effect_endpoint() -> None:
     server = BridgeServer(("127.0.0.1", 0))
     with _serve(server) as base_url:

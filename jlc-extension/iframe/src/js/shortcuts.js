@@ -67,6 +67,7 @@
 
     // Fixed workbench chords that should trigger a conflict warning if bound to another action.
     const WORKBENCH_FIXED_CHORDS = new Set([
+      'Ctrl+F',
       'Ctrl+/',
       'Ctrl+=',
       'Ctrl+-',
@@ -79,6 +80,7 @@
       helpToggleKey: { scope: 'global', label: '打开快捷键速查' },
       fitKey: { scope: 'canvas', label: '适应画布快捷键' },
       probeKey: { scope: 'canvas', label: '切换探针模式快捷键' },
+      searchKey: { scope: 'canvas', label: '查找元件或网络快捷键' },
       clearKey: { scope: 'canvas', label: '取消选中快捷键' },
       reviewPrevEcnKey: { scope: 'review', label: '审查：上一条 ECN' },
       reviewNextEcnKey: { scope: 'review', label: '审查：下一条 ECN' },
@@ -352,7 +354,7 @@
             chord: norm,
             message: `${meta.label} (${norm}) 与浏览器保留快捷键冲突，请改用其他组合键。`,
           });
-        } else if (isWorkbenchFixedChord(norm)) {
+        } else if (isWorkbenchFixedChord(norm) && !(key === 'searchKey' && norm === 'Ctrl+F')) {
           warnings.push({
             kind: 'builtin',
             key,
