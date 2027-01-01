@@ -1061,7 +1061,9 @@ class HardwareRepo(_HardwareRepoLocksMixin, _HardwareRepoLedgerMixin, _HardwareR
                 )
         return out
 
-    def checkout(self, ref: str, output_path: str | Path) -> dict[str, Any]:
+    def checkout(
+        self, ref: str, output_path: str | Path, *, force: bool = False
+    ) -> dict[str, Any]:
         """Restore the exact raw board bytes/directory for *ref* with SHA-256 verification."""
         self._require_initialized()
         commit = self.get_commit(ref)
@@ -1082,6 +1084,41 @@ class HardwareRepo(_HardwareRepoLocksMixin, _HardwareRepoLedgerMixin, _HardwareR
             raise VcsError(
                 "Checkout cannot replace repository history.", error_code="VCS_INVALID_TARGET"
             )
+        if not force and dest.exists() and resolved.is_relative_to(self.root_dir):
+            head_id = self._try_resolve_head()
+            if head_id is not None:
+                head_commit = self._load_commit_by_id(head_id)
+                head_board_relpath = head_commit.get("board_relpath")
+                norm_dest = self._normalize_target(resolved)
+                if head_board_relpath and norm_dest == head_board_relpath:
+                    try:
+                        cur_status = self.status(dest)
+                    except Exception as exc:
+                        cur_sha = compute_file_sha256(dest, vault_key=self._encryption_key())
+                        if cur_sha != head_commit.get("source_sha256"):
+                            raise VcsError(
+                                "Working tree has uncommitted changes. "
+                                "Commit or confirm overwrite before checkout.",
+                                error_code="VCS_DIRTY_WORKING_TREE",
+                                details={
+                                    "board_relpath": norm_dest,
+                                    "source_sha256": cur_sha,
+                                    "head_commit_id": head_id,
+                                },
+                            ) from exc
+                        raise
+                    if cur_status.get("state") != "clean":
+                        raise VcsError(
+                            "Working tree has uncommitted changes. "
+                            "Commit or confirm overwrite before checkout.",
+                            error_code="VCS_DIRTY_WORKING_TREE",
+                            details={
+                                "board_relpath": norm_dest,
+                                "state": cur_status.get("state"),
+                                "source_sha256": cur_status.get("source_sha256"),
+                                "head_commit_id": cur_status.get("head_commit_id"),
+                            },
+                        )
         if raw_kind == "file" and expected_source_sha != raw_blob:
             raise IntegrityError("Revision source digest does not match its raw file.")
 
