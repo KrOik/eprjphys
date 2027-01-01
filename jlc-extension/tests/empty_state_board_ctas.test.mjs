@@ -399,3 +399,163 @@ test('workspace drag-and-drop respects busy guards and isolates #silkPreviewStag
   expect(exportedFileBytes).not.toHaveBeenCalled();
   expect(bridgeRequest).not.toHaveBeenCalled();
 });
+
+test('offline local PCB import aborts before file reading, preserves boardReadVersion, and offers engine recovery + demo fallback', async () => {
+  const bridgeRequest = vi.fn();
+  const engineOpen = vi.fn();
+  const { showBanner, exportedFileBytes, fileOrBlobToBase64 } = stubBoardInspectGlobals(bridgeRequest);
+  vi.stubGlobal('EngineController', { open: engineOpen });
+  vi.stubGlobal('boardSceneKey', (tok) => 'scene:' + tok);
+  vi.stubGlobal('BUILT_IN_DEMO_SNAPSHOT', {
+    default_rail: '3V3',
+    inspect: {
+      board_token: 'offline-demo-tok',
+      filename: 'eprjphys_reference_2layer.epro2',
+      rails: [{ net: '3V3', analyzable: true }],
+      default_rail: '3V3',
+      board_summary: { layers: ['F.Cu', 'B.Cu'] },
+    },
+    scene: { layers: ['F.Cu', 'B.Cu'], tracks: [], pads: [] },
+    analyses: { '3V3': null },
+  });
+
+  const { state, importLocalBoardFile, bindWorkspaceBoardDrop } = await import('panel:empty-ctas');
+  state.connected = false;
+  state.offlineDemo = false;
+  state.txRunning = false;
+  state.activeBusyTasks = 0;
+  state.boardReadVersion = 7;
+
+  // Unsupported extension while offline still validates format before engine check
+  const badRes = await importLocalBoardFile({ name: 'notes.txt' });
+  expect(badRes).toBeNull();
+  expect(showBanner).toHaveBeenCalledTimes(1);
+  expect(showBanner.mock.calls[0][2]?.title).toBe('文件格式不支持');
+  expect(exportedFileBytes).not.toHaveBeenCalled();
+  expect(fileOrBlobToBase64).not.toHaveBeenCalled();
+  expect(bridgeRequest).not.toHaveBeenCalled();
+  expect(state.boardReadVersion).toBe(7);
+
+  // Valid .kicad_pcb while offline aborts before reading bytes and offers engine + demo recovery
+  showBanner.mockClear();
+  const res = await importLocalBoardFile({ name: 'power_stage.kicad_pcb' });
+  expect(res).toBeNull();
+  expect(exportedFileBytes).not.toHaveBeenCalled();
+  expect(fileOrBlobToBase64).not.toHaveBeenCalled();
+  expect(bridgeRequest).not.toHaveBeenCalled();
+  expect(state.boardReadVersion).toBe(7);
+  expect(showBanner).toHaveBeenCalledTimes(1);
+  const [msg, level, opts] = showBanner.mock.calls[0];
+  expect(level).toBe('warn');
+  expect(msg).toContain('本地计算引擎');
+  expect(opts.recovery).toBe('engine');
+  expect(opts.actionLabel).toBe('打开引擎状态');
+  expect(opts.secondaryActionLabel).toBe('体验示例板');
+
+  opts.onAction();
+  expect(engineOpen).toHaveBeenCalledWith({ expandSetup: true });
+
+  // Dropping a .kicad_pcb while offline also aborts before file encoding
+  showBanner.mockClear();
+  const host = mountContainer('<div id="edsWsHost"></div>').firstElementChild;
+  bindWorkspaceBoardDrop(host);
+  host.dispatchEvent(createDragEvent('drop', { files: [{ name: 'dropped.kicad_pcb' }] }));
+  expect(exportedFileBytes).not.toHaveBeenCalled();
+  expect(fileOrBlobToBase64).not.toHaveBeenCalled();
+  expect(bridgeRequest).not.toHaveBeenCalled();
+  expect(state.boardReadVersion).toBe(7);
+  expect(showBanner).toHaveBeenCalledTimes(1);
+  expect(showBanner.mock.calls[0][2]?.actionLabel).toBe('打开引擎状态');
+  expect(showBanner.mock.calls[0][2]?.secondaryActionLabel).toBe('体验示例板');
+
+  // Clicking the secondary 体验示例板 button loads the offline demo snapshot
+  opts.onSecondaryAction();
+  expect(state.offlineDemo).toBe(true);
+  expect(state.boardToken).toBe('offline-demo-tok');
+});
+
+test('offline local PCB import while in offlineDemo mode reuses promptConnectEngineForLiveAction', async () => {
+  const bridgeRequest = vi.fn();
+  const engineOpen = vi.fn();
+  const { showBanner, exportedFileBytes, fileOrBlobToBase64 } = stubBoardInspectGlobals(bridgeRequest);
+  vi.stubGlobal('EngineController', { open: engineOpen });
+
+  const { state, importLocalBoardFile } = await import('panel:empty-ctas');
+  state.connected = false;
+  state.offlineDemo = true;
+  state.txRunning = false;
+  state.activeBusyTasks = 0;
+  state.boardReadVersion = 3;
+
+  const res = await importLocalBoardFile({ name: 'demo_user_board.kicad_pcb' });
+  expect(res).toBeNull();
+  expect(exportedFileBytes).not.toHaveBeenCalled();
+  expect(fileOrBlobToBase64).not.toHaveBeenCalled();
+  expect(bridgeRequest).not.toHaveBeenCalled();
+  expect(state.boardReadVersion).toBe(3);
+  expect(showBanner).toHaveBeenCalledTimes(1);
+  const [msg, level, opts] = showBanner.mock.calls[0];
+  expect(level).toBe('warn');
+  expect(msg).toContain('演示预览模式');
+  expect(msg).toContain('导入本地 PCB 文件');
+  expect(opts.actionLabel).toBe('连接本地引擎');
+  opts.onAction();
+  expect(engineOpen).toHaveBeenCalledWith({ expandSetup: true });
+});
+
+test('standalone BoardLoadActions emphasizes demo when disconnected and restores local file primary on connect', async () => {
+  const { state, Bus, EDS } = await import('panel:empty-ctas');
+  state.connected = false;
+  state.txRunning = false;
+  state.activeBusyTasks = 0;
+
+  const host = mountContainer(EDS.BoardLoadActions({ autoAnalyze: false }));
+  const syncBtn = host.querySelector('[data-board-action="sync"]');
+  const fileBtn = host.querySelector('[data-board-action="file"]');
+  const dropZone = host.querySelector('[data-board-action="file-drop"]');
+  const dropStatus = host.querySelector('.eds-board-drop-status');
+  const demoBtn = host.querySelector('[data-board-action="demo"]');
+
+  expect(demoBtn.classList.contains('btn-primary')).toBe(true);
+  expect(fileBtn.classList.contains('btn-primary')).toBe(false);
+  expect(syncBtn.classList.contains('btn-primary')).toBe(false);
+  expect(fileBtn.disabled).toBe(false);
+  expect(dropZone.disabled).toBe(false);
+  expect(fileBtn.getAttribute('title')).toContain('本地计算引擎');
+  expect(dropZone.classList.contains('is-offline')).toBe(true);
+  expect(dropStatus.hidden).toBe(false);
+  expect(dropStatus.textContent).toContain('引擎未连接');
+
+  // Connecting the engine toggles btn-primary back to local file and hides offline status cue
+  state.connected = true;
+  Bus.emit('conn:status', { connected: true, wasConnected: false });
+
+  expect(fileBtn.classList.contains('btn-primary')).toBe(true);
+  expect(demoBtn.classList.contains('btn-primary')).toBe(false);
+  expect(dropZone.classList.contains('is-offline')).toBe(false);
+  expect(dropStatus.hidden).toBe(true);
+});
+
+test('workspace drop overlay updates title for offline guidance and restores online title when connected', async () => {
+  const bridgeRequest = vi.fn();
+  stubBoardInspectGlobals(bridgeRequest);
+  const { state, bindWorkspaceBoardDrop } = await import('panel:empty-ctas');
+  state.connected = false;
+  state.txRunning = false;
+  state.activeBusyTasks = 0;
+
+  const host = mountContainer('<div id="edsWsHost"></div>').firstElementChild;
+  bindWorkspaceBoardDrop(host);
+  const overlay = host.querySelector('.eds-board-drop-overlay');
+  const titleEl = host.querySelector('.eds-board-drop-overlay-title');
+
+  host.dispatchEvent(createDragEvent('dragenter', { files: [{ name: 'board.kicad_pcb' }] }));
+  expect(host.classList.contains('is-board-drag-over')).toBe(true);
+  expect(overlay.classList.contains('is-offline')).toBe(true);
+  expect(titleEl.textContent).toContain('引擎未连接');
+
+  state.connected = true;
+  host.dispatchEvent(createDragEvent('dragover', { files: [{ name: 'board.kicad_pcb' }] }));
+  expect(overlay.classList.contains('is-offline')).toBe(false);
+  expect(titleEl.textContent).toBe('释放以导入 PCB 文件');
+});

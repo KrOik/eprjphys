@@ -21,8 +21,8 @@ from shapely.ops import unary_union
 
 from eprjphys.core.accuracy_catalog import tags
 from eprjphys.core.net_classification import is_ground_like_net, is_power_or_supply_net
+from eprjphys.core.units import EPS0 as EPS0
 
-EPS0 = 8.8541878128e-12
 C = 299792458.0
 
 

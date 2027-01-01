@@ -72,7 +72,11 @@ const document = Object.assign(new Events(), {
   createElement: () => new Element(),
   querySelector(selector) {
     if (selector === '[') throw new SyntaxError();
-    return nodes.get(selector);
+    for (const part of String(selector).split(',')) {
+      const hit = nodes.get(part.trim());
+      if (hit) return hit;
+    }
+    return undefined;
   },
 });
 const window = Object.assign(new Events(), {
@@ -103,17 +107,21 @@ nodes.set('#railQuickBar', first);
 nodes.set('#layerTabs', second);
 const find = cls => document.body.find(cls);
 const steps = [
-  { target: '#railQuickBar', title: '<b>电源</b>', body: '选择网络' },
-  { target: '#layerTabs', title: '铜层', body: '<img onerror="bad">' },
+  { target: '#railQuickBar', title: '<b>电源</b>', body: '选择网络', advanceOnClick: true },
+  { target: '#layerTabs', title: '铜层', body: '<img onerror="bad">', advanceOnClick: true },
 ];
 const id = 'physics_v1', key = 'eprjphys_spotlight_' + id;
+let baselineListeners = new Set();
 function assertClean() {
   assert(!guide.isActive());
   assert.equal(document.body.children.length, 0);
   assert.equal(frames.size, 0);
   assert.equal(resize.observed.size, 0);
   assert(!observer.watching);
-  for (const {host} of listeners) assert(![document, window, window.visualViewport].includes(host));
+  for (const item of listeners) {
+    if (baselineListeners.has(item)) continue;
+    assert(![document, window, window.visualViewport].includes(item.host));
+  }
 }
 """
 
@@ -126,7 +134,9 @@ def _exercise(scenario: str) -> None:
         (SRC / "js" / name).read_text(encoding="utf-8")
         for name in ("components.js", "spotlight_guide.js")
     ]
-    script = "\n".join([_DOM, *sources, "const guide = EDS.SpotlightGuide;", scenario])
+    script = "\n".join(
+        [_DOM, *sources, "baselineListeners = new Set(listeners);", "const guide = EDS.SpotlightGuide;", scenario]
+    )
     result = subprocess.run(
         [node, "-"], input=script, text=True, encoding="utf-8", capture_output=True, timeout=15
     )
@@ -136,7 +146,7 @@ def _exercise(scenario: str) -> None:
 @pytest.mark.node
 def test_target_click_also_runs_host_action_and_marks_only_this_guide() -> None:
     _exercise(r"""
-assert.equal(window.EpSpotlightGuide, guide);
+assert.equal(EDS.SpotlightGuide, guide);
 let handled = 0;
 child.addEventListener('click', () => handled++);
 assert(guide.maybeAutoStart(id, steps));
@@ -167,6 +177,34 @@ assertClean();
 
 
 @pytest.mark.node
+def test_target_click_requires_opt_in_advance_on_click() -> None:
+    _exercise(r"""
+let handled = 0;
+child.addEventListener('click', () => handled++);
+const passiveSteps = [
+  { target: '#railQuickBar', title: '连接计算引擎', body: '查看引擎状态' },
+  { target: '#layerTabs', title: '体验示例板', body: '离线预览', advanceOnClick: false },
+];
+assert(guide.start('physics_empty_v1', passiveSteps));
+assert.equal(find('count').textContent, '1/2');
+child.click();
+assert.equal(handled, 1);
+assert.equal(find('count').textContent, '1/2');
+assert(guide.isActive());
+assert(!storage.has('eprjphys_spotlight_physics_empty_v1'));
+find('next').click();
+assert.equal(find('count').textContent, '2/2');
+second.click();
+assert.equal(find('count').textContent, '2/2');
+assert(guide.isActive());
+find('next').click();
+assertClean();
+assert.equal(storage.get('eprjphys_spotlight_physics_empty_v1'), '1');
+assert(!storage.has(key));
+""")
+
+
+@pytest.mark.node
 def test_manual_replay_buttons_escape_reset_and_nonpersistent_dismiss() -> None:
     _exercise(r"""
 storage.set(key, '1');
@@ -190,9 +228,9 @@ assert.deepEqual(calls, [false, true]);
 assert(!guide.maybeAutoStart(id, steps));
 guide.reset(id);
 assert(guide.maybeAutoStart(id, steps));
-document.emit('keydown', {key: 'Escape', isComposing: true});
+document.emit('keydown', {key: 'Escape', isComposing: true, preventDefault() {}, stopPropagation() {}});
 assert(guide.isActive());
-document.emit('keydown', {key: 'Escape'});
+document.emit('keydown', {key: 'Escape', preventDefault() {}, stopPropagation() {}});
 assertClean();
 assert(!guide.maybeAutoStart(id, steps));
 """)
@@ -267,7 +305,7 @@ def test_long_copy_does_not_cover_a_target_near_the_edge_of_a_small_window() -> 
 window.innerWidth = 260;
 window.innerHeight = 160;
 first.rect = box(200, 12, 40, 25);
-assert(guide.start(id, [{target: first, title: '窄窗', body: '长说明'.repeat(50)}]));
+assert(guide.start(id, [{target: first, title: '窄窗', body: '长说明'.repeat(50), advanceOnClick: true}]));
 const card = find('card');
 assert(parseFloat(card.style.top) > first.rect.bottom);
 assert(parseFloat(card.style.top) + card.getBoundingClientRect().height <= window.innerHeight);
