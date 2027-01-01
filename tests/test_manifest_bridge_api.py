@@ -258,10 +258,13 @@ def test_manifest_bridge_read_save_validation_and_traversal_guard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path / "ep_home"))
+    workspaces_dir = tmp_path / "workspaces"
+    workspaces_dir.mkdir()
+    monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(workspaces_dir))
     monkeypatch.setenv("DO_NOT_TRACK", "1")
     reset_default_tracker()
 
-    repo_dir = tmp_path / "hw_repo"
+    repo_dir = workspaces_dir / "hw_repo"
     repo_dir.mkdir()
     board_path = repo_dir / "board.kicad_pcb"
     board_path.write_text(KICAD_SAMPLE, encoding="utf-8")
@@ -648,4 +651,234 @@ def test_manifest_save_dry_run_validates_yaml_without_writing_disk(tmp_path: Pat
         assert st_bad == 400
         assert bad_resp["error_code"] == "MANIFEST_INVALID"
         assert not manifest_file.exists()
+
+
+@pytest.mark.integration
+def test_manifest_bridge_rejects_unanchored_roots_and_direct_metadata_dirs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspaces_dir = tmp_path / ".eprjphys" / "workspaces"
+    workspaces_dir.mkdir(parents=True)
+    monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(workspaces_dir))
+
+    inside_repo = workspaces_dir / "authorized_repo"
+    inside_repo.mkdir()
+    inside_git = inside_repo / ".git"
+    inside_git.mkdir()
+    inside_meta = inside_repo / ".eprjphys"
+    inside_meta.mkdir()
+
+    outside_dir = tmp_path / "outside_dir"
+    outside_dir.mkdir()
+    canary_marker = "CANARY_OUTSIDE_SECRET_99182"
+    (outside_dir / "canary.yml").write_text(f"secret: {canary_marker}\n", encoding="utf-8")
+    outside_board = outside_dir / "board.epro2"
+    outside_board.write_text("dummy", encoding="utf-8")
+
+    outside_git_dir = tmp_path / "outside_repo" / ".git"
+    outside_git_dir.mkdir(parents=True)
+    (outside_git_dir / "existing.yaml").write_text(f"secret: {canary_marker}\n", encoding="utf-8")
+
+    manifest_payload = {
+        "schema_version": "eprjphys/manifest/v1",
+        "project": {"name": "canary-write", "board": "board.epro2"},
+    }
+
+    with _running_bridge(tmp_path) as base_url:
+        # 1. Starter-manifest read with no paths still succeeds
+        st_empty, empty_resp = _post_json(base_url, "/api/v1/ci/manifest/read", {})
+        assert st_empty == 200
+        assert empty_resp["ok"] is True
+        assert empty_resp["exists"] is False
+        assert empty_resp["path"] is None
+        assert "schema_version" in empty_resp["yaml_text"]
+
+        # 2. Authorized repo under ~/.eprjphys/workspaces-style root works
+        st_ok, ok_save = _post_json(
+            base_url,
+            "/api/v1/ci/manifest/save",
+            {
+                "repo_root": str(inside_repo),
+                "mode": "structured",
+                "manifest": manifest_payload,
+            },
+        )
+        assert st_ok == 200
+        assert ok_save["ok"] is True
+        assert (inside_repo / "eprjphys.yaml").is_file()
+
+        # 3. Unanchored repo_root read & save -> 400 MANIFEST_INVALID, no leak, no write
+        st_read, read_body = _post_json(
+            base_url,
+            "/api/v1/ci/manifest/read",
+            {"repo_root": str(outside_dir), "manifest_path": "canary.yml"},
+        )
+        assert st_read == 400
+        assert read_body["error_code"] == "MANIFEST_INVALID"
+        assert canary_marker not in json.dumps(read_body)
+        assert str(outside_dir) not in json.dumps(read_body)
+
+        st_write, write_body = _post_json(
+            base_url,
+            "/api/v1/ci/manifest/save",
+            {
+                "repo_root": str(outside_dir),
+                "manifest_path": "created-canary.yaml",
+                "mode": "structured",
+                "manifest": manifest_payload,
+            },
+        )
+        assert st_write == 400
+        assert write_body["error_code"] == "MANIFEST_INVALID"
+        assert not (outside_dir / "created-canary.yaml").exists()
+
+        # 4. Unanchored board_path read & save -> 400 MANIFEST_INVALID
+        st_board_read, board_read_body = _post_json(
+            base_url,
+            "/api/v1/ci/manifest/read",
+            {"board_path": str(outside_board), "manifest_path": "canary.yml"},
+        )
+        assert st_board_read == 400
+        assert board_read_body["error_code"] == "MANIFEST_INVALID"
+        assert canary_marker not in json.dumps(board_read_body)
+
+        st_board_save, board_save_body = _post_json(
+            base_url,
+            "/api/v1/ci/manifest/save",
+            {
+                "board_path": str(outside_board),
+                "mode": "structured",
+                "manifest": manifest_payload,
+            },
+        )
+        assert st_board_save == 400
+        assert board_save_body["error_code"] == "MANIFEST_INVALID"
+        assert not (outside_dir / "eprjphys.yaml").exists()
+
+        # 5. repo_root pointing directly at .git or .eprjphys (outside & inside workspace) -> 400
+        for forbidden_root in (outside_git_dir, inside_git, inside_meta):
+            st_meta_read, meta_read_body = _post_json(
+                base_url,
+                "/api/v1/ci/manifest/read",
+                {"repo_root": str(forbidden_root), "manifest_path": "existing.yaml"},
+            )
+            assert st_meta_read == 400
+            assert meta_read_body["error_code"] == "MANIFEST_INVALID"
+            assert canary_marker not in json.dumps(meta_read_body)
+
+            st_meta_save, meta_save_body = _post_json(
+                base_url,
+                "/api/v1/ci/manifest/save",
+                {
+                    "repo_root": str(forbidden_root),
+                    "manifest_path": "injected.yaml",
+                    "mode": "structured",
+                    "manifest": manifest_payload,
+                },
+            )
+            assert st_meta_save == 400
+            assert meta_save_body["error_code"] == "MANIFEST_INVALID"
+            assert not (forbidden_root / "injected.yaml").exists()
+
+        # 6. Symlink at repo_root inside workspace resolving outside workspace -> 400
+        symlink_repo = workspaces_dir / "symlink_outside_repo"
+        can_symlink = True
+        try:
+            symlink_repo.symlink_to(outside_dir, target_is_directory=True)
+        except OSError:
+            can_symlink = False
+        if can_symlink:
+            st_sym_read, sym_read_body = _post_json(
+                base_url,
+                "/api/v1/ci/manifest/read",
+                {"repo_root": str(symlink_repo), "manifest_path": "canary.yml"},
+            )
+            assert st_sym_read == 400
+            assert sym_read_body["error_code"] == "MANIFEST_INVALID"
+            assert canary_marker not in json.dumps(sym_read_body)
+
+            st_sym_save, sym_save_body = _post_json(
+                base_url,
+                "/api/v1/ci/manifest/save",
+                {
+                    "repo_root": str(symlink_repo),
+                    "manifest_path": "symlink-created.yaml",
+                    "mode": "structured",
+                    "manifest": manifest_payload,
+                },
+            )
+            assert st_sym_save == 400
+            assert sym_save_body["error_code"] == "MANIFEST_INVALID"
+            assert not (outside_dir / "symlink-created.yaml").exists()
+
+
+@pytest.mark.integration
+def test_manifest_bridge_respects_explicit_allowed_workspace_roots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspaces_dir = tmp_path / "managed_ws"
+    workspaces_dir.mkdir()
+    monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(workspaces_dir))
+
+    custom_allowed = tmp_path / "custom_allowed_repo"
+    custom_allowed.mkdir()
+    custom_git = custom_allowed / ".git"
+    custom_git.mkdir()
+    sibling_denied = tmp_path / "sibling_denied_repo"
+    sibling_denied.mkdir()
+
+    manifest_payload = {
+        "schema_version": "eprjphys/manifest/v1",
+        "project": {"name": "custom-allowed", "board": "board.epro2"},
+    }
+
+    with _running_bridge(tmp_path, allowed_workspace_roots=[custom_allowed]) as base_url:
+        st_ok, saved = _post_json(
+            base_url,
+            "/api/v1/ci/manifest/save",
+            {
+                "repo_root": str(custom_allowed),
+                "mode": "structured",
+                "manifest": manifest_payload,
+            },
+        )
+        assert st_ok == 200
+        assert saved["ok"] is True
+        assert (custom_allowed / "eprjphys.yaml").is_file()
+
+        st_read, read_resp = _post_json(
+            base_url,
+            "/api/v1/ci/manifest/read",
+            {"repo_root": str(custom_allowed)},
+        )
+        assert st_read == 200
+        assert read_resp["exists"] is True
+
+        st_denied, denied_resp = _post_json(
+            base_url,
+            "/api/v1/ci/manifest/save",
+            {
+                "repo_root": str(sibling_denied),
+                "mode": "structured",
+                "manifest": manifest_payload,
+            },
+        )
+        assert st_denied == 400
+        assert denied_resp["error_code"] == "MANIFEST_INVALID"
+        assert not (sibling_denied / "eprjphys.yaml").exists()
+
+        st_git, git_resp = _post_json(
+            base_url,
+            "/api/v1/ci/manifest/save",
+            {
+                "repo_root": str(custom_git),
+                "manifest_path": "injected.yaml",
+                "mode": "structured",
+                "manifest": manifest_payload,
+            },
+        )
+        assert st_git == 400
+        assert git_resp["error_code"] == "MANIFEST_INVALID"
+        assert not (custom_git / "injected.yaml").exists()
+
 

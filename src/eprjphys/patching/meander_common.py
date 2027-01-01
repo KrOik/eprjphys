@@ -16,7 +16,13 @@ from eprjphys.core.net_classification import (
     is_ground_like_net,
     is_unassigned_net_name,
 )
-from eprjphys.patching.corridor import Scene, _on_layer, _region
+from eprjphys.patching.corridor import Scene, on_layer
+from eprjphys.patching.gnd_via_relocation import (
+    build_gnd_via_relocation_patch,
+    find_gnd_via_relocation_or_delete,
+    gnd_pour_union_by_layer,
+    is_standalone_gnd_via,
+)
 from eprjphys.patching.line_edits import line_values
 from eprjphys.patching.models import AdditivePatch, PatchKind
 from eprjphys.patching.virtual_apply import _discretize_arc_mm, apply_patches_to_geometry
@@ -28,18 +34,58 @@ from eprjphys.solvers.impedance import (
 )
 from eprjphys.solvers.stitch_coverage import pad_shape
 
+__all__ = [
+    "EPS",
+    "MIN_LEAD_MM",
+    "RETURN_GND_PAD_MIN_MM",
+    "RETURN_GND_PAD_RATIO",
+    "BuiltMeander",
+    "CoupledTopology",
+    "KeepoutZone",
+    "MatchScope",
+    "MeanderConfig",
+    "MeanderEditSummary",
+    "MeanderMode",
+    "MeanderStyle",
+    "allowed_bboxes_for_net",
+    "arc_amplitude_for_delta",
+    "arc_bump_metrics",
+    "arc_midpoint_mm",
+    "avoid_node_min_margin",
+    "build_arc_3pt_and_kicad_primitives",
+    "bump_gap_between",
+    "check_meander_clear",
+    "chord_length",
+    "effective_arc_corner_deg",
+    "effective_patch_arc_segments",
+    "emit_single_trace_bumps",
+    "exact_arc_length",
+    "layer_delay_ps_per_mm",
+    "meander_corridor_scene",
+    "meander_geometries_pair",
+    "meander_geometry",
+    "miter45_amplitude_for_delta",
+    "miter45_bump_metrics",
+    "net_length_mm",
+    "normalize_bbox",
+    "ordered_center_fractions",
+    "plan_net_delta",
+    "seg_length",
+    "segment_in_bbox",
+    "segment_in_region",
+    "trunk_nominal_width_mm",
+    "via_spans_layer",
+]
+
 MeanderStyle = Literal["arc", "45deg"]
 MeanderMode = Literal["intra_pair_bump", "coupled_meander", "single_net", "bus_group"]
 CoupledTopology = Literal["auto", "single_sided", "bidirectional"]
 MatchScope = Literal["path_cumulative", "per_span"]
 
-_MIN_LEAD_MM = 0.05
-_EPS = 1.0e-9
-_STANDALONE_VIA_PAD_CLEAR_MM = 0.85
-_RELOCATED_VIA_OBSTACLE_CLEAR_MM = 0.80
-_REDUNDANT_GND_VIA_RADIUS_MM = 4.0
-_RETURN_GND_PAD_RATIO = 2.0
-_RETURN_GND_PAD_MIN_MM = 0.45
+MIN_LEAD_MM = 0.05
+EPS = 1.0e-9
+RETURN_GND_PAD_RATIO = 2.0
+RETURN_GND_PAD_MIN_MM = 0.45
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,7 +170,7 @@ class MeanderEditSummary:
 
 
 @dataclass(slots=True)
-class _BuiltMeander:
+class BuiltMeander:
     lines_mm: list[list[float]]
     arcs_mm: list[list[float]]
     delta_length_mm: float
@@ -138,26 +184,26 @@ class _BuiltMeander:
 
 
 @dataclass(frozen=True, slots=True)
-class _KeepoutZone:
+class KeepoutZone:
     geometry: BaseGeometry
     layer: str | None
     reason: str
     exempt_nets: frozenset[str] = frozenset()
 
 
-def _chord_length(seg: TraceSegment) -> float:
+def chord_length(seg: TraceSegment) -> float:
     return math.hypot(seg.end_mm[0] - seg.start_mm[0], seg.end_mm[1] - seg.start_mm[1])
 
 
-def _seg_length(seg: TraceSegment) -> float:
+def seg_length(seg: TraceSegment) -> float:
     return seg.path_length_mm
 
 
-def _net_length_mm(board: BoardGeometry, net: str) -> float:
-    return sum(_seg_length(t) for t in board.traces if t.net == net)
+def net_length_mm(board: BoardGeometry, net: str) -> float:
+    return sum(seg_length(t) for t in board.traces if t.net == net)
 
 
-def _trunk_nominal_width_mm(board: BoardGeometry, net: str, layer: str) -> float | None:
+def trunk_nominal_width_mm(board: BoardGeometry, net: str, layer: str) -> float | None:
     """Length-weighted mode (or median fallback) trace width on ``(net, layer)``.
 
     NEVER widens or narrows: locks generated meander primitives to the trunk's
@@ -166,7 +212,7 @@ def _trunk_nominal_width_mm(board: BoardGeometry, net: str, layer: str) -> float
     items: list[tuple[float, float]] = []  # (width_mm, length_mm)
     for t in board.traces:
         if t.net == net and t.layer == layer and t.width_mm > 0.0:
-            length = _seg_length(t)
+            length = seg_length(t)
             if length > 1.0e-6:
                 items.append((float(t.width_mm), length))
     if not items:
@@ -196,7 +242,7 @@ def _trunk_nominal_width_mm(board: BoardGeometry, net: str, layer: str) -> float
     return items[-1][0]
 
 
-def _layer_delay_ps_per_mm(
+def layer_delay_ps_per_mm(
     board: BoardGeometry, layer: str, width_mm: float
 ) -> tuple[float, float]:
     """Return ``(delay_ps_per_mm, h_diel_mm)`` from layer transmission geometry."""
@@ -208,7 +254,7 @@ def _layer_delay_ps_per_mm(
 # ---------------------------------------------------------------------------
 # Exact Closed-Form Meander Geometry Builders (Arc & 45-deg)
 # ---------------------------------------------------------------------------
-def _effective_arc_corner_deg(arc_angle_deg: float) -> tuple[float, bool]:
+def effective_arc_corner_deg(arc_angle_deg: float) -> tuple[float, bool]:
     """Return ``(corner_deg_le_90, use_180_top_arc)``."""
     mag = abs(float(arc_angle_deg))
     if abs(mag - 180.0) <= 1.0e-6:
@@ -218,7 +264,7 @@ def _effective_arc_corner_deg(arc_angle_deg: float) -> tuple[float, bool]:
     return mag, False
 
 
-def _arc_bump_metrics(
+def arc_bump_metrics(
     amplitude_mm: float,
     pitch_arm_mm: float,
     corner_deg: float,
@@ -230,7 +276,7 @@ def _arc_bump_metrics(
     one_minus_cos = 1.0 - cos_a
     r_max = 0.5 * pitch_arm_mm
     a_knee = 2.0 * r_max * one_minus_cos
-    if amplitude_mm <= a_knee + _EPS:
+    if amplitude_mm <= a_knee + EPS:
         r = amplitude_mm / (2.0 * one_minus_cos)
         h_s = 0.0
     else:
@@ -242,7 +288,7 @@ def _arc_bump_metrics(
     return r, h_s, flat_top, span, delta
 
 
-def _arc_amplitude_for_delta(
+def arc_amplitude_for_delta(
     delta_mm: float,
     pitch_arm_mm: float,
     corner_deg: float,
@@ -261,7 +307,7 @@ def _arc_amplitude_for_delta(
     return a_knee + (delta_mm - delta_knee) / slope
 
 
-def _miter45_bump_metrics(
+def miter45_bump_metrics(
     amplitude_mm: float,
     pitch_arm_mm: float,
 ) -> tuple[float, float, float, float, float]:
@@ -272,7 +318,7 @@ def _miter45_bump_metrics(
     """
     c_max = 0.35 * pitch_arm_mm
     a_knee = 2.0 * c_max
-    if amplitude_mm <= a_knee + _EPS:
+    if amplitude_mm <= a_knee + EPS:
         c = 0.5 * amplitude_mm
         h_s = 0.0
     else:
@@ -284,7 +330,7 @@ def _miter45_bump_metrics(
     return c, h_s, flat_top, span, delta
 
 
-def _miter45_amplitude_for_delta(delta_mm: float, pitch_arm_mm: float) -> float:
+def miter45_amplitude_for_delta(delta_mm: float, pitch_arm_mm: float) -> float:
     c_max = 0.35 * pitch_arm_mm
     a_knee = 2.0 * c_max
     delta_knee = 4.0 * c_max * (math.sqrt(2.0) - 1.0)
@@ -293,7 +339,7 @@ def _miter45_amplitude_for_delta(delta_mm: float, pitch_arm_mm: float) -> float:
     return a_knee + 0.5 * (delta_mm - delta_knee)
 
 
-def _bump_gap_between(
+def bump_gap_between(
     style: MeanderStyle,
     amplitude_mm: float,
     pitch_arm_mm: float,
@@ -301,9 +347,9 @@ def _bump_gap_between(
 ) -> float:
     """Axial trunk gap between consecutive bumps so adjacent arms stay >= arm_gap apart."""
     if style == "arc":
-        r, _, _, _, _ = _arc_bump_metrics(amplitude_mm, pitch_arm_mm, corner_deg)
+        r, _, _, _, _ = arc_bump_metrics(amplitude_mm, pitch_arm_mm, corner_deg)
         return max(0.0, pitch_arm_mm - 2.0 * r * math.sin(math.radians(corner_deg)))
-    c, _, _, _, _ = _miter45_bump_metrics(amplitude_mm, pitch_arm_mm)
+    c, _, _, _, _ = miter45_bump_metrics(amplitude_mm, pitch_arm_mm)
     return max(0.0, pitch_arm_mm - 2.0 * c)
 
 
@@ -316,7 +362,7 @@ def _flip_y_kicad(y_ir: float) -> float:
     return _clean_zero(-float(y_ir))
 
 
-def _arc_midpoint_mm(
+def arc_midpoint_mm(
     sx: float,
     sy: float,
     ex: float,
@@ -338,7 +384,7 @@ def _arc_midpoint_mm(
     theta = math.radians(sweep_deg)
     abs_theta = abs(theta)
     sin_half = math.sin(0.5 * abs_theta)
-    if chord <= _EPS or abs_theta <= _EPS or sin_half <= _EPS:
+    if chord <= EPS or abs_theta <= EPS or sin_half <= EPS:
         return (_clean_zero(mx), _clean_zero(my), 0.0, chord)
 
     radius_mm = chord / (2.0 * sin_half)
@@ -351,26 +397,26 @@ def _arc_midpoint_mm(
     return (mid_x, mid_y, radius_mm, arc_len_mm)
 
 
-def _exact_arc_length(sx: float, sy: float, ex: float, ey: float, angle_deg: float) -> float:
+def exact_arc_length(sx: float, sy: float, ex: float, ey: float, angle_deg: float) -> float:
     chord = math.hypot(ex - sx, ey - sy)
     theta = math.radians(abs(angle_deg))
     sin_half = math.sin(0.5 * theta)
-    if chord <= _EPS or sin_half <= _EPS:
+    if chord <= EPS or sin_half <= EPS:
         return chord
     return (chord / (2.0 * sin_half)) * theta
 
 
-def _build_arc_3pt_and_kicad_primitives(
+def build_arc_3pt_and_kicad_primitives(
     board: BoardGeometry,
     seg: TraceSegment,
     nominal_w: float,
-    built: _BuiltMeander,
+    built: BuiltMeander,
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     """Build IR Y-up 3-point arcs and (for KiCad boards) Y-down `kicad_primitives`."""
     arc_3pt_mm: list[dict[str, Any]] = []
     for arc in built.arcs_mm:
         asx, asy, aex, aey, sweep_deg, aw = arc
-        mid_x, mid_y, radius_mm, arc_len_mm = _arc_midpoint_mm(asx, asy, aex, aey, sweep_deg)
+        mid_x, mid_y, radius_mm, arc_len_mm = arc_midpoint_mm(asx, asy, aex, aey, sweep_deg)
         arc_3pt_mm.append(
             {
                 "start_mm": [_clean_zero(asx), _clean_zero(asy)],
@@ -415,7 +461,7 @@ def _build_arc_3pt_and_kicad_primitives(
     return arc_3pt_mm, kicad_primitives
 
 
-def _emit_single_trace_bumps(
+def emit_single_trace_bumps(
     to_world: Callable[[float, float], Point2D],
     emit_line: Callable[[Point2D, Point2D], None],
     emit_arc: Callable[[Point2D, Point2D, float], None],
@@ -435,11 +481,11 @@ def _emit_single_trace_bumps(
     Returns ``(t_end, representative_arc_angle_deg)``.
     """
     pitch_arm = arm_gap_mm + nominal_w
-    corner_deg, use_180_top = _effective_arc_corner_deg(arc_angle_deg)
+    corner_deg, use_180_top = effective_arc_corner_deg(arc_angle_deg)
 
     if style == "arc":
-        r, h_s, flat_top, bump_span, _ = _arc_bump_metrics(amplitude_mm, pitch_arm, corner_deg)
-        inter_gap = _bump_gap_between("arc", amplitude_mm, pitch_arm, corner_deg)
+        r, h_s, flat_top, bump_span, _ = arc_bump_metrics(amplitude_mm, pitch_arm, corner_deg)
+        inter_gap = bump_gap_between("arc", amplitude_mm, pitch_arm, corner_deg)
         total_span = bumps * bump_span + (bumps - 1) * inter_gap
         use_smooth_accordion = (
             bumps >= 2
@@ -521,8 +567,8 @@ def _emit_single_trace_bumps(
         rep_deg = 180.0 if (use_180_top and flat_top <= 1.0e-7) else corner_deg
         return cur_t, rep_deg
 
-    c, h_s, flat_top, bump_span, _ = _miter45_bump_metrics(amplitude_mm, pitch_arm)
-    inter_gap = _bump_gap_between("45deg", amplitude_mm, pitch_arm, corner_deg)
+    c, h_s, flat_top, bump_span, _ = miter45_bump_metrics(amplitude_mm, pitch_arm)
+    inter_gap = bump_gap_between("45deg", amplitude_mm, pitch_arm, corner_deg)
     cur_t = t_start
     for b_idx in range(bumps):
         t0 = cur_t
@@ -572,10 +618,10 @@ def _build_meander_primitives(
     side: int,
     arc_angle_deg: float,
     center_fraction: float = 0.5,
-) -> _BuiltMeander | None:
+) -> BuiltMeander | None:
     """Generate exact C1-tangent `lines_mm` and `arcs_mm` replacing `seg`."""
-    seg_len = _chord_length(seg)
-    if seg_len <= 2.0 * _MIN_LEAD_MM:
+    seg_len = chord_length(seg)
+    if seg_len <= 2.0 * MIN_LEAD_MM:
         return None
     p0 = seg.start_mm
     p1 = seg.end_mm
@@ -588,18 +634,18 @@ def _build_meander_primitives(
         return (p0[0] + t * ux + d * nx, p0[1] + t * uy + d * ny)
 
     pitch_arm = arm_gap_mm + nominal_w
-    corner_deg, _ = _effective_arc_corner_deg(arc_angle_deg)
+    corner_deg, _ = effective_arc_corner_deg(arc_angle_deg)
 
     if style == "arc":
-        _, _, _, bump_span, _ = _arc_bump_metrics(amplitude_mm, pitch_arm, corner_deg)
-        inter_gap = _bump_gap_between("arc", amplitude_mm, pitch_arm, corner_deg)
+        _, _, _, bump_span, _ = arc_bump_metrics(amplitude_mm, pitch_arm, corner_deg)
+        inter_gap = bump_gap_between("arc", amplitude_mm, pitch_arm, corner_deg)
     else:
-        _, _, _, bump_span, _ = _miter45_bump_metrics(amplitude_mm, pitch_arm)
-        inter_gap = _bump_gap_between("45deg", amplitude_mm, pitch_arm, corner_deg)
+        _, _, _, bump_span, _ = miter45_bump_metrics(amplitude_mm, pitch_arm)
+        inter_gap = bump_gap_between("45deg", amplitude_mm, pitch_arm, corner_deg)
 
     total_span = bumps * bump_span + (bumps - 1) * inter_gap
-    min_lead = max(_MIN_LEAD_MM, 0.5 * nominal_w)
-    if total_span + 2.0 * min_lead > seg_len - _EPS:
+    min_lead = max(MIN_LEAD_MM, 0.5 * nominal_w)
+    if total_span + 2.0 * min_lead > seg_len - EPS:
         return None
 
     avail = seg_len - total_span
@@ -619,7 +665,7 @@ def _build_meander_primitives(
     if t_start > 1.0e-7:
         add_line(p0, to_world(t_start, 0.0))
 
-    cur_t, rep_arc_deg = _emit_single_trace_bumps(
+    cur_t, rep_arc_deg = emit_single_trace_bumps(
         to_world,
         add_line,
         add_arc,
@@ -637,10 +683,10 @@ def _build_meander_primitives(
         add_line(to_world(cur_t, 0.0), p1)
 
     new_len = sum(math.hypot(ln[2] - ln[0], ln[3] - ln[1]) for ln in lines_mm) + sum(
-        _exact_arc_length(a[0], a[1], a[2], a[3], a[4]) for a in arcs_mm
+        exact_arc_length(a[0], a[1], a[2], a[3], a[4]) for a in arcs_mm
     )
     center_pt = to_world(t_start + 0.5 * total_span, 0.5 * amplitude_mm)
-    return _BuiltMeander(
+    return BuiltMeander(
         lines_mm=lines_mm,
         arcs_mm=arcs_mm,
         delta_length_mm=new_len - seg_len,
@@ -674,9 +720,9 @@ def _arc_polyline(arc: Sequence[float], arc_segments: int) -> LineString | None:
     return LineString(pts)
 
 
-def _meander_geometries_pair(
+def meander_geometries_pair(
     seg: TraceSegment,
-    built: _BuiltMeander,
+    built: BuiltMeander,
     arc_segments: int,
 ) -> tuple[BaseGeometry, BaseGeometry]:
     """Build `(full_geom, excursion_geom)` in ONE pass with 1 polyline per arc."""
@@ -704,7 +750,7 @@ def _meander_geometries_pair(
     return full_geom, exc_geom
 
 
-def _meander_geometry(built: _BuiltMeander, arc_segments: int) -> BaseGeometry:
+def meander_geometry(built: BuiltMeander, arc_segments: int) -> BaseGeometry:
     """Discretize a built meander into a Shapely geometry (1 polyline per arc) for clearance."""
     parts: list[LineString] = []
     for ln in built.lines_mm:
@@ -727,8 +773,8 @@ def _preferred_side_away_from_partner(
     """Return ``(first_side, second_side)`` preferring the side away from partner net."""
     if not partner_net:
         return (1, -1)
-    seg_len = _chord_length(seg)
-    if seg_len <= _EPS:
+    seg_len = chord_length(seg)
+    if seg_len <= EPS:
         return (1, -1)
     ux = (seg.end_mm[0] - seg.start_mm[0]) / seg_len
     uy = (seg.end_mm[1] - seg.start_mm[1]) / seg_len
@@ -755,14 +801,14 @@ def _preferred_side_away_from_partner(
 
 
 def _meander_excursion_geometry(
-    seg: TraceSegment, built: _BuiltMeander, arc_segments: int
+    seg: TraceSegment, built: BuiltMeander, arc_segments: int
 ) -> BaseGeometry:
     """Return only the meander excursion primitives (excluding collinear trunk stubs)."""
-    _, exc_geom = _meander_geometries_pair(seg, built, arc_segments)
+    _, exc_geom = meander_geometries_pair(seg, built, arc_segments)
     return exc_geom
 
 
-def _avoid_node_min_margin(
+def avoid_node_min_margin(
     pt: Point2D,
     avoid_nodes_mm: Sequence[tuple[float, float, float]],
 ) -> float:
@@ -775,15 +821,15 @@ def _avoid_node_min_margin(
     return margin
 
 
-def _check_meander_clear(
+def check_meander_clear(
     scene: Scene,
     board: BoardGeometry,
     seg_index: int,
     seg: TraceSegment,
     nominal_w: float,
-    built: _BuiltMeander,
+    built: BuiltMeander,
     config: MeanderConfig,
-    si_keepouts: Sequence[_KeepoutZone],
+    si_keepouts: Sequence[KeepoutZone],
     *,
     enforce_avoid_nodes: bool = True,
     precomputed_geom: BaseGeometry | None = None,
@@ -793,19 +839,19 @@ def _check_meander_clear(
     if (
         enforce_avoid_nodes
         and config.avoid_nodes_mm
-        and _avoid_node_min_margin(built.center_mm, config.avoid_nodes_mm) < -1.0e-6
+        and avoid_node_min_margin(built.center_mm, config.avoid_nodes_mm) < -1.0e-6
     ):
         return False, "avoid_node_stagger"
 
-    eff_segs = _effective_patch_arc_segments(config, built.arcs_mm)
+    eff_segs = effective_patch_arc_segments(config, built.arcs_mm)
     if precomputed_geom is not None and precomputed_bump_geom is not None:
         geom = precomputed_geom
         bump_geom = precomputed_bump_geom
     elif precomputed_geom is None and precomputed_bump_geom is None:
-        geom, bump_geom = _meander_geometries_pair(seg, built, eff_segs)
+        geom, bump_geom = meander_geometries_pair(seg, built, eff_segs)
     else:
         geom = (
-            precomputed_geom if precomputed_geom is not None else _meander_geometry(built, eff_segs)
+            precomputed_geom if precomputed_geom is not None else meander_geometry(built, eff_segs)
         )
         bump_geom = (
             precomputed_bump_geom
@@ -909,11 +955,11 @@ def _check_meander_clear(
 
     # Return-ground component pad buffer: keep meander excursions >= max(2.0 * W, 0.45 mm)
     # from foreign component pads so coplanar return ground beside the trace isn't pinched.
-    min_pad_return_gap = max(_RETURN_GND_PAD_RATIO * nominal_w, _RETURN_GND_PAD_MIN_MM)
+    min_pad_return_gap = max(RETURN_GND_PAD_RATIO * nominal_w, RETURN_GND_PAD_MIN_MM)
     for pad in board.pads:
         if pad.is_placeholder or pad.net == seg.net:
             continue
-        on_seg_layer = (pad.plated and pad.drill_mm > 0.0) or _on_layer(seg.layer, pad.layer)
+        on_seg_layer = (pad.plated and pad.drill_mm > 0.0) or on_layer(seg.layer, pad.layer)
         if not on_seg_layer or pad.width_mm <= 0.0 or pad.height_mm <= 0.0:
             continue
         # Fast bounding check before exact pad_shape distance.
@@ -929,7 +975,7 @@ def _check_meander_clear(
 # ---------------------------------------------------------------------------
 # Per-Segment Search & Flexible Standalone GND Stitching Via Relocation
 # ---------------------------------------------------------------------------
-def _segment_in_region(seg: TraceSegment, region: tuple[float, float, float, float] | None) -> bool:
+def segment_in_region(seg: TraceSegment, region: tuple[float, float, float, float] | None) -> bool:
     if region is None:
         return False
     min_x, min_y, max_x, max_y = region
@@ -942,7 +988,7 @@ def _segment_in_region(seg: TraceSegment, region: tuple[float, float, float, flo
     return min_x <= mx <= max_x and min_y <= my <= max_y
 
 
-def _ordered_center_fractions(
+def ordered_center_fractions(
     seg: TraceSegment,
     avoid_nodes_mm: Sequence[tuple[float, float, float]],
 ) -> tuple[float, ...]:
@@ -953,7 +999,7 @@ def _ordered_center_fractions(
 
     def _cf_key(cf: float) -> tuple[int, float, float]:
         pt = (p0[0] + cf * (p1[0] - p0[0]), p0[1] + cf * (p1[1] - p0[1]))
-        margin = _avoid_node_min_margin(pt, avoid_nodes_mm)
+        margin = avoid_node_min_margin(pt, avoid_nodes_mm)
         outside = 0 if margin >= 0.0 else 1
         # Outside avoid zones: prefer centered windows; inside: maximize margin away from nodes.
         return (outside, abs(cf - 0.5) if outside == 0 else -margin, abs(cf - 0.5))
@@ -971,29 +1017,29 @@ def _search_segment_meander(
     arm_gap_mm: float,
     partner_net: str | None,
     config: MeanderConfig,
-    si_keepouts: Sequence[_KeepoutZone],
+    si_keepouts: Sequence[KeepoutZone],
     *,
     enforce_avoid_nodes: bool = True,
-) -> tuple[_BuiltMeander | None, str]:
+) -> tuple[BuiltMeander | None, str]:
     """Find the best obstacle-free meander on `seg` adding up to `remaining_delta_mm`."""
-    seg_len = _chord_length(seg)
+    seg_len = chord_length(seg)
     pitch_arm = arm_gap_mm + nominal_w
-    corner_deg, _ = _effective_arc_corner_deg(config.arc_angle_deg)
-    min_lead = max(_MIN_LEAD_MM, 0.5 * nominal_w)
+    corner_deg, _ = effective_arc_corner_deg(config.arc_angle_deg)
+    min_lead = max(MIN_LEAD_MM, 0.5 * nominal_w)
     usable_len = seg_len - 2.0 * min_lead
     if usable_len <= 0.0:
         return None, "segment_too_short"
 
     # Compute minimum delta for 1 bump at min_amplitude_mm.
     if config.style == "arc":
-        _, _, _, min_bump_span, min_bump_delta = _arc_bump_metrics(
+        _, _, _, min_bump_span, min_bump_delta = arc_bump_metrics(
             config.min_amplitude_mm, pitch_arm, corner_deg
         )
     else:
-        _, _, _, min_bump_span, min_bump_delta = _miter45_bump_metrics(
+        _, _, _, min_bump_span, min_bump_delta = miter45_bump_metrics(
             config.min_amplitude_mm, pitch_arm
         )
-    if min_bump_span > usable_len + _EPS:
+    if min_bump_span > usable_len + EPS:
         return None, "segment_too_short_for_bump"
 
     if config.preferred_side is not None:
@@ -1001,13 +1047,13 @@ def _search_segment_meander(
         sides: tuple[int, int] = (ps, -ps)
     else:
         sides = _preferred_side_away_from_partner(board, seg, partner_net)
-    centers = _ordered_center_fractions(seg, config.avoid_nodes_mm)
+    centers = ordered_center_fractions(seg, config.avoid_nodes_mm)
 
     # Estimate maximum bump count that could possibly fit in usable_len.
     min_period = max(pitch_arm, min_bump_span * 0.5)
     max_bumps = max(1, min(64, int(usable_len // max(min_period, 0.05)) + 1))
 
-    best_partial: _BuiltMeander | None = None
+    best_partial: BuiltMeander | None = None
     last_reason = "blocked_by_obstacles"
 
     for side in sides:
@@ -1016,11 +1062,11 @@ def _search_segment_meander(
         for n_bumps in range(1, max_bumps + 1):
             delta_per = remaining_delta_mm / n_bumps
             if config.style == "arc":
-                amp = _arc_amplitude_for_delta(delta_per, pitch_arm, corner_deg)
+                amp = arc_amplitude_for_delta(delta_per, pitch_arm, corner_deg)
             else:
-                amp = _miter45_amplitude_for_delta(delta_per, pitch_arm)
+                amp = miter45_amplitude_for_delta(delta_per, pitch_arm)
 
-            if amp < config.min_amplitude_mm - _EPS:
+            if amp < config.min_amplitude_mm - EPS:
                 if n_bumps == 1:
                     if min_bump_delta < 1.95 * remaining_delta_mm:
                         amp = config.min_amplitude_mm
@@ -1030,7 +1076,7 @@ def _search_segment_meander(
                 else:
                     break
 
-            if config.max_amplitude_mm is not None and amp > config.max_amplitude_mm + _EPS:
+            if config.max_amplitude_mm is not None and amp > config.max_amplitude_mm + EPS:
                 continue
             exact_candidates.append((n_bumps, amp))
 
@@ -1071,7 +1117,7 @@ def _search_segment_meander(
                 )
                 if built is None:
                     break
-                ok, why = _check_meander_clear(
+                ok, why = check_meander_clear(
                     scene,
                     board,
                     seg_index,
@@ -1095,12 +1141,12 @@ def _search_segment_meander(
         for n_bumps in range(max_bumps, 0, -1):
             delta_per = remaining_delta_mm / n_bumps
             if config.style == "arc":
-                target_amp = _arc_amplitude_for_delta(delta_per, pitch_arm, corner_deg)
+                target_amp = arc_amplitude_for_delta(delta_per, pitch_arm, corner_deg)
             else:
-                target_amp = _miter45_amplitude_for_delta(delta_per, pitch_arm)
+                target_amp = miter45_amplitude_for_delta(delta_per, pitch_arm)
             hi = min(target_amp, amp_hi_cap)
             lo = config.min_amplitude_mm
-            if hi < lo - _EPS:
+            if hi < lo - EPS:
                 continue
 
             for cf in centers[:5]:
@@ -1117,7 +1163,7 @@ def _search_segment_meander(
                 )
                 if test_lo is None:
                     continue
-                ok_lo, why_lo = _check_meander_clear(
+                ok_lo, why_lo = check_meander_clear(
                     scene,
                     board,
                     seg_index,
@@ -1150,7 +1196,7 @@ def _search_segment_meander(
                     if cand is None:
                         a_hi = mid
                         continue
-                    ok_mid, _ = _check_meander_clear(
+                    ok_mid, _ = check_meander_clear(
                         scene,
                         board,
                         seg_index,
@@ -1179,7 +1225,7 @@ def _search_segment_meander(
     return best_partial, last_reason
 
 
-def _via_spans_layer(board: BoardGeometry, via: Via, layer: str) -> bool:
+def via_spans_layer(board: BoardGeometry, via: Via, layer: str) -> bool:
     cu_names = [ly.name for ly in board.copper_layers()]
     if all(name in cu_names for name in (layer, via.start_layer, via.end_layer)):
         lo, hi = sorted((cu_names.index(via.start_layer), cu_names.index(via.end_layer)))
@@ -1196,7 +1242,7 @@ def _is_ground_net(board: BoardGeometry, net: str) -> bool:
     return is_ground_like_net(net)
 
 
-def _meander_corridor_scene(board: BoardGeometry) -> Scene:
+def meander_corridor_scene(board: BoardGeometry) -> Scene:
     """Build a `Scene` treating repourable ground flood polygons as dynamic pour."""
     target = (
         replace(
@@ -1220,246 +1266,6 @@ def _meander_corridor_scene(board: BoardGeometry) -> Scene:
     return Scene(target, params={"clearances_mm": clearances} if clearances else None)
 
 
-def _is_standalone_gnd_via(board: BoardGeometry, via: Via) -> bool:
-    """True when `via` is a standalone GND stitching via (not near pads, not a trace endpoint)."""
-    if via.is_tht_pad or not _is_ground_net(board, via.net):
-        return False
-    vpt = Point(via.x_mm, via.y_mm)
-    for pad in board.pads:
-        if pad.is_placeholder:
-            continue
-        if math.hypot(via.x_mm - pad.x_mm, via.y_mm - pad.y_mm) < _STANDALONE_VIA_PAD_CLEAR_MM:
-            return False
-        if pad.width_mm > 0.0 and pad.height_mm > 0.0 and pad_shape(pad).distance(vpt) < 0.35:
-            return False
-    ep_tol = max(0.5 * via.pad_mm, 0.15)
-    for tr in board.traces:
-        if (
-            math.hypot(via.x_mm - tr.start_mm[0], via.y_mm - tr.start_mm[1]) <= ep_tol
-            or math.hypot(via.x_mm - tr.end_mm[0], via.y_mm - tr.end_mm[1]) <= ep_tol
-        ):
-            return False
-        if tr.net == via.net and LineString((tr.start_mm, tr.end_mm)).distance(vpt) <= max(
-            0.5 * tr.width_mm, 0.08
-        ):
-            return False
-    return True
-
-
-def _gnd_pour_union_by_layer(board: BoardGeometry, gnd_net: str) -> dict[str, BaseGeometry]:
-    """Collect explicit same-net GND pour/polygon unions per copper layer."""
-    cu_names = [ly.name for ly in board.copper_layers()] or sorted(
-        {p.layer for p in board.polygons} | {p.layer for p in board.pours}
-    )
-    by_layer: dict[str, BaseGeometry] = {}
-    for ly in cu_names:
-        geoms: list[BaseGeometry] = []
-        for poly in board.polygons:
-            if poly.net == gnd_net and _on_layer(ly, poly.layer):
-                geoms.append(_region(poly.exterior_mm, poly.holes_mm))
-        for pour in board.pours:
-            if pour.net == gnd_net and _on_layer(ly, pour.layer) and len(pour.exterior_mm) >= 3:
-                geoms.append(_region(pour.exterior_mm))
-        if geoms:
-            merged = shp.union_all(geoms)
-            if not merged.is_empty:
-                by_layer[ly] = merged
-    return by_layer
-
-
-def _find_gnd_via_relocation_or_delete(
-    board_free: BoardGeometry,
-    scene_free: Scene,
-    via: Via,
-    meander_geom: BaseGeometry,
-    seg: TraceSegment,
-    nominal_w: float,
-    side: int,
-    amplitude_mm: float,
-    config: MeanderConfig,
-    si_keepouts: Sequence[_KeepoutZone],
-    gnd_pours: dict[str, BaseGeometry],
-    already_placed: Sequence[Point2D],
-) -> tuple[str, Point2D | None] | None:
-    """Find a legal `(action, to_mm)` (`"move"` or `"delete"`) for a blocking standalone GND via."""
-    seg_len = _chord_length(seg)
-    ux = (seg.end_mm[0] - seg.start_mm[0]) / seg_len
-    uy = (seg.end_mm[1] - seg.start_mm[1]) / seg_len
-    nx, ny = -uy * side, ux * side
-
-    via_rad = 0.5 * via.pad_mm
-    half_w = 0.5 * nominal_w
-    min_drc = max(scene_free.limits.copper, scene_free.limits.hole) + config.clearance_margin_mm
-    obs_clear = max(_RELOCATED_VIA_OBSTACLE_CLEAR_MM, via_rad + min_drc)
-    pad_clear = (via_rad + min_drc) if config.allow_via_between_pads else obs_clear
-
-    cu_names = [ly.name for ly in board_free.copper_layers()]
-    if cu_names and via.start_layer in cu_names and via.end_layer in cu_names:
-        lo, hi = sorted((cu_names.index(via.start_layer), cu_names.index(via.end_layer)))
-        spanned_layers = set(cu_names[lo : hi + 1])
-    else:
-        spanned_layers = set(cu_names) or {seg.layer}
-
-    # Build candidate relocation points sorted by shortest displacement from `(via.x_mm, via.y_mm)`.
-    cand_pts: list[Point2D] = []
-    proj_t = (via.x_mm - seg.start_mm[0]) * ux + (via.y_mm - seg.start_mm[1]) * uy
-    base_d = amplitude_mm + half_w + obs_clear + 0.05
-    for d_off in (0.0, 0.3, 0.6, 1.0, 1.5, 2.0, 2.6):
-        d_lat = base_d + d_off
-        for dt in (0.0, -0.6, 0.6, -1.2, 1.2, -2.0, 2.0):
-            t_pos = proj_t + dt
-            cand_pts.append(
-                (
-                    round(seg.start_mm[0] + t_pos * ux + d_lat * nx, 3),
-                    round(seg.start_mm[1] + t_pos * uy + d_lat * ny, 3),
-                )
-            )
-    # Also sample polar rings around original via location (including opposite side of trunk).
-    for rad in (0.9, 1.25, 1.6, 2.0, 2.5, 3.0, 3.5):
-        for k in range(16):
-            ang = (2.0 * math.pi * k) / 16.0
-            cand_pts.append(
-                (
-                    round(via.x_mm + rad * math.cos(ang), 3),
-                    round(via.y_mm + rad * math.sin(ang), 3),
-                )
-            )
-
-    seen_pts: set[Point2D] = set()
-    unique_cands: list[Point2D] = []
-    for pt in cand_pts:
-        if pt not in seen_pts:
-            seen_pts.add(pt)
-            unique_cands.append(pt)
-    unique_cands.sort(key=lambda pt: math.hypot(pt[0] - via.x_mm, pt[1] - via.y_mm))
-
-    relevant_pours = {ly: geom for ly, geom in gnd_pours.items() if ly in spanned_layers}
-
-    for cx, cy in unique_cands:
-        pt = Point(cx, cy)
-        # 1. Board outline & edge clearance.
-        if scene_free.outline is not None:
-            if not scene_free.outline.covers(pt):
-                continue
-            if pt.distance(scene_free.outline.boundary) < scene_free.limits.edge + via_rad - 1.0e-9:
-                continue
-
-        # 2. Must lie on same-net GND pour wherever explicit GND pours exist on spanned layers.
-        if relevant_pours:
-            via_disk = pt.buffer(via_rad, quad_segs=16)
-            if not all(pour_geom.covers(via_disk) for pour_geom in relevant_pours.values()):
-                continue
-
-        # 3. Outside planned meander envelope + >= 0.8 mm obstacle clearance.
-        if meander_geom.distance(pt) - half_w < obs_clear - 1.0e-9:
-            continue
-
-        # 4. Keepouts (board keepouts + SI crystal keepouts).
-        ko_blocked = False
-        for ko in board_free.keepouts:
-            if (
-                any(_on_layer(ly, ko.layer) for ly in spanned_layers)
-                and _region(ko.exterior_mm).distance(pt) < via_rad + config.clearance_margin_mm
-            ):
-                ko_blocked = True
-                break
-        if ko_blocked:
-            continue
-        for kz in si_keepouts:
-            if ("xtal" in kz.reason.lower() or "晶振" in kz.reason) and kz.geometry.distance(
-                pt
-            ) < via_rad:
-                ko_blocked = True
-                break
-        if ko_blocked:
-            continue
-
-        # 5. Distance from existing/placed vias.
-        via_blocked = False
-        for px, py in already_placed:
-            if math.hypot(cx - px, cy - py) < max(
-                _RELOCATED_VIA_OBSTACLE_CLEAR_MM, 2.0 * via_rad + min_drc
-            ):
-                via_blocked = True
-                break
-        if via_blocked:
-            continue
-        for ov in board_free.vias:
-            dist_center = math.hypot(cx - ov.x_mm, cy - ov.y_mm)
-            if ov.net == via.net:
-                if dist_center < max(
-                    _RELOCATED_VIA_OBSTACLE_CLEAR_MM,
-                    via_rad + 0.5 * ov.pad_mm + scene_free.limits.hole,
-                ):
-                    via_blocked = True
-                    break
-            else:
-                if dist_center - 0.5 * ov.pad_mm < obs_clear - 1.0e-9:
-                    via_blocked = True
-                    break
-        if via_blocked:
-            continue
-
-        # 6. Distance from traces across spanned layers (excluding `seg`).
-        tr_blocked = False
-        for tr in board_free.traces:
-            if tr.layer not in spanned_layers:
-                continue
-            if tr is seg:
-                continue
-            d_edge = LineString((tr.start_mm, tr.end_mm)).distance(pt) - 0.5 * tr.width_mm
-            req = (via_rad + min_drc) if tr.net == via.net else obs_clear
-            if d_edge < req - 1.0e-9:
-                tr_blocked = True
-                break
-        if tr_blocked:
-            continue
-
-        # 7. Distance from component pads.
-        pad_blocked = False
-        for pad in board_free.pads:
-            if pad.is_placeholder:
-                continue
-            on_spanned = (pad.plated and pad.drill_mm > 0.0) or any(
-                _on_layer(ly, pad.layer) for ly in spanned_layers
-            )
-            if not on_spanned or pad.width_mm <= 0.0 or pad.height_mm <= 0.0:
-                continue
-            req = (via_rad + min_drc) if pad.net == via.net else pad_clear
-            if pad_shape(pad).distance(pt) < req - 1.0e-9:
-                pad_blocked = True
-                break
-        if pad_blocked:
-            continue
-
-        # 8. Foreign copper polygons on spanned layers.
-        poly_blocked = False
-        for poly in board_free.polygons:
-            if poly.net == via.net:
-                continue
-            if (
-                any(_on_layer(ly, poly.layer) for ly in spanned_layers)
-                and _region(poly.exterior_mm, poly.holes_mm).distance(pt) < obs_clear - 1.0e-9
-            ):
-                poly_blocked = True
-                break
-        if poly_blocked:
-            continue
-
-        return ("move", (cx, cy))
-
-    # Fallback: delete if surrounded by other same-net GND stitching vias within 4.0 mm.
-    nearby_same_gnd = sum(
-        1
-        for ov in board_free.vias
-        if ov.net == via.net
-        and math.hypot(ov.x_mm - via.x_mm, ov.y_mm - via.y_mm) <= _REDUNDANT_GND_VIA_RADIUS_MM
-    )
-    if nearby_same_gnd >= 2:
-        return ("delete", None)
-    return None
-
-
 def _try_segment_with_gnd_via_relocation(
     board: BoardGeometry,
     seg_index: int,
@@ -1469,12 +1275,12 @@ def _try_segment_with_gnd_via_relocation(
     arm_gap_mm: float,
     partner_net: str | None,
     config: MeanderConfig,
-    si_keepouts: Sequence[_KeepoutZone],
+    si_keepouts: Sequence[KeepoutZone],
     standalone_via_indices: Sequence[int],
     via_patch_prefix: str,
     *,
     enforce_avoid_nodes: bool = True,
-) -> tuple[list[AdditivePatch], _BuiltMeander | None, str]:
+) -> tuple[list[AdditivePatch], BuiltMeander | None, str]:
     """Attempt relocating/deleting 1..3 blocking standalone GND vias to unlock a clean meander."""
     if not standalone_via_indices:
         return [], None, "no_standalone_gnd_vias"
@@ -1490,7 +1296,7 @@ def _try_segment_with_gnd_via_relocation(
     nearby_vias: list[tuple[float, int, Via]] = []
     for v_idx in standalone_via_indices:
         v = board.vias[v_idx]
-        if not _via_spans_layer(board, v, seg.layer):
+        if not via_spans_layer(board, v, seg.layer):
             continue
         dist = seg_line.distance(Point(v.x_mm, v.y_mm))
         if dist <= corridor_reach:
@@ -1510,7 +1316,7 @@ def _try_segment_with_gnd_via_relocation(
             board,
             vias=[v for idx_v, v in enumerate(board.vias) if idx_v not in rm_set],
         )
-        scene_free = _meander_corridor_scene(board_free)
+        scene_free = meander_corridor_scene(board_free)
         free_built, free_why = _search_segment_meander(
             scene_free,
             board_free,
@@ -1527,7 +1333,7 @@ def _try_segment_with_gnd_via_relocation(
         if free_built is None:
             continue
 
-        free_geom = _meander_geometry(free_built, config.arc_segments)
+        free_geom = meander_geometry(free_built, config.arc_segments)
         min_drc = max(scene_free.limits.copper, scene_free.limits.hole) + config.clearance_margin_mm
         colliding: list[tuple[int, Via]] = []
         for vi, v in cand_set:
@@ -1543,7 +1349,7 @@ def _try_segment_with_gnd_via_relocation(
             board,
             vias=[v for idx_v, v in enumerate(board.vias) if idx_v not in colliding_ids],
         )
-        scene_colliding_free = _meander_corridor_scene(board_only_colliding_removed)
+        scene_colliding_free = meander_corridor_scene(board_only_colliding_removed)
         gnd_pours_cache: dict[str, dict[str, BaseGeometry]] = {}
         placed_spots: list[Point2D] = []
         via_patches: list[AdditivePatch] = []
@@ -1551,10 +1357,10 @@ def _try_segment_with_gnd_via_relocation(
 
         for k_idx, (_, v) in enumerate(colliding, start=1):
             if v.net not in gnd_pours_cache:
-                gnd_pours_cache[v.net] = _gnd_pour_union_by_layer(
+                gnd_pours_cache[v.net] = gnd_pour_union_by_layer(
                     board_only_colliding_removed, v.net
                 )
-            decision = _find_gnd_via_relocation_or_delete(
+            decision = find_gnd_via_relocation_or_delete(
                 board_only_colliding_removed,
                 scene_colliding_free,
                 v,
@@ -1574,11 +1380,6 @@ def _try_segment_with_gnd_via_relocation(
             action, to_pt = decision
             if to_pt is not None:
                 placed_spots.append(to_pt)
-            via_layer = (
-                f"{v.start_layer}->{v.end_layer}"
-                if v.start_layer and v.end_layer and v.start_layer != v.end_layer
-                else (v.start_layer or seg.layer)
-            )
             rationale = (
                 f"Relocate standalone {v.net} stitching via from ({v.x_mm:.3f}, {v.y_mm:.3f}) mm "
                 f"to ({to_pt[0]:.3f}, {to_pt[1]:.3f}) mm to clear single-segment meander corridor."
@@ -1588,19 +1389,13 @@ def _try_segment_with_gnd_via_relocation(
                 "to clear meander corridor."
             )
             via_patches.append(
-                AdditivePatch(
+                build_gnd_via_relocation_patch(
                     patch_id=f"{via_patch_prefix}-via-{k_idx}",
-                    kind=PatchKind.MOVE_STITCHING_VIA,
-                    net=v.net,
-                    layer=via_layer,
-                    params={
-                        "from_mm": [v.x_mm, v.y_mm],
-                        "to_mm": [to_pt[0], to_pt[1]] if to_pt is not None else None,
-                        "action": action,
-                        "drill_mm": v.drill_mm,
-                        "pad_mm": v.pad_mm,
-                    },
+                    via=v,
+                    action=action,
+                    to_pt=to_pt,
                     rationale=rationale,
+                    fallback_layer=seg.layer,
                 )
             )
 
@@ -1611,7 +1406,7 @@ def _try_segment_with_gnd_via_relocation(
         board_after_vias, v_summary = apply_patches_to_geometry(board, via_patches)
         if v_summary.skipped_patches:
             continue
-        scene_after_vias = _meander_corridor_scene(board_after_vias)
+        scene_after_vias = meander_corridor_scene(board_after_vias)
         verified_built, verified_why = _search_segment_meander(
             scene_after_vias,
             board_after_vias,
@@ -1632,7 +1427,7 @@ def _try_segment_with_gnd_via_relocation(
     return [], None, "gnd_via_relocation_blocked"
 
 
-def _normalize_bbox(
+def normalize_bbox(
     bbox: Sequence[float],
 ) -> tuple[float, float, float, float]:
     x0, y0, x1, y1 = float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])
@@ -1643,19 +1438,19 @@ def _normalize_bbox(
     return (x0, y0, x1, y1)
 
 
-def _segment_in_bbox(
+def segment_in_bbox(
     seg: TraceSegment,
     bbox: tuple[float, float, float, float],
     *,
     tol_mm: float = 1.0e-3,
 ) -> bool:
-    min_x, min_y, max_x, max_y = _normalize_bbox(bbox)
+    min_x, min_y, max_x, max_y = normalize_bbox(bbox)
     mx = 0.5 * (seg.start_mm[0] + seg.end_mm[0])
     my = 0.5 * (seg.start_mm[1] + seg.end_mm[1])
     return min_x - tol_mm <= mx <= max_x + tol_mm and min_y - tol_mm <= my <= max_y + tol_mm
 
 
-def _allowed_bboxes_for_net(
+def allowed_bboxes_for_net(
     config: MeanderConfig,
     net: str,
 ) -> tuple[bool, tuple[tuple[float, float, float, float], ...]]:
@@ -1675,19 +1470,19 @@ def _allowed_bboxes_for_net(
             continue
         bb = ledger.get("bbox_mm")
         if isinstance(bb, (list, tuple)) and len(bb) == 4:
-            bboxes.append(_normalize_bbox(bb))
+            bboxes.append(normalize_bbox(bb))
     for bb in config.allowed_span_bboxes_mm:
-        bboxes.append(_normalize_bbox(bb))
+        bboxes.append(normalize_bbox(bb))
     return True, tuple(bboxes)
 
 
-def _plan_net_delta(
+def plan_net_delta(
     board: BoardGeometry,
     net: str,
     target_delta_mm: float,
     partner_net: str | None,
     config: MeanderConfig,
-    si_keepouts: Sequence[_KeepoutZone],
+    si_keepouts: Sequence[KeepoutZone],
     patch_prefix: str,
     *,
     allowed_bboxes_override: tuple[tuple[float, float, float, float], ...] | None = None,
@@ -1711,9 +1506,9 @@ def _plan_net_delta(
 
     if allowed_bboxes_override is not None:
         span_restricted = True
-        allowed_bboxes = tuple(_normalize_bbox(bb) for bb in allowed_bboxes_override)
+        allowed_bboxes = tuple(normalize_bbox(bb) for bb in allowed_bboxes_override)
     else:
-        span_restricted, allowed_bboxes = _allowed_bboxes_for_net(config, net)
+        span_restricted, allowed_bboxes = allowed_bboxes_for_net(config, net)
 
     if span_restricted and not allowed_bboxes:
         return (
@@ -1729,7 +1524,7 @@ def _plan_net_delta(
     def _in_allowed_spans(tr: TraceSegment) -> bool:
         if not span_restricted:
             return True
-        return any(_segment_in_bbox(tr, bb) for bb in allowed_bboxes)
+        return any(segment_in_bbox(tr, bb) for bb in allowed_bboxes)
 
     raw_cands: list[tuple[int, TraceSegment]] = [
         (idx, tr)
@@ -1738,7 +1533,7 @@ def _plan_net_delta(
         and tr.editable
         and not tr.is_arc
         and tr.layer in copper_names
-        and _chord_length(tr) > 0.2
+        and chord_length(tr) > 0.2
         and _in_allowed_spans(tr)
     ]
     if not raw_cands and span_restricted:
@@ -1749,7 +1544,7 @@ def _plan_net_delta(
             if tr.net == net
             and not tr.is_arc
             and tr.layer in copper_names
-            and _chord_length(tr) > 0.2
+            and chord_length(tr) > 0.2
             and _in_allowed_spans(tr)
         ]
     if not raw_cands:
@@ -1763,7 +1558,7 @@ def _plan_net_delta(
     nominal_by_layer: dict[str, float] = {}
     for _, tr in raw_cands:
         if tr.layer not in nominal_by_layer:
-            nw = _trunk_nominal_width_mm(board, net, tr.layer)
+            nw = trunk_nominal_width_mm(board, net, tr.layer)
             if nw is not None:
                 nominal_by_layer[tr.layer] = nw
 
@@ -1781,21 +1576,21 @@ def _plan_net_delta(
             return math.inf
         mid = (0.5 * (tr.start_mm[0] + tr.end_mm[0]), 0.5 * (tr.start_mm[1] + tr.end_mm[1]))
         return max(
-            _avoid_node_min_margin(tr.start_mm, config.avoid_nodes_mm),
-            _avoid_node_min_margin(mid, config.avoid_nodes_mm),
-            _avoid_node_min_margin(tr.end_mm, config.avoid_nodes_mm),
+            avoid_node_min_margin(tr.start_mm, config.avoid_nodes_mm),
+            avoid_node_min_margin(mid, config.avoid_nodes_mm),
+            avoid_node_min_margin(tr.end_mm, config.avoid_nodes_mm),
         )
 
     def cand_sort_key(
         item: tuple[int, TraceSegment, float],
     ) -> tuple[int, int, float, str, float, float, int]:
         idx, tr, _ = item
-        in_pref = 0 if _segment_in_region(tr, config.preferred_region_mm) else 1
+        in_pref = 0 if segment_in_region(tr, config.preferred_region_mm) else 1
         outside_avoid = 0 if _seg_avoid_best_margin(tr) >= 0.0 else 1
         return (
             in_pref,
             outside_avoid,
-            -_seg_length(tr),
+            -seg_length(tr),
             tr.layer,
             round(tr.start_mm[0], 4),
             round(tr.start_mm[1], 4),
@@ -1815,11 +1610,11 @@ def _plan_net_delta(
             "to prevent self-pinching."
         )
 
-    scene_base = _meander_corridor_scene(board)
+    scene_base = meander_corridor_scene(board)
     min_clear_base = scene_base.limits.copper + config.clearance_margin_mm
 
     def _arm_gap_for(layer: str, nominal_w: float) -> float:
-        _, h_diel = _layer_delay_ps_per_mm(board, layer, nominal_w)
+        _, h_diel = layer_delay_ps_per_mm(board, layer, nominal_w)
         if config.spacing_mm is not None:
             return max(float(config.spacing_mm), min_clear_base)
         return max(
@@ -1829,15 +1624,15 @@ def _plan_net_delta(
         )
 
     standalone_via_indices = (
-        [vi for vi, v in enumerate(board.vias) if _is_standalone_gnd_via(board, v)]
+        [vi for vi, v in enumerate(board.vias) if is_standalone_gnd_via(board, v)]
         if config.relocate_gnd_vias
         else []
     )
 
     def _search_single_segment_pass(
         enforce_avoid: bool,
-    ) -> tuple[list[AdditivePatch], tuple[int, TraceSegment, float, _BuiltMeander] | None, str]:
-        best_choice: tuple[int, TraceSegment, float, _BuiltMeander] | None = None
+    ) -> tuple[list[AdditivePatch], tuple[int, TraceSegment, float, BuiltMeander] | None, str]:
+        best_choice: tuple[int, TraceSegment, float, BuiltMeander] | None = None
         best_via_patches: list[AdditivePatch] = []
         last_why = "no_feasible_corridor"
 
@@ -1924,7 +1719,7 @@ def _plan_net_delta(
         or (target_delta_mm - single_choice[3].delta_length_mm <= accept_tol)
     ):
         idx, seg, nominal_w, built = single_choice
-        arc_3pt_mm, kicad_primitives = _build_arc_3pt_and_kicad_primitives(
+        arc_3pt_mm, kicad_primitives = build_arc_3pt_and_kicad_primitives(
             board, seg, nominal_w, built
         )
         edit_payload: dict[str, Any] = {
@@ -1942,7 +1737,7 @@ def _plan_net_delta(
             layer=seg.layer,
             style=config.style,
             nominal_width_mm=nominal_w,
-            original_length_mm=_chord_length(seg),
+            original_length_mm=chord_length(seg),
             new_length_mm=built.new_length_mm,
             delta_length_mm=built.delta_length_mm,
             amplitude_mm=built.amplitude_mm,
@@ -1960,7 +1755,7 @@ def _plan_net_delta(
             "style": config.style,
             "mode": config.mode,
             "nominal_width_mm": nominal_w,
-            "arc_segments": _effective_patch_arc_segments(config, built.arcs_mm),
+            "arc_segments": effective_patch_arc_segments(config, built.arcs_mm),
             "delta_length_mm": round(built.delta_length_mm, 6),
         }
         if span_meta:
@@ -2041,7 +1836,7 @@ def _plan_net_delta(
             cur_standalone = [
                 vi
                 for vi, v in enumerate(working_board.vias)
-                if _is_standalone_gnd_via(working_board, v)
+                if is_standalone_gnd_via(working_board, v)
             ]
             v_patches_here, built, reason = _try_segment_with_gnd_via_relocation(
                 working_board,
@@ -2063,14 +1858,14 @@ def _plan_net_delta(
 
         if v_patches_here:
             working_board, _ = apply_patches_to_geometry(working_board, v_patches_here)
-            scene_work = _meander_corridor_scene(working_board)
+            scene_work = meander_corridor_scene(working_board)
             all_via_patches.extend(v_patches_here)
 
         if primary_layer is None:
             primary_layer = seg.layer
             primary_width = nominal_w
 
-        arc_3pt_mm, kicad_primitives = _build_arc_3pt_and_kicad_primitives(
+        arc_3pt_mm, kicad_primitives = build_arc_3pt_and_kicad_primitives(
             board, seg, nominal_w, built
         )
         edit_payload: dict[str, Any] = {
@@ -2090,7 +1885,7 @@ def _plan_net_delta(
                 layer=seg.layer,
                 style=config.style,
                 nominal_width_mm=nominal_w,
-                original_length_mm=_chord_length(seg),
+                original_length_mm=chord_length(seg),
                 new_length_mm=built.new_length_mm,
                 delta_length_mm=built.delta_length_mm,
                 amplitude_mm=built.amplitude_mm,
@@ -2122,7 +1917,7 @@ def _plan_net_delta(
             "style": config.style,
             "mode": config.mode,
             "nominal_width_mm": nw,
-            "arc_segments": _effective_patch_arc_segments(config, layer_arcs),
+            "arc_segments": effective_patch_arc_segments(config, layer_arcs),
             "delta_length_mm": round(layer_delta, 6),
         }
         if span_meta:
@@ -2166,7 +1961,7 @@ def _plan_net_delta(
     )
 
 
-def _effective_patch_arc_segments(
+def effective_patch_arc_segments(
     config: MeanderConfig,
     arcs_mm: Sequence[Sequence[float]],
 ) -> int:
