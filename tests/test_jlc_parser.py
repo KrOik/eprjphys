@@ -701,3 +701,175 @@ def test_schematic_mid_segment_t_junctions_and_crossing_isolation() -> None:
         "U2": "CROSS_V",
     }
 
+
+def _tombstone(kind: str, rid: str) -> str:
+    return f"{json.dumps({'type': kind, 'id': rid})}|||\n"
+
+
+def test_schematic_wire_overwrite_replaces_segments_and_updates_net() -> None:
+    from eprjphys.adapters.jlc_schematic import (
+        extract_project_pinout,
+        extract_schematic_layout_snapshot,
+    )
+
+    rows = [
+        _record("DOCHEAD", "", {"docType": "SYMBOL", "uuid": "pin1"}),
+        _record("PIN", "p1", {"number": "1", "x": 0, "y": 0}),
+        _record("DOCHEAD", "", {"docType": "SCH_PAGE", "uuid": "sheet"}),
+        _record("COMPONENT", "c_r1", {"symbol": "pin1", "designator": "R1", "x": 0, "y": 0}),
+        _record("COMPONENT", "c_r2", {"symbol": "pin1", "designator": "R2", "x": 50, "y": 0}),
+        _record("COMPONENT", "c_r3", {"symbol": "pin1", "designator": "R3", "x": 200, "y": 0}),
+        _record("COMPONENT", "c_r4", {"symbol": "pin1", "designator": "R4", "x": 250, "y": 0}),
+        _record("COMPONENT", "c_r5", {"symbol": "pin1", "designator": "R5", "x": 400, "y": 0}),
+        # Initial wire e_w1 connects R1.1 <-> R2.1 with NET_OLD
+        _record("WIRE", "e_w1", {"dots": [0, 0, 50, 0], "net": "NET_OLD"}),
+        # Append-log update: e_w1 moved to connect R3.1 <-> R4.1 with NET_NEW
+        _record("WIRE", "e_w1", {"dots": [200, 0, 250, 0], "net": "NET_NEW"}),
+        # Wire e_w2 initially named STALE_WNET, then updated with cleared net name
+        _record("WIRE", "e_w2", {"dots": [400, 0, 420, 0], "net": "STALE_WNET"}),
+        _record("WIRE", "e_w2", {"dots": [400, 0, 420, 0]}),
+    ]
+    data = "".join(rows).encode()
+    netlist = extract_project_pinout(data, filename="wire_overwrite.esch2", include_pcb_parity=False)
+    by_pin = {(p.designator, p.pin_number): p.net for p in netlist.iter_pins()}
+    assert by_pin[("R1", "1")] == ""
+    assert by_pin[("R2", "1")] == ""
+    assert by_pin[("R3", "1")] == "NET_NEW"
+    assert by_pin[("R4", "1")] == "NET_NEW"
+    assert by_pin[("R5", "1")] == ""
+
+    layout = extract_schematic_layout_snapshot(data, filename="wire_overwrite.esch2")
+    w1_segs = [w for w in layout.wires if w.wire_id == "e_w1"]
+    assert len(w1_segs) == 1
+    assert w1_segs[0].start == (200.0, 0.0)
+    assert w1_segs[0].end == (250.0, 0.0)
+
+
+def test_schematic_net_label_tombstone_and_rename() -> None:
+    from eprjphys.adapters.jlc_schematic import (
+        extract_project_pinout,
+        extract_schematic_layout_snapshot,
+    )
+
+    rows = [
+        _record("DOCHEAD", "", {"docType": "SYMBOL", "uuid": "u3"}),
+        _record("PIN", "p1", {"number": "1", "x": 0, "y": 0}),
+        _record("PIN", "p2", {"number": "2", "x": 0, "y": 20}),
+        _record("PIN", "p3", {"number": "3", "x": 0, "y": 40}),
+        _record("DOCHEAD", "", {"docType": "SCH_PAGE", "uuid": "sheet"}),
+        _record("COMPONENT", "c_u1", {"symbol": "u3", "designator": "U1", "x": 100, "y": 100}),
+        _record("NET_LABEL", "e_nl1", {"x": 100, "y": 100, "name": "DELETED_NET"}),
+        _record("NET_LABEL", "e_nl2", {"x": 100, "y": 120, "name": "STALE_NAME"}),
+        _record("NET_LABEL", "e_nl3", {"x": 100, "y": 140, "name": "CLEARED_NAME"}),
+        # Tombstone e_nl1, rename e_nl2 in place, clear e_nl3 text
+        _tombstone("NET_LABEL", "e_nl1"),
+        _record("NET_LABEL", "e_nl2", {"x": 100, "y": 120, "name": "FRESH_NAME"}),
+        _record("NET_LABEL", "e_nl3", {"x": 100, "y": 140, "name": ""}),
+    ]
+    data = "".join(rows).encode()
+    netlist = extract_project_pinout(data, filename="label_edit.esch2", include_pcb_parity=False)
+    by_pin = {(p.designator, p.pin_number): p.net for p in netlist.iter_pins()}
+    assert by_pin[("U1", "1")] == ""
+    assert by_pin[("U1", "2")] == "FRESH_NAME"
+    assert by_pin[("U1", "3")] == ""
+
+    layout = extract_schematic_layout_snapshot(data, filename="label_edit.esch2")
+    assert [lbl.text for lbl in layout.labels] == ["FRESH_NAME"]
+
+
+def test_schematic_no_connect_tombstone_and_move() -> None:
+    from eprjphys.adapters.jlc_schematic import extract_project_pinout
+
+    rows = [
+        _record("DOCHEAD", "", {"docType": "SYMBOL", "uuid": "u3"}),
+        _record("PIN", "p1", {"number": "1", "x": 0, "y": 0}),
+        _record("PIN", "p2", {"number": "2", "x": 0, "y": 20}),
+        _record("PIN", "p3", {"number": "3", "x": 0, "y": 40}),
+        _record("DOCHEAD", "", {"docType": "SCH_PAGE", "uuid": "sheet"}),
+        _record("COMPONENT", "c_u2", {"symbol": "u3", "designator": "U2", "x": 100, "y": 100}),
+        _record("NO_CONNECT", "e_nc1", {"x": 100, "y": 100}),
+        _record("NO_CONNECT", "e_nc2", {"x": 100, "y": 120}),
+        # Delete e_nc1 and move e_nc2 from pin 2 to pin 3
+        _tombstone("NO_CONNECT", "e_nc1"),
+        _record("NO_CONNECT", "e_nc2", {"x": 100, "y": 140}),
+    ]
+    netlist = extract_project_pinout(
+        "".join(rows).encode(), filename="nc_edit.esch2", include_pcb_parity=False
+    )
+    by_pin = {(p.designator, p.pin_number): p.no_connect for p in netlist.iter_pins()}
+    assert by_pin[("U2", "1")] is False
+    assert by_pin[("U2", "2")] is False
+    assert by_pin[("U2", "3")] is True
+
+
+def test_schematic_attr_overwrite_reuse_grouped_lines_and_idless_compat() -> None:
+    from eprjphys.adapters.jlc_schematic import extract_project_pinout
+
+    rows = [
+        _record("DOCHEAD", "", {"docType": "SYMBOL", "uuid": "pin1"}),
+        _record("PIN", "p1", {"number": "1", "x": 0, "y": 0}),
+        _record("DOCHEAD", "", {"docType": "SCH_PAGE", "uuid": "sheet"}),
+        # 1. ATTR overwrite and tombstone + rid reuse
+        _record("COMPONENT", "c_u1", {"symbol": "pin1", "x": 0, "y": 0}),
+        _record("ATTR", "a_des", {"parentId": "c_u1", "key": "Designator", "value": "U_OLD"}),
+        _record("ATTR", "a_des", {"parentId": "c_u1", "key": "Designator", "value": "U1"}),
+        _record("ATTR", "a_val", {"parentId": "c_u1", "key": "Value", "value": "OLD_VAL"}),
+        _tombstone("ATTR", "a_val"),
+        _record("ATTR", "a_val", {"parentId": "c_u1", "key": "Value", "value": "REUSED_VAL"}),
+        # Wire net ATTR with (x, y) updated to new name & location
+        _record("COMPONENT", "c_p1", {"symbol": "pin1", "designator": "P1", "x": 0, "y": 50}),
+        _record("COMPONENT", "c_p2", {"symbol": "pin1", "designator": "P2", "x": 20, "y": 50}),
+        _record("WIRE", "w_a", {"dots": [20, 50, 40, 50]}),
+        _record(
+            "ATTR",
+            "a_net",
+            {"parentId": "w_a", "key": "NET", "value": "OLD_ATTR_NET", "x": 0, "y": 50},
+        ),
+        _record(
+            "ATTR",
+            "a_net",
+            {"parentId": "w_a", "key": "NET", "value": "NEW_ATTR_NET", "x": 20, "y": 50},
+        ),
+        # 2. Grouped LINE: multiple distinct rids share lineGroup "g1";
+        #    update l_seg1 and tombstone l_seg2 while keeping l_seg1 & l_seg3 live.
+        _record("COMPONENT", "c_g1", {"symbol": "pin1", "designator": "G1", "x": 100, "y": 0}),
+        _record("COMPONENT", "c_g2", {"symbol": "pin1", "designator": "G2", "x": 120, "y": 0}),
+        _record("COMPONENT", "c_g3", {"symbol": "pin1", "designator": "G3", "x": 140, "y": 0}),
+        _record("COMPONENT", "c_g4", {"symbol": "pin1", "designator": "G4", "x": 100, "y": 40}),
+        _record("WIRE", "g1", {"net": "GRP_NET"}),
+        # l_seg1 starts on G4 (100,40)->(120,40), then moves to G1 (100,0)->(110,0)
+        _record("LINE", "l_seg1", {"lineGroup": "g1", "startX": 100, "startY": 40, "endX": 120, "endY": 40}),
+        _record("LINE", "l_seg1", {"lineGroup": "g1", "startX": 100, "startY": 0, "endX": 110, "endY": 0}),
+        # l_seg2 connects G2 (120,0)->(130,0), then is tombstoned
+        _record("LINE", "l_seg2", {"lineGroup": "g1", "startX": 120, "startY": 0, "endX": 130, "endY": 0}),
+        _tombstone("LINE", "l_seg2"),
+        # l_seg3 connects G3 (140,0)->(150,0)
+        _record("LINE", "l_seg3", {"lineGroup": "g1", "startX": 140, "startY": 0, "endX": 150, "endY": 0}),
+        # 3. Legacy ID-less records (rid="") must not overwrite each other
+        _record("COMPONENT", "c_l1", {"symbol": "pin1", "designator": "L1", "x": 200, "y": 0}),
+        _record("COMPONENT", "c_l2", {"symbol": "pin1", "designator": "L2", "x": 220, "y": 0}),
+        _record("COMPONENT", "c_l3", {"symbol": "pin1", "designator": "L3", "x": 240, "y": 0}),
+        _record("COMPONENT", "c_l4", {"symbol": "pin1", "designator": "L4", "x": 260, "y": 0}),
+        _record("NET_LABEL", "", {"x": 200, "y": 0, "name": "ANON_A"}),
+        _record("NET_LABEL", "", {"x": 220, "y": 0, "name": "ANON_B"}),
+        _record("NO_CONNECT", "", {"x": 240, "y": 0}),
+        _record("NO_CONNECT", "", {"x": 260, "y": 0}),
+    ]
+    netlist = extract_project_pinout(
+        "".join(rows).encode(), filename="attr_line_compat.esch2", include_pcb_parity=False
+    )
+    by_ref = {p.designator: p for p in netlist.iter_pins()}
+    assert "U_OLD" not in by_ref
+    assert by_ref["U1"].value == "REUSED_VAL"
+    assert by_ref["P1"].net == ""
+    assert by_ref["P2"].net == "NEW_ATTR_NET"
+    assert by_ref["G1"].net == "GRP_NET"
+    assert by_ref["G2"].net == ""
+    assert by_ref["G3"].net == "GRP_NET"
+    assert by_ref["G4"].net == ""
+    assert by_ref["L1"].net == "ANON_A"
+    assert by_ref["L2"].net == "ANON_B"
+    assert by_ref["L3"].no_connect is True
+    assert by_ref["L4"].no_connect is True
+
+
