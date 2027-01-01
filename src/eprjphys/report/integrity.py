@@ -7,6 +7,7 @@ from eprjphys.core.watermark import maybe_embed_html_watermark
 from eprjphys.version import __version__
 
 from .design_tokens import EDS_TOKENS_CSS
+from .html_shell import render_html_shell
 from .provenance_copy import NON_CERTIFICATION_DISCLAIMER_ZH
 
 _INTEGRITY_CSS_FILES: tuple[str, ...] = (
@@ -33,6 +34,17 @@ def render_html(data):
         [
             EDS_TOKENS_CSS,
             *(_asset(f"css/{name}") for name in _INTEGRITY_CSS_FILES),
+            """body { margin:0; }
+.pi-study header h1 {
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong, 600);
+  margin: 0 auto 0 0;
+}
+.pi-disclaimer {
+  font-size: var(--fs-meta); color: var(--text-muted);
+  padding: var(--sp-2) var(--sp-4);
+  border-top: 1px solid var(--border-subtle); text-align: center;
+}""",
         ]
     )
     scripts = "\n".join(_asset(f"js/{name}") for name in _INTEGRITY_JS_FILES)
@@ -40,21 +52,12 @@ def render_html(data):
     title = {"margins": "电压容差", "zprofile": "阻抗与阶跃", "crosstalk": "开关串扰"}[
         data["action"]
     ]
-    html = f"""<!doctype html>
-<html lang="zh-CN" data-theme="light"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>EprjPhys · {title}</title><style>{styles}
-body {{ margin:0; }}
-.pi-disclaimer {{
-  font-size: var(--fs-meta); color: var(--text-muted);
-  padding: var(--sp-2) var(--sp-4);
-  border-top: 1px solid var(--border-subtle); text-align: center;
-}}
-</style></head><body class="pi-study">
-<header><strong>EprjPhys · {title}</strong><button id="theme">切换明暗</button>
-<button id="print">打印 / PDF</button></header><main class="pi-main pi-stack"></main>
-<footer class="pi-disclaimer">{NON_CERTIFICATION_DISCLAIMER_ZH}</footer>
-<script>
+    header_html = (
+        f'<h1>EprjPhys · {title}</h1>'
+        '<button id="theme" type="button" aria-pressed="false">切换明暗</button>\n'
+        '<button id="print" type="button">打印 / PDF</button>'
+    )
+    script = f"""
 'use strict';
 function escapeHtml(v) {{
   const element=document.createElement('div');
@@ -64,13 +67,28 @@ function escapeHtml(v) {{
 function edsNum(v) {{ return v==null||!Number.isFinite(Number(v))?null:Number(v); }}
 {scripts}
 const redraw=IntegrityView.mount(document.querySelector('main'),{payload});
-document.getElementById('theme').onclick=()=>{{
+const themeBtn=document.getElementById('theme');
+themeBtn.onclick=()=>{{
   const root=document.documentElement;
-  root.dataset.theme=root.dataset.theme==='dark'?'light':'dark';
+  const isDark=root.dataset.theme!=='dark';
+  root.dataset.theme=isDark?'dark':'light';
+  themeBtn.setAttribute('aria-pressed',String(isDark));
   redraw();
 }};
 document.getElementById('print').onclick=()=>window.print();
-</script></body></html>"""
+"""
+    html = render_html_shell(
+        title=f"EprjPhys · {title}",
+        styles=styles,
+        header_html=header_html,
+        main_html="",
+        footer_html=NON_CERTIFICATION_DISCLAIMER_ZH,
+        script=script,
+        html_attrs={"data-theme": "light"},
+        body_class="pi-study",
+        main_class="pi-main pi-stack",
+        footer_class="pi-disclaimer",
+    )
     return maybe_embed_html_watermark(
         html,
         surface="html_report",
