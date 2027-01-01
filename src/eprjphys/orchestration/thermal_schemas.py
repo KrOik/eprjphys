@@ -16,6 +16,8 @@ from pydantic import (
     model_validator,
 )
 
+from eprjphys.core.path_anchoring import path_extra
+
 
 class _StrictInputModel(BaseModel):
     """Strict input base model matching MCP request validation semantics."""
@@ -158,6 +160,131 @@ class ThermalTransientOptions(_StrictInputModel):
     )
 
 
+class ThermalInterfaceInput(_StrictInputModel):
+    """Thermal interface material (TIM) and contact resistance specification."""
+
+    thickness_mm: float = Field(default=0.0, ge=0.0, le=50.0, description="TIM thickness (mm).")
+    k_w_per_mk: float = Field(default=3.0, gt=0.0, le=5000.0, description="TIM k (W/mK).")
+    contact_resistance_k_per_w: float = Field(
+        default=0.0, ge=0.0, le=1000.0, description="Lumped contact R (K/W)."
+    )
+    contact_resistance_m2k_per_w: float = Field(
+        default=0.0, ge=0.0, le=10.0, description="Area contact R (m2K/W)."
+    )
+
+
+class SolidHeatPatchInput(_StrictInputModel):
+    """Volumetric heat-injection region inside a 3D solid."""
+
+    name: str = Field(default="patch", min_length=1, description="Patch name.")
+    box_mm: list[float] = Field(
+        min_length=6, max_length=6, description="[x0, y0, z0, x1, y1, z1] (mm)."
+    )
+    power_w: float = Field(ge=0.0, le=100000.0, description="Patch heat (W).")
+
+    @model_validator(mode="after")
+    def _validate_box(self) -> "SolidHeatPatchInput":
+        x0, y0, z0, x1, y1, z1 = self.box_mm
+        if x1 <= x0 or y1 <= y0 or z1 <= z0:
+            raise ValueError("box_mm must satisfy x1 > x0, y1 > y0, z1 > z0.")
+        return self
+
+
+class SolidMaterialOverrideInput(_StrictInputModel):
+    """Thermal material override for a named 3D solid or STEP/OBJ body."""
+
+    name: str = Field(default="custom", min_length=1, description="Material name.")
+    k_w_per_mk: float = Field(gt=0.0, le=5000.0, description="Isotropic k (W/mK).")
+    k_xy_w_per_mk: float | None = Field(
+        default=None, gt=0.0, le=5000.0, description="In-plane k_xy (W/mK)."
+    )
+    k_z_w_per_mk: float | None = Field(
+        default=None, gt=0.0, le=5000.0, description="Through-plane k_z (W/mK)."
+    )
+    rho_cp_j_per_m3k: float = Field(
+        default=2.4e6, gt=0.0, le=1.0e8, description="Volumetric heat capacity (J/m3K)."
+    )
+    emissivity: float = Field(default=0.85, ge=0.0, le=1.0, description="Emissivity.")
+    is_die: bool = Field(default=False, description="Mark solid as active die.")
+
+
+class ThermalSolid3DInput(_StrictInputModel):
+    """Explicit 3D thermal solid specification (heatsink, spreader, shield, enclosure wall)."""
+
+    name: str = Field(min_length=1, description="Unique 3D solid name.")
+    box_mm: list[float] = Field(
+        min_length=6, max_length=6, description="[x0, y0, z0, x1, y1, z1] (mm)."
+    )
+    k_w_per_mk: float = Field(default=205.0, gt=0.0, le=5000.0, description="Isotropic k (W/mK).")
+    k_xy_w_per_mk: float | None = Field(
+        default=None, gt=0.0, le=5000.0, description="In-plane k_xy (W/mK)."
+    )
+    k_z_w_per_mk: float | None = Field(
+        default=None, gt=0.0, le=5000.0, description="Through-plane k_z (W/mK)."
+    )
+    rho_cp_j_per_m3k: float = Field(
+        default=2.43e6, gt=0.0, le=1.0e8, description="Volumetric heat capacity (J/m3K)."
+    )
+    emissivity: float = Field(default=0.85, ge=0.0, le=1.0, description="Emissivity.")
+    voxel_size_mm: float | list[float] | None = Field(
+        default=None, description="Voxel size (mm) or [dx, dy, dz] (mm)."
+    )
+    amr_levels: int = Field(default=0, ge=0, le=2, description="2-to-1 AMR refinement levels.")
+    max_voxels: int | None = Field(default=None, ge=1, le=50000, description="Per-solid DOF cap.")
+    attach_layer: str | None = Field(default=None, description="Target PCB layer name.")
+    attach_junctions: list[str] = Field(
+        default_factory=list, description="Attached 2R junction refdes list."
+    )
+    interface: ThermalInterfaceInput | None = Field(default=None, description="Contact TIM spec.")
+    h_conv_w_per_m2k: float | None = Field(
+        default=None, ge=0.0, le=5000.0, description="Explicit surface h_conv (W/m2K)."
+    )
+    adiabatic_faces: list[Literal["x_min", "x_max", "y_min", "y_max", "z_min", "z_max"]] = Field(
+        default_factory=list, description="Insulated faces."
+    )
+    fixed_temp_faces: dict[Literal["x_min", "x_max", "y_min", "y_max", "z_min", "z_max"], float] = (
+        Field(default_factory=dict, description="Fixed-temperature faces (C).")
+    )
+    heat_patches: list[SolidHeatPatchInput] = Field(
+        default_factory=list, description="Internal volumetric heat patches."
+    )
+    contact_tol_mm: float = Field(default=0.25, ge=0.0, le=10.0, description="Contact tol (mm).")
+
+    @model_validator(mode="after")
+    def _validate_solid(self) -> "ThermalSolid3DInput":
+        x0, y0, z0, x1, y1, z1 = self.box_mm
+        if x1 <= x0 or y1 <= y0 or z1 <= z0:
+            raise ValueError("box_mm must satisfy x1 > x0, y1 > y0, z1 > z0.")
+        if self.voxel_size_mm is not None:
+            if isinstance(self.voxel_size_mm, list):
+                if len(self.voxel_size_mm) != 3 or any(v <= 0.0 for v in self.voxel_size_mm):
+                    raise ValueError("voxel_size_mm list must have 3 positive numbers.")
+            elif self.voxel_size_mm <= 0.0:
+                raise ValueError("voxel_size_mm must be positive.")
+        for face, temp_c in self.fixed_temp_faces.items():
+            if temp_c < -270.0 or temp_c > 1000.0:
+                raise ValueError(f"fixed_temp_faces[{face!r}] must be in [-270, 1000] C.")
+        return self
+
+
+class AirGapInput(_StrictInputModel):
+    """Stagnant-air gap coupling between two 3D solids or a 3D solid and board_top/board_bottom."""
+
+    solid_a: str = Field(min_length=1, description="First solid name, 'board_top', or 'board_bottom'.")
+    solid_b: str = Field(min_length=1, description="Second solid name, 'board_top', or 'board_bottom'.")
+    max_gap_mm: float = Field(default=5.0, gt=0.0, le=100.0, description="Max gap (mm).")
+    k_air_w_per_mk: float = Field(default=0.0262, gt=0.0, le=5.0, description="Air k (W/mK).")
+    emissivity_a: float = Field(default=0.85, ge=0.0, le=1.0, description="Surface A emissivity.")
+    emissivity_b: float = Field(default=0.85, ge=0.0, le=1.0, description="Surface B emissivity.")
+    include_radiation: bool = Field(default=True, description="Include gap radiation.")
+
+    @model_validator(mode="after")
+    def _validate_gap(self) -> "AirGapInput":
+        if self.solid_a == self.solid_b:
+            raise ValueError("AirGapInput solid_a and solid_b must be distinct.")
+        return self
+
+
 class ThermalTrialDeviceSpec(_StrictInputModel):
     """Device heat-source and JEDEC 2R override entry for `eprjphys_power_thermal_solve`."""
 
@@ -193,6 +320,30 @@ class ThermalTrialDeviceSpec(_StrictInputModel):
     )
     heatsink_rth_c_per_w: float | None = Field(
         default=None, ge=0.001, le=10000.0, description="Heatsink Rth (C/W)."
+    )
+    heatsink_fin_height_mm: float | None = Field(
+        default=None, gt=0.0, le=200.0, description="Parametric 3D heatsink fin height (mm)."
+    )
+    heatsink_fin_density_per_cm: float | None = Field(
+        default=None, gt=0.0, le=50.0, description="Parametric 3D heatsink fin density (/cm)."
+    )
+    heatsink_conductivity_w_per_mk: float | None = Field(
+        default=None, gt=0.0, le=5000.0, description="Parametric 3D heatsink k (W/mK)."
+    )
+    heatsink_base_thickness_mm: float | None = Field(
+        default=None, gt=0.0, le=50.0, description="Parametric 3D heatsink base thickness (mm)."
+    )
+    heatsink_fin_thickness_mm: float | None = Field(
+        default=None, gt=0.0, le=20.0, description="Parametric 3D heatsink fin thickness (mm)."
+    )
+    heatsink_footprint_mm: list[float] | None = Field(
+        default=None, min_length=2, max_length=2, description="Parametric 3D heatsink [w, h] (mm)."
+    )
+    heatsink_h_conv_w_per_m2k: float | None = Field(
+        default=None, ge=0.0, le=5000.0, description="Parametric 3D heatsink h_conv (W/m2K)."
+    )
+    heatsink_rho_cp_j_per_m3k: float | None = Field(
+        default=None, gt=0.0, le=1.0e8, description="Parametric 3D heatsink rho*cp (J/m3K)."
     )
     tj_max_c: float | None = Field(
         default=None, ge=0.001, le=10000.0, description="Max Tj (C)."
@@ -281,12 +432,43 @@ class ThermalSolveOptions(_StrictInputModel):
     mesh_tolerance_c: float = Field(default=1.0, ge=0.01, le=5.0, description="Mesh tol (C).")
     all_layers: bool = Field(default=False, description="All layers.")
     include_fields: bool = Field(default=False, description="2D fields.")
+    solids_3d: list[ThermalSolid3DInput] | None = Field(
+        default=None, description="Explicit 3D thermal solids (heatsinks, spreaders, shields)."
+    )
+    air_gaps: list[AirGapInput] | None = Field(
+        default=None,
+        description="Stagnant-air gaps between 3D solids or a 3D solid and board_top/board_bottom.",
+    )
+    step_path: str | None = Field(
+        default=None,
+        description="Optional STEP 3D assembly file path.",
+        json_schema_extra=path_extra(),
+    )
+    obj_path: str | None = Field(
+        default=None,
+        description="Optional Wavefront OBJ 3D assembly file path.",
+        json_schema_extra=path_extra(),
+    )
+    solid_3d_material_overrides: dict[str, SolidMaterialOverrideInput] | None = Field(
+        default=None, description="Material overrides for STEP/OBJ 3D solids."
+    )
+    solid_3d_tim: ThermalInterfaceInput | None = Field(
+        default=None, description="Default TIM interface for STEP/OBJ 3D solids."
+    )
+    max_solid_voxels: int = Field(
+        default=25000, ge=1, le=200000, description="Global 3D voxel DOF budget."
+    )
 
 
 __all__ = [
+    "AirGapInput",
     "ChassisContactInput",
-    "ThermalEdgeClampInput",
     "PowerWaveformSpec",
+    "SolidHeatPatchInput",
+    "SolidMaterialOverrideInput",
+    "ThermalEdgeClampInput",
+    "ThermalInterfaceInput",
+    "ThermalSolid3DInput",
     "ThermalSolveOptions",
     "ThermalTransientOptions",
     "ThermalTrialDeviceSpec",

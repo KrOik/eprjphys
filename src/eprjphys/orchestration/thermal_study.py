@@ -57,10 +57,14 @@ from eprjphys.solvers.collision_3d import (
     segment_solids,
 )
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
-from eprjphys.solvers.thermal_3d_mesh_voxel import (
+from eprjphys.solvers.thermal_3d_voxel import (
+    DEFAULT_MAX_SOLID_VOXELS,
+    AirGapSpec,
     Solid3DThermalSpec,
+    SolidHeatPatch,
     SolidMaterialProps,
-    TimInterfaceSpec,
+    ThermalInterfaceSpec,
+    ThermalSolid3DSpec,
 )
 from eprjphys.solvers.thermal_25d import (
     CachedThermalModel,
@@ -1961,14 +1965,153 @@ def _trial_copper_fill(board, grid, layer_names, xx, yy, dx):
     return compute_board_thermal_copper_fill(board, layer_names, xx, yy, dx, dx)
 
 
+def _coerce_material_override(raw: SolidMaterialProps | Mapping[str, Any]) -> SolidMaterialProps:
+    if isinstance(raw, SolidMaterialProps):
+        return raw
+    return SolidMaterialProps(
+        name=str(raw.get("name", "custom")),
+        k_w_per_mk=float(raw["k_w_per_mk"]),
+        k_xy_w_per_mk=(
+            float(raw["k_xy_w_per_mk"]) if raw.get("k_xy_w_per_mk") is not None else None
+        ),
+        k_z_w_per_mk=(
+            float(raw["k_z_w_per_mk"]) if raw.get("k_z_w_per_mk") is not None else None
+        ),
+        rho_cp_j_per_m3k=float(raw.get("rho_cp_j_per_m3k", 2.4e6)),
+        emissivity=float(raw.get("emissivity", 0.85)),
+        is_die=bool(raw.get("is_die", False)),
+    )
+
+
+def _coerce_interface_input(raw: Any) -> ThermalInterfaceSpec:
+    if raw is None:
+        return ThermalInterfaceSpec()
+    if isinstance(raw, ThermalInterfaceSpec):
+        return raw
+    if isinstance(raw, Mapping):
+        return ThermalInterfaceSpec.from_mm(
+            thickness_mm=float(raw.get("thickness_mm", 0.0)),
+            k_w_per_mk=float(raw.get("k_w_per_mk", 3.0)),
+            contact_resistance_k_per_w=float(raw.get("contact_resistance_k_per_w", 0.0)),
+            contact_resistance_m2k_per_w=float(raw.get("contact_resistance_m2k_per_w", 0.0)),
+        )
+    return ThermalInterfaceSpec.from_mm(
+        thickness_mm=float(getattr(raw, "thickness_mm", 0.0)),
+        k_w_per_mk=float(getattr(raw, "k_w_per_mk", 3.0)),
+        contact_resistance_k_per_w=float(getattr(raw, "contact_resistance_k_per_w", 0.0)),
+        contact_resistance_m2k_per_w=float(getattr(raw, "contact_resistance_m2k_per_w", 0.0)),
+    )
+
+
+def _parse_solids_3d(raw_solids: Any) -> tuple[ThermalSolid3DSpec, ...]:
+    if not raw_solids:
+        return ()
+    out: list[ThermalSolid3DSpec] = []
+    for item in raw_solids:
+        if isinstance(item, ThermalSolid3DSpec):
+            out.append(item)
+            continue
+        if not isinstance(item, Mapping):
+            raise ValueError("solids_3d 条目必须为对象。")
+        box = tuple(float(v) for v in item["box_mm"])
+        if len(box) != 6:
+            raise ValueError("solids_3d.box_mm 必须包含 6 个数值。")
+        vs = item.get("voxel_size_mm")
+        if isinstance(vs, (list, tuple)):
+            voxel_size: float | tuple[float, float, float] | None = (
+                float(vs[0]),
+                float(vs[1]),
+                float(vs[2]),
+            )
+        elif vs is not None:
+            voxel_size = float(vs)
+        else:
+            voxel_size = None
+        patches = tuple(
+            p
+            if isinstance(p, SolidHeatPatch)
+            else SolidHeatPatch(
+                name=str(p.get("name", f"patch_{p_i}")),
+                box_mm=tuple(float(v) for v in p["box_mm"]),  # type: ignore[arg-type]
+                power_w=float(p["power_w"]),
+            )
+            for p_i, p in enumerate(item.get("heat_patches") or ())
+        )
+        out.append(
+            ThermalSolid3DSpec(
+                name=str(item["name"]),
+                box_mm=box,  # type: ignore[arg-type]
+                k_w_per_mk=float(item.get("k_w_per_mk", 205.0)),
+                k_xy_w_per_mk=(
+                    float(item["k_xy_w_per_mk"])
+                    if item.get("k_xy_w_per_mk") is not None
+                    else None
+                ),
+                k_z_w_per_mk=(
+                    float(item["k_z_w_per_mk"])
+                    if item.get("k_z_w_per_mk") is not None
+                    else None
+                ),
+                rho_cp_j_per_m3k=float(item.get("rho_cp_j_per_m3k", 2.43e6)),
+                emissivity=float(item.get("emissivity", 0.85)),
+                voxel_size_mm=voxel_size,
+                amr_levels=int(item.get("amr_levels", 0)),
+                max_voxels=(
+                    int(item["max_voxels"]) if item.get("max_voxels") is not None else None
+                ),
+                attach_layer=item.get("attach_layer"),
+                attach_junctions=tuple(str(r) for r in (item.get("attach_junctions") or ())),
+                interface=_coerce_interface_input(item.get("interface")),
+                h_conv_w_per_m2k=(
+                    float(item["h_conv_w_per_m2k"])
+                    if item.get("h_conv_w_per_m2k") is not None
+                    else None
+                ),
+                adiabatic_faces=frozenset(item.get("adiabatic_faces") or ()),
+                fixed_temp_faces={
+                    str(k): float(v) for k, v in (item.get("fixed_temp_faces") or {}).items()
+                },
+                heat_patches=patches,
+                contact_z_tolerance_mm=float(
+                    item.get("contact_z_tolerance_mm", item.get("contact_tol_mm", 0.25))
+                ),
+            )
+        )
+    return tuple(out)
+
+
+def _parse_air_gaps(raw_gaps: Any) -> tuple[AirGapSpec, ...]:
+    if not raw_gaps:
+        return ()
+    out: list[AirGapSpec] = []
+    for item in raw_gaps:
+        if isinstance(item, AirGapSpec):
+            out.append(item)
+            continue
+        if not isinstance(item, Mapping):
+            raise ValueError("air_gaps 条目必须为对象。")
+        out.append(
+            AirGapSpec(
+                solid_a=str(item["solid_a"]),
+                solid_b=str(item["solid_b"]),
+                max_gap_mm=float(item.get("max_gap_mm", 5.0)),
+                k_air_w_per_mk=float(item.get("k_air_w_per_mk", 0.0262)),
+                emissivity_a=float(item.get("emissivity_a", 0.85)),
+                emissivity_b=float(item.get("emissivity_b", 0.85)),
+                include_radiation=bool(item.get("include_radiation", True)),
+            )
+        )
+    return tuple(out)
+
+
 def prepare_thermal_3d_solids(
     board: Any,
     *,
     step_source: Path | str | bytes | None = None,
     obj_source: Path | str | bytes | None = None,
     solids: list[Solid3D] | None = None,
-    material_overrides: Mapping[str, SolidMaterialProps] | None = None,
-    tim: TimInterfaceSpec | None = None,
+    material_overrides: Mapping[str, SolidMaterialProps | Mapping[str, Any]] | None = None,
+    tim: ThermalInterfaceSpec | Mapping[str, Any] | None = None,
     die_solid_names: tuple[str, ...] = (),
     identify_board: bool = True,
 ) -> tuple[list[Solid3DThermalSpec], dict[str, list[Solid3D]], BoardSurface3D | None, list[str]]:
@@ -2002,8 +2145,12 @@ def prepare_thermal_3d_solids(
     anchors = anchors_from_board(board)
     mapped, unmapped = attribute_solids(component_solids, anchors, board_surface)
 
-    overrides = dict(material_overrides) if material_overrides else {}
-    eff_tim = tim if tim is not None else TimInterfaceSpec()
+    overrides = (
+        {str(k): _coerce_material_override(v) for k, v in material_overrides.items()}
+        if material_overrides
+        else {}
+    )
+    eff_tim = _coerce_interface_input(tim)
     specs: list[Solid3DThermalSpec] = []
     for refdes in sorted(mapped):
         ref_solids = tuple(mapped[refdes])
@@ -2104,17 +2251,31 @@ def _build_trial_model(board, data, grid, materials, sources, ambient):
                 board_area_frac.sum() * (dx * 0.001) ** 2 / edge_perim_m.sum()
             ),
         )
+    solids_3d = _parse_solids_3d(data.get("solids_3d"))
+    air_gaps = _parse_air_gaps(data.get("air_gaps"))
+    max_solid_voxels = int(data.get("max_solid_voxels") or DEFAULT_MAX_SOLID_VOXELS)
     solid_3d_specs = data.get("solid_3d_specs", ())
     board_surface_3d = data.get("board_surface_3d")
+    prep_warnings: list[str] = []
     if not solid_3d_specs and (data.get("step_path") or data.get("obj_path")):
-        solid_3d_specs, _mapped, board_surface_3d, _w = prepare_thermal_3d_solids(
+        solid_3d_specs, _mapped, board_surface_3d, prep_warnings = prepare_thermal_3d_solids(
             board,
             step_source=data.get("step_path"),
             obj_source=data.get("obj_path"),
             material_overrides=data.get("solid_3d_material_overrides"),
             tim=data.get("solid_3d_tim"),
         )
-    return CachedThermalModel.from_specs(
+    has_parametric_hs = any(
+        s.heatsink_fin_height_mm is not None or s.heatsink_fin_density_per_cm is not None
+        for s in sources
+    )
+    if solids_3d or solid_3d_specs or has_parametric_hs:
+        _check_thermal_workspace(
+            len(xx) * len(yy) * len(layer_names) + max_solid_voxels,
+            dx,
+            data.get("copper", True),
+        )
+    model = CachedThermalModel.from_specs(
         layers=layers,
         x_coords_mm=xx,
         y_coords_mm=yy,
@@ -2129,10 +2290,16 @@ def _build_trial_model(board, data, grid, materials, sources, ambient):
         board_area_fraction=board_area_frac,
         edge_perimeter_m=edge_perim_m if edges else None,
         board_sinks=board_sinks,
+        solids_3d=solids_3d,
+        air_gaps=air_gaps,
+        max_solid_voxels=max_solid_voxels,
         solid_3d_specs=solid_3d_specs,
         board_surface_3d=board_surface_3d,
         chassis_contacts=chassis_contacts,
     )
+    if prep_warnings:
+        model.solid_3d_warnings = tuple(prep_warnings) + tuple(model.solid_3d_warnings)
+    return model
 
 
 def _trial_heat_sources(board, devices, raw, metadata):
@@ -2150,6 +2317,7 @@ def _trial_heat_sources(board, devices, raw, metadata):
                 for k in (
                     "theta_jb_c_per_w", "theta_jc_c_per_w", "theta_ja_c_per_w",
                     "tj_max_c", "heatsink_rth_c_per_w",
+                    "heatsink_fin_height_mm", "heatsink_fin_density_per_cm",
                 )
             ):
                 raise ValueError("仅校核板温时焊盘入板功率不可叠加结温热阻、结温限制或散热器")
@@ -2172,7 +2340,11 @@ def _trial_heat_sources(board, devices, raw, metadata):
                 (dev.theta_jb_c_per_w, dev.theta_jc_c_per_w)
                 if manual else (info["theta_jb"], info["theta_jc"])
             )
-        elif dev.heatsink_rth_c_per_w is not None:
+        elif (
+            dev.heatsink_rth_c_per_w is not None
+            or item.get("heatsink_fin_height_mm") is not None
+            or item.get("heatsink_fin_density_per_cm") is not None
+        ):
             raise ValueError(f"{ref} 须提供 θJB 与 θJC 才能计算顶部散热器")
         else:
             kinds[ref] = "component_area"
@@ -2202,6 +2374,13 @@ def _trial_heat_sources(board, devices, raw, metadata):
             raise ValueError(f"{ref} 热源与 PCB 区域无重叠，请检查器件位置和外形尺寸")
         areas[ref] = float(contact.area)
         jb, jc = legs.get(ref, (None, None))
+        raw_item = raw[ref]
+        hs_fp = raw_item.get("heatsink_footprint_mm")
+        hs_fp_tuple = (
+            (float(hs_fp[0]), float(hs_fp[1]))
+            if isinstance(hs_fp, (list, tuple)) and len(hs_fp) == 2
+            else None
+        )
         sources[i] = replace(
             source,
             contact_wkb_hex=contact.wkb_hex,
@@ -2211,6 +2390,44 @@ def _trial_heat_sources(board, devices, raw, metadata):
             theta_ja_c_per_w=None,
             tj_max_c=None if kind == "pad_flux" else by_ref[ref].tj_max_c,
             heatsink_rth_c_per_w=by_ref[ref].heatsink_rth_c_per_w,
+            heatsink_fin_height_mm=(
+                float(raw_item["heatsink_fin_height_mm"])
+                if raw_item.get("heatsink_fin_height_mm") is not None
+                else source.heatsink_fin_height_mm
+            ),
+            heatsink_fin_density_per_cm=(
+                float(raw_item["heatsink_fin_density_per_cm"])
+                if raw_item.get("heatsink_fin_density_per_cm") is not None
+                else source.heatsink_fin_density_per_cm
+            ),
+            heatsink_conductivity_w_per_mk=(
+                float(raw_item["heatsink_conductivity_w_per_mk"])
+                if raw_item.get("heatsink_conductivity_w_per_mk") is not None
+                else source.heatsink_conductivity_w_per_mk
+            ),
+            heatsink_base_thickness_mm=(
+                float(raw_item["heatsink_base_thickness_mm"])
+                if raw_item.get("heatsink_base_thickness_mm") is not None
+                else source.heatsink_base_thickness_mm
+            ),
+            heatsink_fin_thickness_mm=(
+                float(raw_item["heatsink_fin_thickness_mm"])
+                if raw_item.get("heatsink_fin_thickness_mm") is not None
+                else source.heatsink_fin_thickness_mm
+            ),
+            heatsink_footprint_mm=(
+                hs_fp_tuple if hs_fp_tuple is not None else source.heatsink_footprint_mm
+            ),
+            heatsink_h_conv_w_per_m2k=(
+                float(raw_item["heatsink_h_conv_w_per_m2k"])
+                if raw_item.get("heatsink_h_conv_w_per_m2k") is not None
+                else source.heatsink_h_conv_w_per_m2k
+            ),
+            heatsink_rho_cp_j_per_m3k=(
+                float(raw_item["heatsink_rho_cp_j_per_m3k"])
+                if raw_item.get("heatsink_rho_cp_j_per_m3k") is not None
+                else source.heatsink_rho_cp_j_per_m3k
+            ),
             jesd51_footprint_coupling=kind == "package_2r",
             epad_region=source.epad_region if kind == "package_2r" else None,
             package_family=by_ref[ref].package_family or metadata.get(ref, {}).get("family"),
@@ -2540,7 +2757,9 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
     source_map = {s.name: s for s in sources}
     rows = []
     for device in result.device_results:
-        source = source_map[device.refdes]
+        source = source_map.get(device.refdes)
+        if source is None:
+            continue
         c_info = comp_meta_by_ref.get(device.refdes, {})
         role = c_info.get("role", "ic")
         is_passive = role in _PASSIVE_ROLES
@@ -2676,6 +2895,41 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                 temp_c=np.round(temp.ravel(), 4).tolist(),
             )
         )
+    solid_results_payload = {
+        s_name: dict(
+            name=s_res.name,
+            refdes=s_res.refdes or None,
+            voxel_count=int(s_res.voxel_count),
+            peak_temp_c=float(s_res.peak_temp_c),
+            mean_temp_c=float(s_res.mean_temp_c),
+            min_temp_c=float(s_res.min_temp_c),
+            total_volume_m3=float(s_res.total_volume_m3),
+            heat_capacity_j_per_k=float(s_res.heat_capacity_j_per_k),
+            power_in_w=float(s_res.power_in_w),
+            convection_heat_w=float(s_res.convection_heat_w),
+            radiation_heat_w=float(s_res.radiation_heat_w),
+            fixed_bc_heat_w=float(s_res.fixed_bc_heat_w),
+            surface_area_scale=float(s_res.surface_area_scale),
+            die_peak_temp_c=(
+                float(s_res.die_peak_temp_c) if s_res.die_peak_temp_c is not None else None
+            ),
+            pcb_contact_temp_c=(
+                float(s_res.pcb_contact_temp_c) if s_res.pcb_contact_temp_c is not None else None
+            ),
+            pcb_contact_area_mm2=float(s_res.pcb_contact_area_mm2),
+            exterior_area_mm2=float(s_res.exterior_area_mm2),
+            heat_to_board_w=float(s_res.heat_to_board_w),
+            heat_to_ambient_w=float(s_res.heat_to_ambient_w),
+            solid_names=list(s_res.solid_names),
+            warnings=list(s_res.warnings),
+        )
+        for s_name, s_res in result.solid_results.items()
+    }
+    solid_patch_power_w = math.fsum(
+        float(s_res.power_in_w)
+        for s_res in result.solid_results.values()
+        if not s_res.refdes
+    )
     out_payload = dict(
         devices=rows,
         fields=fields,
@@ -2715,7 +2969,7 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         return_net=result.return_net,
         ground_return_estimated=bool(result.return_notes),
         return_notes=list(result.return_notes),
-        total_thermal_power_w=device_power_w + joule_power_w,
+        total_thermal_power_w=device_power_w + joule_power_w + solid_patch_power_w,
         drop_mv=drop_mv,
         stage="full" if (resistance or tr_res is not None) else "temperature",
         thermal_stage="full" if (resistance or tr_res is not None) else "temperature",
@@ -2738,6 +2992,11 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         clamp_total_heat_w=float(sum(result.clamp_heat_w)),
         radiation_sink_temp_c=radiation_sink_temp_c,
         top_package_heat_w=result.top_package_heat_w,
+        solid_results=solid_results_payload,
+        solid_convection_heat_w=float(result.solid_convection_heat_w),
+        solid_radiation_heat_w=float(result.solid_radiation_heat_w),
+        solid_fixed_bc_heat_w=float(result.solid_fixed_bc_heat_w),
+        solid_3d_warnings=list(result.solid_3d_warnings),
         heat_balance_error_w=result.heat_balance_error_w,
         heat_balance_ok=heat_balance_ok,
         heat_balance_relative_error=(

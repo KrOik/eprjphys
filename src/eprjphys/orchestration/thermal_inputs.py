@@ -73,6 +73,52 @@ def thermal_options(
         trial["transient"] = tr_model.model_dump(mode="json", exclude_none=True)
     elif "transient" in trial and trial["transient"] is None:
         trial.pop("transient", None)
+    if trial.get("solids_3d") is not None:
+        from eprjphys.orchestration.thermal_schemas import ThermalSolid3DInput
+
+        raw_solids = trial["solids_3d"]
+        if not isinstance(raw_solids, list):
+            raise ValueError("solids_3d 必须为列表。")
+        trial["solids_3d"] = [
+            ThermalSolid3DInput.model_validate(item).model_dump(mode="json", exclude_none=True)
+            for item in raw_solids
+        ]
+    if trial.get("air_gaps") is not None:
+        from eprjphys.orchestration.thermal_schemas import AirGapInput
+
+        raw_gaps = trial["air_gaps"]
+        if not isinstance(raw_gaps, list):
+            raise ValueError("air_gaps 必须为列表。")
+        trial["air_gaps"] = [
+            AirGapInput.model_validate(item).model_dump(mode="json", exclude_none=True)
+            for item in raw_gaps
+        ]
+    if trial.get("solid_3d_material_overrides") is not None:
+        from eprjphys.orchestration.thermal_schemas import SolidMaterialOverrideInput
+
+        raw_ov = trial["solid_3d_material_overrides"]
+        if not isinstance(raw_ov, Mapping):
+            raise ValueError("solid_3d_material_overrides 必须为对象。")
+        trial["solid_3d_material_overrides"] = {
+            str(k): SolidMaterialOverrideInput.model_validate(v).model_dump(
+                mode="json", exclude_none=True
+            )
+            for k, v in raw_ov.items()
+        }
+    if trial.get("solid_3d_tim") is not None:
+        from eprjphys.orchestration.thermal_schemas import ThermalInterfaceInput
+
+        trial["solid_3d_tim"] = ThermalInterfaceInput.model_validate(
+            trial["solid_3d_tim"]
+        ).model_dump(mode="json", exclude_none=True)
+    if trial.get("max_solid_voxels") is not None:
+        mv = trial["max_solid_voxels"]
+        if isinstance(mv, bool) or not isinstance(mv, int) or mv < 1 or mv > 200000:
+            raise ValueError("max_solid_voxels 必须为 1..200000 的整数。")
+    for path_key in ("step_path", "obj_path"):
+        if path_key in trial and trial[path_key] is not None:
+            pv = str(trial[path_key]).strip()
+            trial[path_key] = pv or None
     if "airflow" not in trial and trial.get("airflow_m_per_s") is not None:
         trial["airflow"] = trial.pop("airflow_m_per_s")
     if "joule" in trial and not isinstance(trial["joule"], bool):
