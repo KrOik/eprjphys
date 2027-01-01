@@ -92,7 +92,7 @@ from eprjphys.vcs.semantic_diff_render import (  # noqa: F401
 )
 from eprjphys.vcs.semantic_diff_schematic import compute_schematic_diff  # noqa: F401
 from eprjphys.vcs.semantic_diff_snapshot import (
-    _load_snapshot_from_path,
+    load_optional_schematic_snapshot,
     snapshot_from_board_geometry,
 )
 
@@ -111,6 +111,20 @@ __all__ = [
 
 _GEOM_KINDS: tuple[str, ...] = ("traces", "vias", "pads", "pours", "keepouts")
 
+
+
+def _load_snapshot_from_path(path: str | Path) -> dict[str, Any]:
+    target = Path(path)
+    try:
+        from eprjphys.vcs.archive import extract_board_snapshot
+
+        return extract_board_snapshot(target)
+    except ImportError:
+        from eprjphys.adapters import load_board
+
+        board = load_board(target)
+        sch_dict = load_optional_schematic_snapshot(target, board=board)
+        return snapshot_from_board_geometry(board, source_path=str(target), schematic=sch_dict)
 
 def compute_semantic_diff_from_files(
     base_path: str | Path,
