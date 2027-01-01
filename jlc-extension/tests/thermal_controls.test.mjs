@@ -540,10 +540,12 @@ describe('thermal transient mode, waveforms, and scrubber', () => {
 
       const jouleCb = find('#thJoule');
       expect(jouleCb).toBeTruthy();
-      const curInput = find('#thCurrent');
-      if (curInput) curInput.value = '5';
       jouleCb.checked = true;
       jouleCb.dispatchEvent(new window.Event('change', { bubbles: true }));
+      const curInput = find('[data-rail-current="VCC"]');
+      expect(curInput).toBeTruthy();
+      curInput.value = '5';
+      curInput.dispatchEvent(new window.Event('change', { bubbles: true }));
 
       // Switch to transient mode and apply cooldown preset
       find('#thMode').value = 'transient';
@@ -1031,14 +1033,15 @@ describe('thermal result context and race cancellation', () => {
     expect(find('#thForcedH').textContent).toContain('30.0');
     find('#thBaseline').click();
 
-    find('#thLoopGnd').click();
-    editChange('#thCurrent', '0.6');
+    find('[data-rail-gnd="+5V"]').click();
+    editChange('[data-rail-current="+5V"]', '0.6');
     find('#thJoule').click();
     selectRail('3V3');
     find('#thJoule').click();
+    find('[data-rail-gnd="3V3"]').click();
     expect(calls).toHaveLength(2);
-    expect(find('#thNet').textContent).toBe('3V3');
-    expect(find('#thCurrent').value).toBe('0.1');
+    expect(find('[data-rail-enable="3V3"]').checked).toBe(true);
+    expect(find('[data-rail-current="3V3"]').value).toBe('0.1');
     expect(find('#thMetrics').textContent).toContain('上次结果 · 待重算');
     expect(find('#thDrop').textContent).toBe('上次结果 · +5V · 压降 2.200 mV · 焦耳热 0.400 mW');
     expect(find('#thBalance').textContent).toContain('+5V · 0.3 A · 含地回流');
