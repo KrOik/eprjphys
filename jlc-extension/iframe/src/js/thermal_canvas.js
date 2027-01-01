@@ -17,9 +17,22 @@
     let cachedCanvasRect = null, cachedBadgeRects = [];
     let lastTipSig = '', tipWidth = 0, tipHeight = 0, lastTipLeft = null, lastTipTop = null;
     let lastCursor = '';
+    let probeReadoutDirty = true;
+    let lastViewportW = 0, lastViewportH = 0;
+
+    function markProbeReadoutDirty() {
+      probeReadoutDirty = true;
+    }
 
     function invalidateCanvasRect() {
       cachedCanvasRect = null;
+    }
+
+    function handleWindowResize() {
+      invalidateCanvasRect();
+      if (sectionDrawer && sectionDrawer.isOpen()) {
+        sectionDrawer.draw();
+      }
     }
 
     function hideTooltip() {
@@ -36,6 +49,7 @@
           defaultOpacity: getDefaultOpacity,
           onChange: () => {
             syncScaleRange();
+            markProbeReadoutDirty();
             paintPointer(externalHoverTemp !== null && Number.isFinite(externalHoverTemp) ? externalHoverTemp : NaN);
             draw();
           },
@@ -264,7 +278,7 @@
           onRemovePin: (id) => {
             if (engine && typeof engine.removeProbePin === 'function') {
               engine.removeProbePin(id);
-              syncThermalProbeReadout();
+              markProbeReadoutDirty();
               redraw();
             }
           },
@@ -419,6 +433,9 @@
       const cw = Math.floor(rect.width || canvas.clientWidth || 0);
       const ch = Math.floor(rect.height || canvas.clientHeight || 0);
       if (cw < 10 || ch < 10) return;
+      const viewportResized = cw !== lastViewportW || ch !== lastViewportH;
+      lastViewportW = cw;
+      lastViewportH = ch;
 
       if (typeof state !== 'undefined' && state?.edaLayerColors) {
         engine.setLayerColors(state.edaLayerColors);
@@ -475,7 +492,12 @@
         target: null,
         viewOptions,
       });
-      syncThermalProbeReadout();
+      if (probeReadoutDirty) {
+        probeReadoutDirty = false;
+        syncThermalProbeReadout();
+      } else if (viewportResized && sectionDrawer && sectionDrawer.isOpen()) {
+        sectionDrawer.draw();
+      }
       if (!rendered || !scene) {
         hits = [];
         return;
@@ -656,7 +678,7 @@
       hideTooltip();
       const clearedCursor = Boolean(engine && typeof engine.setProbeCursor === 'function' && engine.setProbeCursor(null));
       if (clearedCursor) {
-        syncThermalProbeReadout();
+        markProbeReadoutDirty();
         redraw();
       }
       const readout = $('thReadout');
@@ -678,7 +700,7 @@
       if (!isVisible()) return;
       if (action === 'toggle_probe') {
         if (typeof syncProbeUiState === 'function') syncProbeUiState(engine);
-        syncThermalProbeReadout();
+        markProbeReadoutDirty();
         redraw();
         return;
       }
@@ -686,7 +708,7 @@
         if ($('thTip')) $('thTip').hidden = true;
         if (engine && typeof engine.hasProbe === 'function' && engine.hasProbe()) {
           engine.clearProbe();
-          syncThermalProbeReadout();
+          markProbeReadoutDirty();
           if ($('thReadout')) $('thReadout').textContent = IDLE_HINT;
           redraw();
         } else if (engine && typeof engine.isProbeMode === 'function' && engine.isProbeMode()) {
@@ -749,7 +771,7 @@
       }
       if (typeof disposeViewport === 'function') disposeViewport();
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-        window.removeEventListener('resize', invalidateCanvasRect);
+        window.removeEventListener('resize', handleWindowResize);
         window.removeEventListener('scroll', invalidateCanvasRect, { capture: true });
         window.removeEventListener('pagehide', dispose);
       }
@@ -775,7 +797,7 @@
         const val = field && onBoard ? sampleBoardTemp(resolved.xMm, resolved.yMm) : NaN;
         paintPointer(val);
         if (engine.hasProbe()) {
-          syncThermalProbeReadout();
+          markProbeReadoutDirty();
         } else {
           const readout = $('thReadout');
           if (readout) {
@@ -879,7 +901,7 @@
 
     canvas.addEventListener('mouseenter', invalidateCanvasRect);
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-      window.addEventListener('resize', invalidateCanvasRect, { passive: true });
+      window.addEventListener('resize', handleWindowResize, { passive: true });
       window.addEventListener('scroll', invalidateCanvasRect, { passive: true, capture: true });
     }
 
@@ -914,7 +936,7 @@
         const [px, py] = point(ev);
         const resolved = engine.resolveProbePoint(px, py);
         engine.setProbePoint(resolved.xMm, resolved.yMm, resolved);
-        syncThermalProbeReadout();
+        markProbeReadoutDirty();
         redraw();
         return;
       }
@@ -944,7 +966,7 @@
         if (!engine || typeof engine.toggleProbeMode !== 'function') return;
         engine.toggleProbeMode();
         if (typeof syncProbeUiState === 'function') syncProbeUiState(engine);
-        if (!engine.isProbeMode()) syncThermalProbeReadout();
+        if (!engine.isProbeMode()) markProbeReadoutDirty();
         redraw();
       };
     }
@@ -954,8 +976,9 @@
         const ps = engine.getProbeState();
         if (ps.a) engine.addProbePin(ps.a.xMm, ps.a.yMm, ps.a);
         if (ps.b) engine.addProbePin(ps.b.xMm, ps.b.yMm, ps.b);
-        if (sectionDrawer && !sectionDrawer.isOpen()) sectionDrawer.setOpen(true);
+        probeReadoutDirty = false;
         syncThermalProbeReadout();
+        if (sectionDrawer && !sectionDrawer.isOpen()) sectionDrawer.setOpen(true);
         redraw();
       };
     }
@@ -978,7 +1001,7 @@
     if ($('btnThProbeClear')) {
       $('btnThProbeClear').onclick = () => {
         if (engine && typeof engine.clearProbe === 'function') engine.clearProbe();
-        syncThermalProbeReadout();
+        markProbeReadoutDirty();
         if ($('thReadout')) $('thReadout').textContent = IDLE_HINT;
         redraw();
       };
@@ -986,10 +1009,17 @@
     if ($('thContours')) $('thContours').onchange = redraw;
     if ($('thTraces')) $('thTraces').onchange = () => {
       syncScaleRange();
+      markProbeReadoutDirty();
       redraw();
     };
     if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
-      offTheme = Bus.on('theme', redraw);
+      offTheme = Bus.on('theme', () => {
+        if (sectionDrawer && typeof sectionDrawer.invalidateTheme === 'function') {
+          sectionDrawer.invalidateTheme();
+        }
+        markProbeReadoutDirty();
+        redraw();
+      });
     }
 
     return {
@@ -1059,12 +1089,6 @@
           cachedHm = null;
           cachedHmField = null;
         }
-        if (boardChanged || !field) {
-          if (engine && typeof engine.clearProbe === 'function') {
-            engine.clearProbe();
-          }
-          syncThermalProbeReadout();
-        }
         const scaleEl = $('thScale');
         if (scaleEl) {
           scaleEl.hidden = !field;
@@ -1075,6 +1099,15 @@
         }
         if (field) {
           syncScaleRange();
+        }
+        if (boardChanged || !field) {
+          if (engine && typeof engine.clearProbe === 'function') {
+            engine.clearProbe();
+          }
+          probeReadoutDirty = false;
+          syncThermalProbeReadout();
+        } else {
+          markProbeReadoutDirty();
         }
         if (moveFrame) {
           cancelAnimationFrame(moveFrame);
