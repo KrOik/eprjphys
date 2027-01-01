@@ -1795,7 +1795,7 @@ def _working_revision(
     if not repo_root:
         return rev
     with contextlib.suppress(Exception):
-        from .vcs_helpers import _vcs_validate_repo_root
+        from .repo_root_guard import _vcs_validate_repo_root
 
         validated_root = _vcs_validate_repo_root(repo_root, allowed_roots=allowed_roots)
         repo = HardwareRepo(validated_root)
