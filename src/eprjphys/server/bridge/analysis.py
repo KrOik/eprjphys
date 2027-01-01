@@ -16,6 +16,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import asdict, replace
 from dataclasses import fields as dataclass_fields
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import eprjphys.pipeline as _pipeline
@@ -189,6 +190,9 @@ def _parse_device_thermal_overrides_from_req(
             "theta_ja_c_per_w",
             "theta_jb_c_per_w",
             "theta_jc_c_per_w",
+            "theta_jc_bottom_c_per_w",
+            "psi_jt_c_per_w",
+            "psi_jb_c_per_w",
             "heatsink_rth_c_per_w",
             "tj_max_c",
         ):
@@ -223,6 +227,33 @@ def _parse_device_thermal_overrides_from_req(
                 _parse_finite_float(fp[0], f"device_thermal_overrides.{ref}.w", min_val=0.001),
                 _parse_finite_float(fp[1], f"device_thermal_overrides.{ref}.h", min_val=0.001),
             ]
+        if "interconnect_mode" in spec and spec["interconnect_mode"] is not None:
+            ic_mode = spec["interconnect_mode"]
+            if ic_mode not in ("auto", "legacy_2r"):
+                raise BridgeValidationError(
+                    f"Parameter 'device_thermal_overrides.{ref}.interconnect_mode' must be 'auto' or 'legacy_2r'."
+                )
+            row["interconnect_mode"] = ic_mode
+        if "interconnect" in spec and spec["interconnect"] is not None:
+            raw_ic = spec["interconnect"]
+            if not isinstance(raw_ic, Mapping):
+                raise BridgeValidationError(
+                    f"Parameter 'device_thermal_overrides.{ref}.interconnect' must be an object."
+                )
+            from pydantic import ValidationError as _PydanticValidationError
+
+            from eprjphys.orchestration.thermal_schemas import InterconnectConfigInput
+
+            try:
+                ic_clean = InterconnectConfigInput.model_validate(dict(raw_ic)).model_dump(
+                    mode="json", exclude_none=True
+                )
+            except _PydanticValidationError as exc:
+                raise BridgeValidationError(
+                    f"Parameter 'device_thermal_overrides.{ref}.interconnect' is invalid: {exc}"
+                ) from exc
+            if ic_clean:
+                row["interconnect"] = ic_clean
         if "pad_heat_only" in spec and spec["pad_heat_only"] is not None:
             if not isinstance(spec["pad_heat_only"], bool):
                 raise BridgeValidationError(
@@ -272,16 +303,22 @@ def _canonical_thermal_cache_context(
             "theta_ja_c_per_w",
             "theta_jb_c_per_w",
             "theta_jc_c_per_w",
+            "theta_jc_bottom_c_per_w",
+            "psi_jt_c_per_w",
+            "psi_jb_c_per_w",
             "heatsink_rth_c_per_w",
             "tj_max_c",
         ):
             val = getattr(d, fk, None)
             if val is not None:
                 row[fk] = round(float(val), 6)
-        for sk in ("package_family", "layer", "thermal_source"):
+        for sk in ("package_family", "layer", "thermal_source", "interconnect_mode"):
             sval = getattr(d, sk, None)
             if isinstance(sval, str) and sval.strip():
                 row[sk] = sval.strip()
+        ic_val = getattr(d, "interconnect", None)
+        if isinstance(ic_val, Mapping) and ic_val:
+            row["interconnect"] = dict(ic_val)
         if d.footprint_size_mm is not None and len(d.footprint_size_mm) == 2:
             row["footprint_size_mm"] = [
                 round(float(d.footprint_size_mm[0]), 4),
@@ -1784,6 +1821,7 @@ def _working_revision(
     board_path: str | None,
     *,
     canonical_sha256: str | None = None,
+    allowed_roots: Sequence[Path | str] | None = None,
 ) -> dict[str, Any]:
     """Best-effort `{kind: working, sha: HEAD, dirty}` for a working-copy board.
 
@@ -1793,7 +1831,10 @@ def _working_revision(
     if not repo_root:
         return rev
     with contextlib.suppress(Exception):
-        repo = HardwareRepo(repo_root)
+        from .repo_root_guard import _vcs_validate_repo_root
+
+        validated_root = _vcs_validate_repo_root(repo_root, allowed_roots=allowed_roots)
+        repo = HardwareRepo(validated_root)
         if not repo.is_initialized():
             return rev
         head: dict[str, Any] | None = None

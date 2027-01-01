@@ -500,3 +500,214 @@ def test_run_ampacity_screen_and_cli_byte_compat_and_pulse_flags(
     cli_i2t_doc = json.loads(capsys.readouterr().out)
     assert cli_i2t_doc["pulse_screening"]["worst_regime"] == "melt_risk"
     assert "coupled_transient" not in cli_i2t_doc["paths"][0]["pulse_heating"]
+
+
+# ---------------------------------------------------------------------------
+# 5. Repetitive pulse trains, initial state continuity, and copper fusion physics
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.analytical
+def test_pulse_train_waveform_constructor_and_validation() -> None:
+    wf_per = PulseWaveform.pulse_train(30.0, 1.0e-3, period_s=10.0e-3, n_pulses=50)
+    wf_dc = PulseWaveform.pulse_train(30.0, 1.0e-3, duty_cycle=0.1, n_pulses=50)
+
+    assert wf_per.kind == "pulse_train"
+    assert wf_per.n_pulses == 50
+    assert wf_per.pulse_width_s == pytest.approx(1.0e-3)
+    assert wf_per.period_s == pytest.approx(10.0e-3)
+    assert wf_dc.period_s == pytest.approx(10.0e-3)
+    assert wf_per.duration_s == pytest.approx(0.5)
+    assert waveform_action_integral_a2s(wf_per) == pytest.approx(50 * 900.0 * 1.0e-3, rel=1.0e-12)
+    assert waveform_action_integral_a2s(wf_dc) == pytest.approx(
+        waveform_action_integral_a2s(wf_per), rel=1.0e-12
+    )
+
+    assert waveform_current_at(wf_per, 0.5e-3) == pytest.approx(30.0)
+    assert waveform_current_at(wf_per, 5.0e-3) == pytest.approx(0.0)
+    assert waveform_current_at(wf_per, 10.5e-3) == pytest.approx(30.0)
+    # 1.5 pulses of I^2*t -> 10 ms + 0.5 ms = 10.5 ms
+    assert waveform_time_to_action_s(wf_per, 1.5 * 0.9) == pytest.approx(10.5e-3, rel=1.0e-9)
+    assert waveform_time_to_action_s(wf_per, 100.0) is None
+
+    with pytest.raises(ValueError, match="pulse_width_s"):
+        PulseWaveform.pulse_train(30.0, 12.0e-3, period_s=10.0e-3, n_pulses=5)
+    with pytest.raises(ValueError, match="n_pulses"):
+        PulseWaveform.pulse_train(30.0, 1.0e-3, period_s=10.0e-3, n_pulses=0)
+    with pytest.raises(ValueError, match="n_pulses"):
+        PulseWaveform.pulse_train(30.0, 1.0e-3, period_s=10.0e-3, n_pulses=True)
+    with pytest.raises(ValueError, match="not both"):
+        PulseWaveform.pulse_train(30.0, 1.0e-3, period_s=10.0e-3, duty_cycle=0.1, n_pulses=5)
+    with pytest.raises(ValueError, match="period_s or duty_cycle"):
+        PulseWaveform.pulse_train(30.0, 1.0e-3, n_pulses=5)
+    with pytest.raises(ValueError, match="duty_cycle"):
+        PulseWaveform.pulse_train(30.0, 1.0e-3, duty_cycle=1.5, n_pulses=5)
+
+
+@pytest.mark.numerical
+def test_pulse_train_30a_ratchets_to_tg_at_pulse_23_and_20a_passes_coupled() -> None:
+    """30 A 100 Hz 50-pulse train flags Tg at pulse 23 (~190.46 C); 20 A train passes (~83.15 C)."""
+    # 30 A, 1 ms on, 10 ms period, 50 pulses on 0.5 mm 1 oz outer trace
+    wf_30a = PulseWaveform.pulse_train(30.0, 1.0e-3, period_s=10.0e-3, n_pulses=50)
+    rep_30a = screen_trace_pulse(0.50, 35.0, wf_30a)
+    assert rep_30a.coupled_transient is not None
+    c30 = rep_30a.coupled_transient
+    assert rep_30a.regime == "tg_exceeded"
+    assert rep_30a.verdict == "fail"
+    assert c30.peak_temp_c == pytest.approx(190.46, rel=0.02)
+    assert c30.pulse_to_tg == 23
+    assert c30.valley_temp_c is not None and c30.valley_temp_c < c30.peak_temp_c
+    assert len(c30.peak_temps_per_pulse_c) == 50
+    assert c30.peak_temps_per_pulse_c[-1] > c30.peak_temps_per_pulse_c[0]
+    assert c30.energy_balance_rel_error < 1.0e-6
+
+    # 20 A, 1 ms on, 10 ms period, 50 pulses on 0.5 mm 1 oz outer trace:
+    # Adiabatic bound is >700 C (fails), but coupled cooling keeps peak near 83.15 C (passes).
+    wf_20a = PulseWaveform.pulse_train(20.0, 1.0e-3, period_s=10.0e-3, n_pulses=50)
+    rep_20a = screen_trace_pulse(0.50, 35.0, wf_20a)
+    assert rep_20a.coupled_transient is not None
+    c20 = rep_20a.coupled_transient
+    assert rep_20a.verdict == "pass"
+    assert rep_20a.regime == "safe"
+    assert c20.peak_temp_c == pytest.approx(83.15, rel=0.02)
+    assert c20.pulse_to_tg is None
+    assert rep_20a.adiabatic.peak_temp_c > 690.0
+    assert rep_20a.adiabatic.verdict == "fail"
+    assert c20.energy_balance_rel_error < 1.0e-6
+
+    # Multi-pulse PWL waveform with off-time cooling also uses coupled verdict when include_coupled=True.
+    pwl_pts: list[tuple[float, float]] = [(0.0, 0.0)]
+    for k in range(10):
+        t0 = k * 10.0e-3
+        pwl_pts.extend(
+            [(t0 + 1.0e-6, 20.0), (t0 + 1.0e-3, 20.0), (t0 + 1.0e-3 + 1.0e-6, 0.0)]
+        )
+        if k < 9:
+            pwl_pts.append(((k + 1) * 10.0e-3, 0.0))
+    pwl_pts.append((0.1, 0.0))
+    wf_pwl = PulseWaveform.piecewise_linear(pwl_pts)
+    rep_pwl = screen_trace_pulse(0.50, 35.0, wf_pwl, include_coupled=True)
+    assert rep_pwl.coupled_transient is not None
+    assert rep_pwl.verdict == rep_pwl.coupled_transient.verdict == "pass"
+    assert rep_pwl.regime == rep_pwl.coupled_transient.regime == "safe"
+
+
+@pytest.mark.numerical
+def test_integrator_initial_temp_vec_carries_thermal_state_and_conserves_energy() -> None:
+    """Chaining _integrate_nonlinear_backward_euler via initial_temp_vec preserves thermal state."""
+    import numpy as np
+    from scipy import sparse
+
+    from eprjphys.solvers.pulse_heating import _integrate_nonlinear_backward_euler
+
+    area_m2 = mm_to_m(0.50) * 35.0e-6
+    cap_vec = np.array([CU_VOLUMETRIC_HEAT_CAPACITY_J_PER_M3K * area_m2, 1.0e-3], dtype=np.float64)
+    g_if = 0.05
+    k_diff = sparse.csc_matrix([[g_if, -g_if], [-g_if, g_if]], dtype=np.float64)
+    k_conv = np.array([0.0, 0.01], dtype=np.float64)
+    cu_mask = np.array([True, False], dtype=bool)
+    cu_areas = np.array([area_m2], dtype=np.float64)
+
+    wf_on = PulseWaveform.rectangular(30.0, 1.0e-3)
+    sim1 = _integrate_nonlinear_backward_euler(
+        cap_vec=cap_vec,
+        k_diff=k_diff,
+        k_conv_diag=k_conv,
+        cu_mask=cu_mask,
+        cu_areas_solved=cu_areas,
+        full_cu_area_m2=area_m2,
+        waveform=wf_on,
+        ambient_temp_c=25.0,
+        tg_temp_c=135.0,
+        melt_temp_c=CU_MELTING_TEMP_C,
+        adiabatic_rise_c=20.0,
+        symmetry_multiplier=1.0,
+    )
+    sim2 = _integrate_nonlinear_backward_euler(
+        cap_vec=cap_vec,
+        k_diff=k_diff,
+        k_conv_diag=k_conv,
+        cu_mask=cu_mask,
+        cu_areas_solved=cu_areas,
+        full_cu_area_m2=area_m2,
+        waveform=wf_on,
+        ambient_temp_c=25.0,
+        tg_temp_c=135.0,
+        melt_temp_c=CU_MELTING_TEMP_C,
+        adiabatic_rise_c=20.0,
+        symmetry_multiplier=1.0,
+        initial_temp_vec=sim1["final_temp_vec"],
+    )
+    assert sim2["peak_temp_c"] > sim1["peak_temp_c"]
+    assert sim1["energy_balance_rel_error"] < 1.0e-6
+    assert sim2["energy_balance_rel_error"] < 1.0e-6
+
+
+@pytest.mark.analytical
+def test_copper_shomate_cp_kt_and_fusion_action_limits() -> None:
+    """NIST Shomate c_p(T), k(T), and CU_VOLUMETRIC_LATENT_HEAT_FUSION_J_PER_M3 match benchmarks."""
+    from eprjphys.solvers.analytical import (
+        copper_fusing_current_a,
+        copper_fusion_action_limits_a2s,
+        copper_melt_complete_action_integral_a2s,
+        copper_melt_onset_action_integral_a2s,
+        copper_specific_heat_j_per_kgk,
+        copper_thermal_conductivity_w_per_mk,
+    )
+
+    assert copper_specific_heat_j_per_kgk(25.0) == pytest.approx(385.08, rel=1.0e-3)
+    assert copper_specific_heat_j_per_kgk(CU_MELTING_TEMP_C) == pytest.approx(523.66, rel=1.0e-3)
+    assert copper_thermal_conductivity_w_per_mk(25.0) == pytest.approx(385.0, rel=1.0e-6)
+    assert copper_thermal_conductivity_w_per_mk(CU_MELTING_TEMP_C) == pytest.approx(330.0, rel=1.0e-6)
+
+    area_m2 = mm_to_m(0.50) * 35.0e-6
+    baseline_i2t = onderdonk_action_integral_a2s(area_m2, CU_MELTING_TEMP_C, temp_initial_c=25.0)
+    assert baseline_i2t == pytest.approx(25.3565, rel=1.0e-3)
+
+    limits = copper_fusion_action_limits_a2s(area_m2, temp_initial_c=25.0)
+    assert limits.melt_onset_action_limit_a2s == pytest.approx(28.0609, rel=0.01)
+    assert limits.melt_complete_action_limit_liquid_rho_a2s == pytest.approx(30.7269, rel=0.01)
+    assert limits.melt_complete_action_limit_avg_rho_a2s == pytest.approx(31.8064, rel=0.01)
+    assert limits.melt_complete_action_limit_solid_rho_a2s == pytest.approx(34.3547, rel=0.01)
+
+    # Strict monotonicity across constant-Cv baseline, Shomate onset, and fusion plateau rho bounds.
+    assert (
+        baseline_i2t
+        < limits.melt_onset_action_limit_a2s
+        < limits.melt_complete_action_limit_liquid_rho_a2s
+        < limits.melt_complete_action_limit_avg_rho_a2s
+        < limits.melt_complete_action_limit_solid_rho_a2s
+    )
+    assert (
+        copper_melt_complete_action_integral_a2s(area_m2, plateau_rho_mode="average")
+        == pytest.approx(limits.melt_complete_action_limit_a2s, rel=1.0e-12)
+    )
+    assert copper_melt_onset_action_integral_a2s(area_m2) == pytest.approx(
+        limits.melt_onset_action_limit_a2s, rel=1.0e-12
+    )
+    assert copper_fusing_current_a(area_m2, 1.0e-3) == pytest.approx(
+        math.sqrt(limits.melt_complete_action_limit_a2s / 1.0e-3), rel=1.0e-12
+    )
+
+    # Verify reported in both AdiabaticPulseResult and CoupledTransientPulseResult dicts.
+    rep = screen_trace_pulse(0.50, 35.0, PulseWaveform.rectangular(30.0, 1.0e-3))
+    assert rep.coupled_transient is not None
+    ad_dict = rep.adiabatic.to_dict()
+    cp_dict = rep.coupled_transient.to_dict()
+    for d in (ad_dict, cp_dict):
+        assert 30.7 <= d["melt_complete_action_limit_a2s"] <= 34.4
+        assert d["melt_onset_action_limit_a2s"] < d["melt_complete_action_limit_a2s"]
+        assert d["melt_onset_fusing_current_a"] < d["melt_complete_fusing_current_a"]
+        assert "solid" in d["fusion_plateau_assumptions"]
+        assert "average" in d["fusion_plateau_assumptions"]
+        assert "liquid" in d["fusion_plateau_assumptions"]
+
+
+@pytest.mark.numerical
+def test_coupled_solver_fusion_plateau_conserves_energy() -> None:
+    """Severe fault pulse crossing copper melt conserves energy through the fusion plateau."""
+    rep = screen_trace_pulse(0.25, 35.0, PulseWaveform.rectangular(60.0, 5.0e-3))
+    assert rep.coupled_transient is not None
+    assert rep.coupled_transient.time_to_melt_s is not None
+    assert rep.coupled_transient.energy_balance_rel_error < 1.0e-6
+
