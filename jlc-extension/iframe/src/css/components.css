@@ -721,19 +721,113 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: var(--sp-2);
-  padding: var(--sp-4) var(--sp-6);
+  gap: var(--sp-3);
+  width: 100%;
+  max-width: 540px;
+  padding: var(--sp-6);
+  box-sizing: border-box;
   background: var(--bg-dialog);
-  border: 1px solid var(--accent);
-  border-radius: var(--radius);
+  border: 1.5px dashed var(--accent);
+  border-radius: var(--radius-lg, var(--radius));
   box-shadow: var(--shadow-pop);
   color: var(--text-primary);
+  text-align: center;
+}
+
+.eds-board-drop-overlay-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius);
+  background: var(--accent-subtle);
+  border: 1px solid var(--accent);
+  color: var(--accent-fg);
 }
 
 .eds-board-drop-overlay-title {
   font-size: var(--fs-section);
   font-weight: var(--fw-strong);
-  color: var(--accent-fg);
+  color: var(--text-primary);
+}
+
+.eds-board-drop-overlay-subtitle {
+  margin: 0;
+  max-width: 420px;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  color: var(--text-secondary);
+}
+
+.eds-board-drop-overlay-subtitle code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  color: var(--text-primary);
+}
+
+.eds-board-drop-bundle-list {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  text-align: left;
+  overflow: hidden;
+}
+
+.eds-board-drop-bundle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-top: 1px solid var(--border-control);
+  font-size: var(--fs-body);
+}
+
+.eds-board-drop-bundle-row:first-child {
+  border-top: none;
+}
+
+.eds-board-drop-bundle-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.eds-board-drop-bundle-name {
+  font-family: var(--font-mono);
+  font-size: var(--fs-body);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.eds-board-drop-bundle-role {
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.eds-board-drop-bundle-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex-shrink: 0;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  color: var(--verdict-pass-fg);
+}
+
+.eds-board-drop-overlay .eds-board-drop-formats {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--sp-1);
 }
 
 /* --- 9b. Error State (normalized error card with inline recovery) --- */

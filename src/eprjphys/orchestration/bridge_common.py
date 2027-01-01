@@ -45,8 +45,14 @@ MAX_BODY_BYTES: int = 256 * 1024 * 1024  # 256 MiB
 
 
 ALLOWED_EXTENSIONS: frozenset[str] = frozenset(
-    {".epro2", ".eprj3", ".epcb2", ".epru", ".kicad_pcb"}
+    {".epro2", ".eprj3", ".epcb2", ".epru", ".kicad_pcb", ".zip"}
 )
+
+KICAD_SIDECAR_EXTENSIONS: frozenset[str] = frozenset({".kicad_pro", ".kicad_sch"})
+
+MAX_SIDECAR_COUNT: int = 64
+
+MAX_SIDECAR_TOTAL_BYTES: int = 64 * 1024 * 1024  # 64 MiB
 
 
 MM_TO_MIL: float = 1.0 / MIL_TO_MM  # 39.37007874015748
@@ -725,6 +731,49 @@ def _sanitize_upload_filename(raw_name: Any) -> str:
     # Allow only safe ASCII/word/dot/dash/space characters inside temp directory.
     safe_stem = "".join(ch if (ch.isalnum() or ch in "._- ") else "_" for ch in Path(basename).stem)
     safe_stem = safe_stem.strip(" .") or "board"
+    return f"{safe_stem}{suffix}"
+
+
+def sanitize_kicad_sidecar_filename(raw_name: Any) -> str:
+    """Validate and sanitize an uploaded KiCad sidecar filename (`.kicad_pro` or `.kicad_sch`)."""
+    if not isinstance(raw_name, str) or not raw_name.strip():
+        raise BridgeValidationError(
+            "Sidecar filename must be a non-empty string.",
+            error_code="INVALID_FILE",
+        )
+    candidate = raw_name.strip()
+    if (
+        "\x00" in candidate
+        or "/" in candidate
+        or "\\" in candidate
+        or ":" in candidate
+        or ".." in candidate
+    ):
+        raise BridgeValidationError(
+            f"Unsafe sidecar filename rejected: {raw_name!r}.",
+            error_code="INVALID_FILE",
+        )
+    if candidate in {".", ".."}:
+        raise BridgeValidationError(
+            f"Unsafe sidecar filename rejected: {raw_name!r}.",
+            error_code="INVALID_FILE",
+        )
+    suffix = Path(candidate).suffix.lower()
+    if suffix not in KICAD_SIDECAR_EXTENSIONS:
+        allowed = ", ".join(sorted(KICAD_SIDECAR_EXTENSIONS))
+        raise BridgeValidationError(
+            f"Unsupported sidecar extension '{suffix or '<none>'}'; expected {allowed}.",
+            error_code="INVALID_FILE",
+        )
+    safe_stem = "".join(
+        ch if (ch.isalnum() or ch in "._- ") else "_" for ch in Path(candidate).stem
+    )
+    safe_stem = safe_stem.strip(" .")
+    if not safe_stem:
+        raise BridgeValidationError(
+            f"Invalid sidecar filename stem: {raw_name!r}.",
+            error_code="INVALID_FILE",
+        )
     return f"{safe_stem}{suffix}"
 
 

@@ -50,6 +50,11 @@ from eprjphys.demo import (
     demo_board_bytes,
     demo_intent_text,
 )
+from eprjphys.orchestration.bridge_common import (
+    MAX_SIDECAR_COUNT,
+    MAX_SIDECAR_TOTAL_BYTES,
+    sanitize_kicad_sidecar_filename,
+)
 from eprjphys.pipeline import (
     clear_gnd_scan_cache,
     compute_geometry_hash,
@@ -184,6 +189,7 @@ class BoardController(DomainController):
         raw_doc_uuid = (self.headers.get("X-EprjPhys-Document-Uuid") or "").strip()
         document_uuid: str | None = raw_doc_uuid or None
         project_name: str | None = None
+        sidecar_files: list[tuple[str, bytes]] | None = None
         if ctype == "application/json":
             data = self._decode_json_object(body)
             routing_data = data
@@ -230,6 +236,50 @@ class BoardController(DomainController):
             filename = (
                 data.get("filename") if "filename" in data else self.headers.get("X-Filename")
             )
+            raw_sidecars = data.get("sidecar_files")
+            if raw_sidecars is not None:
+                if not isinstance(raw_sidecars, list):
+                    raise BridgeValidationError(
+                        "Field 'sidecar_files' must be a list of {filename, content_base64} objects.",
+                        error_code="INVALID_FILE",
+                    )
+                if len(raw_sidecars) > MAX_SIDECAR_COUNT:
+                    raise BridgeValidationError(
+                        f"Too many sidecar files ({len(raw_sidecars)} > {MAX_SIDECAR_COUNT}).",
+                        error_code="INVALID_FILE",
+                    )
+                decoded_sidecars: list[tuple[str, bytes]] = []
+                total_sidecar_bytes = 0
+                for item in raw_sidecars:
+                    if not isinstance(item, Mapping):
+                        raise BridgeValidationError(
+                            "Each item in 'sidecar_files' must be an object with 'filename' and 'content_base64'.",
+                            error_code="INVALID_FILE",
+                        )
+                    sc_name = sanitize_kicad_sidecar_filename(item.get("filename"))
+                    sc_b64 = item.get("content_base64")
+                    if not isinstance(sc_b64, str):
+                        raise BridgeValidationError(
+                            f"Sidecar '{sc_name}' is missing string field 'content_base64'.",
+                            error_code="INVALID_FILE",
+                        )
+                    if "," in sc_b64[:80] and sc_b64.lstrip().lower().startswith("data:"):
+                        sc_b64 = sc_b64.split(",", 1)[1]
+                    try:
+                        sc_bytes = base64.b64decode("".join(sc_b64.split()), validate=True)
+                    except (binascii.Error, ValueError) as exc:
+                        raise BridgeValidationError(
+                            f"Invalid base64 payload for sidecar '{sc_name}': {exc}",
+                            error_code="INVALID_FILE",
+                        ) from exc
+                    total_sidecar_bytes += len(sc_bytes)
+                    if total_sidecar_bytes > MAX_SIDECAR_TOTAL_BYTES:
+                        raise BridgeValidationError(
+                            f"Total sidecar payload exceeds {MAX_SIDECAR_TOTAL_BYTES}-byte limit.",
+                            error_code="INVALID_FILE",
+                        )
+                    decoded_sidecars.append((sc_name, sc_bytes))
+                sidecar_files = decoded_sidecars
             force_refresh = bool(data.get("force_refresh", header_refresh))
             if isinstance(data.get("project_uuid"), str) and data["project_uuid"].strip():
                 project_uuid = data["project_uuid"].strip()
@@ -272,6 +322,7 @@ class BoardController(DomainController):
                 restore_transaction_id=restore_txid,
                 accepted_copper=(routing_data or {}).get("accepted_copper"),
                 editor_text=source,
+                sidecar_files=sidecar_files,
             )
         payload["cached_boards"] = len(self.server.board_cache)
         payload["cached_analyses"] = len(self.server.analysis_cache)
