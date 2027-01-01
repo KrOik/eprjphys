@@ -7,10 +7,8 @@ import contextlib
 import contextvars
 import copy
 import hashlib
-import json
 import threading
 import uuid
-import zipfile
 from collections.abc import Mapping
 from http import HTTPStatus
 from pathlib import Path
@@ -18,13 +16,11 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from eprjphys.core.envelope import EnvelopeError, sanitize_error_details
 from eprjphys.core.intent import PowerIntent
 from eprjphys.core.ir import BoardGeometry
-from eprjphys.core.observability import TimingCollector
 from eprjphys.core.payload import sanitize_error_text
 from eprjphys.core.performance_mode import performance_budget_scope
-from eprjphys.core.vault_crypto import VaultDecryptionError, vault_key_fingerprint
+from eprjphys.core.vault_crypto import vault_key_fingerprint
 from eprjphys.pipeline import intent_from_dict
 from eprjphys.server.build_info import detect_git_revision
 from eprjphys.server.jobs import JobRejectedError
@@ -70,13 +66,7 @@ from eprjphys.vcs.manifest import (
 from eprjphys.vcs.metric_catalog import conditions_hash as _conditions_hash
 from eprjphys.vcs.store import (
     HardwareRepo,
-    IntegrityError,
-    LockConflictError,
-    ProtectedBranchError,
     RefNotFoundError,
-    RepoNotInitializedError,
-    StaleBaseError,
-    TagGateError,
     VcsError,
 )
 from eprjphys.vcs.store import (
@@ -88,10 +78,7 @@ from .analysis import _build_provenance, _working_revision
 from .common import (
     MAX_DX_MM,
     MIN_DX_MM,
-    VAULT_ACCESS_HINT,
     BridgeValidationError,
-    LargeProjectConfirmRequiredError,
-    VaultAccessDeniedError,
     _parse_bounded_int,
     _parse_finite_float,
     _stamp_performance_metadata,
@@ -102,6 +89,7 @@ from .common import (
     _vcs_resolve_path,
 )
 from .context import DomainController
+from .errors import send_vcs_error
 from .findings import _get_layout_limits_catalog
 from .vcs_helpers import (
     _SUPPORTED_CHECKOUT_PCB_SUFFIXES,
@@ -201,19 +189,7 @@ class VcsController(DomainController):
         message: str,
         details: Mapping[str, Any] | None = None,
     ) -> None:
-        safe_message = sanitize_error_text(message)
-        safe_details = sanitize_error_details(details) if isinstance(details, Mapping) else {}
-        payload: dict[str, Any] = {
-            "ok": False,
-            "error": {
-                "code": code,
-                "message": safe_message,
-                "details": safe_details,
-            },
-            "error_code": code,
-            "message": safe_message,
-        }
-        self._send_json(status, payload)
+        send_vcs_error(self.ctx.handler, status, code=code, message=message, details=details)
 
     def _check_vcs_loopback(self) -> bool:
         client_host = self.client_address[0] if self.client_address else None
@@ -230,184 +206,16 @@ class VcsController(DomainController):
             return False
         return True
 
-    def _dispatch_vcs_or_ci(
-        self,
-        path: str,
-        body: bytes,
-        collector: TimingCollector,
-    ) -> tuple[str, Any, BaseException | None, str | None]:
-        if not self._check_vcs_loopback():
-            return "failed", {"ok": False}, None, "loopback_required"
-
-        try:
-            with self.server.track_active_request(), collector.span(path.lstrip("/")):
-                if body:
-                    with contextlib.suppress(Exception):
-                        peek = self._decode_json_object(body, allow_empty=True)
-                        peek_root = _vcs_opt_str(peek, "repo_root")
-                        peek_board = _vcs_opt_str(peek, "board_path")
-                        if peek_root:
-                            _ensure_managed_baseline(peek_root, board_path=peek_board)
-                        else:
-                            self._resolve_board_token_fallback(peek)
-                if path == "/api/v1/vcs/init":
-                    return "completed", self._handle_vcs_init(body), None, None
-                if path == "/api/v1/vcs/status":
-                    return "completed", self._handle_vcs_status(body), None, None
-                if path == "/api/v1/vcs/log":
-                    return "completed", self._handle_vcs_log(body), None, None
-                if path == "/api/v1/vcs/commit":
-                    return "completed", self._handle_vcs_commit(body), None, None
-                if path == "/api/v1/vcs/branches":
-                    return "completed", self._handle_vcs_branches(body), None, None
-                if path == "/api/v1/vcs/tags":
-                    return "completed", self._handle_vcs_tags(body), None, None
-                if path == "/api/v1/vcs/revision":
-                    return "completed", self._handle_vcs_revision(body), None, None
-                if path == "/api/v1/vcs/checkout":
-                    return "completed", self._handle_vcs_checkout(body), None, None
-                if path == "/api/v1/vcs/locks":
-                    return "completed", self._handle_vcs_locks(body), None, None
-                if path == "/api/v1/vcs/diff":
-                    return "completed", self._handle_vcs_diff(body), None, None
-                if path == "/api/v1/vcs/visual-diff":
-                    return "completed", self._handle_vcs_visual_diff(body), None, None
-                if path == "/api/v1/vcs/ledger":
-                    return "completed", self._handle_vcs_ledger(body), None, None
-                if path == "/api/v1/vcs/reviews":
-                    return "completed", self._handle_vcs_reviews(body), None, None
-                if path == "/api/v1/ci/run":
-                    return "completed", self._handle_ci_run(body), None, None
-                if path == "/api/v1/ci/templates":
-                    return "completed", self._handle_ci_templates(body), None, None
-                if path == "/api/v1/ci/manifest/read":
-                    return "completed", self._handle_ci_manifest_read(body), None, None
-                if path == "/api/v1/ci/manifest/save":
-                    return "completed", self._handle_ci_manifest_save(body), None, None
-            self._send_vcs_error(
-                HTTPStatus.NOT_FOUND,
-                code="not_found",
-                message=f"Unknown endpoint: {path}",
-            )
-            return "failed", None, None, "not_found"
-        except LockConflictError as exc:
-            self._send_vcs_error(
-                HTTPStatus.CONFLICT,
-                code="lock_conflict",
-                message=str(exc),
-                details=exc.details,
-            )
-            return "failed", None, exc, "lock_conflict"
-        except LargeProjectConfirmRequiredError as exc:
-            self.ctx.board._send_large_project_confirm_required(exc)
-            return "failed", None, exc, "LARGE_PROJECT_CONFIRM_REQUIRED"
-        except StaleBaseError as exc:
-            self._send_vcs_error(
-                HTTPStatus.CONFLICT,
-                code="stale_base",
-                message=str(exc),
-                details=exc.details,
-            )
-            return "failed", None, exc, "stale_base"
-        except TagGateError as exc:
-            self._send_vcs_error(
-                HTTPStatus.CONFLICT,
-                code="tag_gate_failed",
-                message=str(exc),
-                details=exc.details,
-            )
-            return "failed", None, exc, "tag_gate_failed"
-        except ProtectedBranchError as exc:
-            self._send_vcs_error(
-                HTTPStatus.FORBIDDEN,
-                code="VCS_PROTECTED_BRANCH",
-                message=str(exc),
-                details=exc.details,
-            )
-            return "failed", None, exc, "VCS_PROTECTED_BRANCH"
-        except RepoNotInitializedError as exc:
-            self._send_vcs_error(
-                HTTPStatus.BAD_REQUEST,
-                code="not_initialized",
-                message=str(exc),
-                details=exc.details,
-            )
-            return "failed", None, exc, "not_initialized"
-        except RefNotFoundError as exc:
-            self._send_vcs_error(
-                HTTPStatus.NOT_FOUND,
-                code="ref_not_found",
-                message=str(exc),
-                details=exc.details,
-            )
-            return "failed", None, exc, "ref_not_found"
-        except IntegrityError as exc:
-            self._send_vcs_error(
-                HTTPStatus.INTERNAL_SERVER_ERROR,
-                code="integrity_error",
-                message=str(exc),
-                details=exc.details,
-            )
-            return "failed", None, exc, "integrity_error"
-        except VaultAccessDeniedError as exc:
-            self._send_vcs_error(403, code="VAULT_ACCESS_DENIED", message=VAULT_ACCESS_HINT)
-            return "failed", None, exc, "VAULT_ACCESS_DENIED"
-        except VaultDecryptionError as exc:
-            self._send_vcs_error(403, code="VCS_VAULT_LOCKED", message="Vault locked")
-            return "failed", None, exc, "VCS_VAULT_LOCKED"
-        except VcsError as exc:
-            if exc.error_code == "VCS_VAULT_LOCKED":
-                self._send_vcs_error(403, code=exc.error_code, message=str(exc))
-                return "failed", None, exc, exc.error_code
-            raw_code = exc.error_code.lower()
-            if exc.error_code in {"VCS_BRANCH_EXISTS", "VCS_TAG_EXISTS"}:
-                code = raw_code.removeprefix("vcs_")
-                status = HTTPStatus.CONFLICT
-            elif exc.error_code == "VCS_EXP_NOT_FOUND":
-                code = "exp_not_found"
-                status = HTTPStatus.NOT_FOUND
+    def _prepare_vcs_request_baseline(self, body: bytes) -> None:
+        """Pre-resolve managed workspace baseline or board_token fallback before VCS/CI handling."""
+        with contextlib.suppress(Exception):
+            peek = self._decode_json_object(body, allow_empty=True)
+            peek_root = _vcs_opt_str(peek, "repo_root")
+            peek_board = _vcs_opt_str(peek, "board_path")
+            if peek_root:
+                _ensure_managed_baseline(peek_root, board_path=peek_board)
             else:
-                code = raw_code
-                status = HTTPStatus.BAD_REQUEST
-            self._send_vcs_error(status, code=code, message=str(exc), details=exc.details)
-            return "failed", None, exc, code
-        except FileNotFoundError as exc:
-            self._send_vcs_error(
-                HTTPStatus.NOT_FOUND,
-                code="file_not_found",
-                message=str(exc),
-            )
-            return "failed", None, exc, "file_not_found"
-        except EnvelopeError as exc:
-            code = exc.error_code.lower()
-            self._send_vcs_error(
-                HTTPStatus.BAD_REQUEST,
-                code=code,
-                message=exc.detail_message,
-            )
-            return "failed", None, exc, code
-        except (
-            BridgeValidationError,
-            ValueError,
-            TypeError,
-            json.JSONDecodeError,
-            zipfile.BadZipFile,
-        ) as exc:
-            self._send_vcs_error(
-                HTTPStatus.BAD_REQUEST,
-                code="bad_request",
-                message=str(exc),
-            )
-            return "failed", None, exc, "bad_request"
-        except SolverWorkerError:
-            raise
-        except Exception as exc:
-            self._send_vcs_error(
-                HTTPStatus.INTERNAL_SERVER_ERROR,
-                code="internal_error",
-                message=str(exc),
-            )
-            return "failed", None, exc, "internal_error"
+                self._resolve_board_token_fallback(peek)
 
     def _resolve_board_token_fallback(
         self, data: Mapping[str, Any]

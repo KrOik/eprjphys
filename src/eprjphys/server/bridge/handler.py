@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import binascii
 import contextlib
 import hmac
 import json
 import re
 import threading
 import uuid
-import zipfile
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from http import HTTPStatus
@@ -18,8 +16,6 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlparse
 
 from eprjphys.core.envelope import (
-    EnvelopeError,
-    make_error_envelope,
     pack_envelope,
     unpack_envelope,
 )
@@ -28,16 +24,13 @@ from eprjphys.core.observability import (
     activate_timing_collector,
     reset_timing_collector,
 )
-from eprjphys.core.payload import dumps_canonical, sanitize_error_text
+from eprjphys.core.payload import dumps_canonical
 from eprjphys.core.performance_mode import performance_budget_scope
-from eprjphys.core.sentry_setup import capture_bridge_exception, start_bridge_span
-from eprjphys.core.vault_crypto import VaultDecryptionError, hkdf_sha256, vault_key_scope
+from eprjphys.core.vault_crypto import hkdf_sha256, vault_key_scope
 from eprjphys.report.summary import translate_bridge_error
-from eprjphys.server.broker_lease import LeaseRoutingError, routing_context
-from eprjphys.server.coordinator import CoordinatorError
-from eprjphys.server.jobs import JobRejectedError, current_request_id
+from eprjphys.server.broker_lease import routing_context
+from eprjphys.server.jobs import current_request_id
 from eprjphys.server.ota import OTA_RESPONSE_HEADERS, is_loopback_host
-from eprjphys.solvers.worker_runner import SolverWorkerError
 
 from .common import (
     _CORS_ALLOW_HEADERS,
@@ -45,18 +38,11 @@ from .common import (
     _GZIP_MIN_BYTES,
     ALLOWED_ORIGINS_ENV,
     BRIDGE_TOKEN_HEADER,
-    VAULT_ACCESS_HINT,
-    BoardTokenNotFoundError,
     BridgeValidationError,
-    LargeProjectConfirmRequiredError,
-    VaultAccessDeniedError,
     _accepts_gzip,
-    _coordinator_error_http_status,
     _fast_dumps_canonical,
     _gzip_compress,
-    _lease_error_http_status,
     _parse_performance_mode_params,
-    _worker_error_http_status,
     has_non_simple_bridge_headers,
     is_null_origin_explicitly_allowed,
     is_opaque_null_origin,
@@ -64,6 +50,7 @@ from .common import (
     preflight_requests_header,
 )
 from .context import BridgeRequestContext, RouteRequest, RouteResult
+from .errors import ErrorProfile, map_exception_to_response
 from .router import BRIDGE_ROUTE_TABLE, HttpMethod, RouteSpec
 
 
@@ -663,159 +650,11 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         exc: Exception,
         ctx: BridgeRequestContext,
         *,
+        profile: ErrorProfile = "standard",
         req_id: str | None = None,
     ) -> RouteResult:
         """Map any bridge exception to its HTTP status, JSON envelope, and observability record."""
-        if isinstance(exc, JobRejectedError):
-            code = str(exc)
-            is_cancel = code == "CANCELLED"
-            err_payload: dict[str, Any] = {
-                "ok": False,
-                "error_code": code,
-                "error": "求解已取消。" if is_cancel else code,
-                "user_title": "已取消" if is_cancel else "本地引擎正忙",
-                "user_message": (
-                    "求解已取消。"
-                    if is_cancel
-                    else "当前已有计算或工程事务正在执行，请稍候片刻再重试。"
-                ),
-                "hints": [] if is_cancel else ["可在底部引擎状态面板中查看或取消正在进行的任务。"],
-                "technical_detail": sanitize_error_text(code, max_chars=400),
-            }
-            if is_cancel:
-                err_payload["run_state"] = "cancelled"
-                err_payload["request_id"] = req_id
-            self._send_json(409, err_payload)
-            return RouteResult(obs_status="failed", obs_error_code=code)
-        if isinstance(exc, LargeProjectConfirmRequiredError):
-            ctx.board._send_large_project_confirm_required(exc)
-            return RouteResult(
-                obs_status="failed",
-                obs_error=exc,
-                obs_error_code="LARGE_PROJECT_CONFIRM_REQUIRED",
-            )
-        if isinstance(exc, OverflowError):
-            self._send_error_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, exc)
-            return RouteResult(
-                obs_status="failed",
-                obs_error=exc,
-                obs_error_code="PAYLOAD_TOO_LARGE",
-            )
-        if isinstance(exc, (VaultAccessDeniedError, VaultDecryptionError)):
-            self._send_json(
-                403,
-                {
-                    "ok": False,
-                    "error_code": "VAULT_ACCESS_DENIED",
-                    "message": VAULT_ACCESS_HINT,
-                    "error": VAULT_ACCESS_HINT,
-                },
-            )
-            return RouteResult(
-                obs_status="failed",
-                obs_error=exc,
-                obs_error_code="VAULT_ACCESS_DENIED",
-            )
-        if isinstance(exc, BoardTokenNotFoundError):
-            self._send_error_json(HTTPStatus.NOT_FOUND, exc)
-            return RouteResult(
-                obs_status="failed",
-                obs_error=exc,
-                obs_error_code="BOARD_TOKEN_NOT_FOUND",
-            )
-        if isinstance(exc, EnvelopeError):
-            env = make_error_envelope(
-                exc.error_code,
-                sanitize_error_text(exc.detail_message, max_chars=400),
-                retry_safe=False,
-                phase="request_decode",
-                next_action="Send valid JSON inside envelope_json or send a plain JSON object.",
-            )
-            env["error_type"] = "EnvelopeError"
-            env["user_title"] = "请求数据格式异常"
-            env["user_message"] = "插件发送的数据格式未能被本地引擎识别，请重试或重新同步当前 PCB。"
-            env["hints"] = ["点击「同步并检查」重新读取当前 PCB 工程后再试。"]
-            env["technical_detail"] = sanitize_error_text(exc.detail_message, max_chars=800)
-            self._send_json(HTTPStatus.BAD_REQUEST, env)
-            return RouteResult(obs_status="failed", obs_error=exc, obs_error_code=exc.error_code)
-        if isinstance(exc, LeaseRoutingError):
-            payload = exc.to_dict()
-            payload["error_type"] = "LeaseRoutingError"
-            payload.setdefault("user_title", "工程会话切换中")
-            payload.setdefault(
-                "user_message",
-                "当前本地引擎正在处理其他窗口或工程会话，请稍后重试。",
-            )
-            payload.setdefault("technical_detail", sanitize_error_text(str(exc), max_chars=800))
-            self._send_json(_lease_error_http_status(exc.code), payload)
-            return RouteResult(obs_status="failed", obs_error=exc, obs_error_code=exc.code)
-        if isinstance(exc, CoordinatorError):
-            payload = exc.to_envelope()
-            payload["error_type"] = "CoordinatorError"
-            payload.setdefault("user_title", "本地求解调度异常")
-            payload.setdefault(
-                "user_message",
-                "本地计算调度未能在预期内完成，请稍后重试或降低检查精度。",
-            )
-            payload.setdefault("technical_detail", sanitize_error_text(str(exc), max_chars=800))
-            self._send_json(_coordinator_error_http_status(exc.error_code), payload)
-            return RouteResult(obs_status="failed", obs_error=exc, obs_error_code=exc.error_code)
-        if isinstance(exc, SolverWorkerError):
-            env = make_error_envelope(
-                exc.error_code,
-                sanitize_error_text(str(exc), max_chars=400),
-                retry_safe=exc.error_code in {"SOLVER_WORKER_BUSY", "SOLVER_WORKER_TIMEOUT"},
-                phase="solver_worker",
-                next_action=(
-                    "Reduce grid resolution (increase dx_mm) or increase worker_timeout_ms."
-                ),
-                details=exc.details or None,
-            )
-            env["error_type"] = "SolverWorkerError"
-            if exc.error_code == "SOLVER_WORKER_TIMEOUT":
-                env["user_title"] = "本地计算超时"
-                env["user_message"] = "当前板卡求解耗时超出限制，已自动中止以防卡顿。"
-                env["hints"] = [
-                    "可在「高级」选项中将检查精度调整为「标准 (0.5 mm)」或「快速 (1.0 mm)」。",
-                    "也可以先取消「同时评估温升」或「热点区域精算」后重试。",
-                ]
-            elif exc.error_code == "CANCELLED":
-                env["user_title"] = "已取消"
-                env["user_message"] = "求解已取消。"
-                env["hints"] = []
-            elif exc.error_code == "SOLVER_WORKER_BUSY":
-                env["user_title"] = "求解进程正忙"
-                env["user_message"] = "本地求解引擎正在处理前一个计算任务，请稍候再试。"
-                env["hints"] = ["等待当前任务完成后重试，或在引擎面板取消旧任务。"]
-            else:
-                env["user_title"] = "本地求解计算异常"
-                env["user_message"] = "本地求解进程在计算过程中异常退出，请调整精度后重试。"
-                env["hints"] = [
-                    "尝试将检查精度切换为「快速 (1.0 mm)」后重新检查。",
-                    "如持续复现，可展开下方技术详情协助排查。",
-                ]
-            env["technical_detail"] = sanitize_error_text(str(exc), max_chars=800)
-            self._send_json(_worker_error_http_status(exc.error_code), env)
-            return RouteResult(obs_status="failed", obs_error=exc, obs_error_code=exc.error_code)
-        if isinstance(
-            exc,
-            (
-                BridgeValidationError,
-                ValueError,
-                TypeError,
-                json.JSONDecodeError,
-                binascii.Error,
-                zipfile.BadZipFile,
-            ),
-        ):
-            self._send_error_json(HTTPStatus.BAD_REQUEST, exc)
-            return RouteResult(obs_status="failed", obs_error=exc, obs_error_code="BAD_REQUEST")
-        self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, exc)
-        return RouteResult(
-            obs_status="failed",
-            obs_error=exc,
-            obs_error_code="INTERNAL_SERVER_ERROR",
-        )
+        return map_exception_to_response(exc, ctx, profile=profile, req_id=req_id)
 
     def _execute_request(self, method: HttpMethod) -> None:
         """Shared request execution pipeline for GET, POST, and DELETE."""
@@ -894,7 +733,12 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 elif raw_outcome is not None:
                     outcome = RouteResult(obs_result=raw_outcome)
         except Exception as exc:
-            outcome = self._map_exception_to_response(exc, ctx, req_id=req_id)
+            outcome = self._map_exception_to_response(
+                exc,
+                ctx,
+                profile=route.error_profile if route is not None else "standard",
+                req_id=req_id,
+            )
         finally:
             self._decoded_json_cache = None
             self._record_observability(

@@ -15,6 +15,7 @@ BRIDGE_SUBMODULES: tuple[str, ...] = (
     "studies",
     "vcs_helpers",
     "context",
+    "errors",
     "handlers_control",
     "handlers_system",
     "handlers_board",
