@@ -70,6 +70,175 @@
         }
       }
     }
+    function createTopoCombobox(inputId, listId, toggleId, onValueChange) {
+      let options = [];
+      let filtered = [];
+      let openState = false;
+      let showingAll = false;
+      let activeIndex = -1;
+
+      const getInput = () => /** @type {HTMLInputElement | null} */ ($(inputId));
+      const getList = () => $(listId);
+      const getToggle = () => $(toggleId);
+
+      function renderList(filterText) {
+        const listEl = getList();
+        const inputEl = getInput();
+        if (!listEl || !inputEl) return;
+        const q = String(filterText || '').trim().toLowerCase();
+        filtered = q
+          ? options.filter(opt =>
+              opt.value.toLowerCase().includes(q) ||
+              (opt.meta && opt.meta.toLowerCase().includes(q)))
+          : options.slice();
+        if (activeIndex >= filtered.length) activeIndex = filtered.length - 1;
+        const curVal = inputEl.value.trim();
+        if (filtered.length === 0) {
+          listEl.innerHTML = '<div class="topo-combo-empty">无匹配候选项</div>';
+          return;
+        }
+        listEl.innerHTML = filtered.slice(0, 120).map((opt, idx) =>
+          '<button type="button" class="topo-combo-item' + (idx === activeIndex ? ' is-active' : '') +
+          '" role="option" data-combo-idx="' + idx + '" aria-selected="' + String(opt.value === curVal) + '">' +
+            '<span>' + esc(opt.label) + '</span>' +
+            (opt.meta ? '<span class="topo-combo-item-meta">' + esc(opt.meta) + '</span>' : '') +
+          '</button>'
+        ).join('');
+      }
+
+      function openMenu(showAll = false) {
+        const inputEl = getInput();
+        const listEl = getList();
+        const toggleEl = getToggle();
+        if (!inputEl || !listEl || options.length === 0) return;
+        openState = true;
+        showingAll = Boolean(showAll);
+        activeIndex = -1;
+        renderList(showingAll ? '' : inputEl.value);
+        listEl.hidden = false;
+        inputEl.setAttribute('aria-expanded', 'true');
+        if (toggleEl) toggleEl.setAttribute('aria-expanded', 'true');
+      }
+
+      function closeMenu() {
+        const inputEl = getInput();
+        const listEl = getList();
+        const toggleEl = getToggle();
+        openState = false;
+        activeIndex = -1;
+        if (listEl) listEl.hidden = true;
+        if (inputEl) inputEl.setAttribute('aria-expanded', 'false');
+        if (toggleEl) toggleEl.setAttribute('aria-expanded', 'false');
+      }
+
+      function selectOption(opt) {
+        const inputEl = getInput();
+        if (!inputEl || !opt) return;
+        inputEl.value = opt.value;
+        closeMenu();
+        if (typeof onValueChange === 'function') onValueChange(opt.value);
+      }
+
+      function bindEvents() {
+        const inputEl = getInput();
+        const listEl = getList();
+        const toggleEl = getToggle();
+        if (!inputEl || !listEl) return;
+        inputEl.addEventListener('focus', () => openMenu(true));
+        inputEl.addEventListener('click', () => openMenu(true));
+        inputEl.addEventListener('input', () => {
+          if (typeof onValueChange === 'function') onValueChange(inputEl.value);
+          if (options.length > 0) {
+            openState = true;
+            showingAll = false;
+            activeIndex = -1;
+            renderList(inputEl.value);
+            listEl.hidden = false;
+            inputEl.setAttribute('aria-expanded', 'true');
+            if (toggleEl) toggleEl.setAttribute('aria-expanded', 'true');
+          }
+        });
+        inputEl.addEventListener('keydown', ev => {
+          if (ev.key === 'ArrowDown') {
+            ev.preventDefault();
+            if (!openState) { openMenu(true); activeIndex = 0; renderList(''); return; }
+            if (filtered.length > 0) {
+              activeIndex = (activeIndex + 1) % Math.min(filtered.length, 120);
+              renderList(showingAll ? '' : inputEl.value);
+            }
+          } else if (ev.key === 'ArrowUp') {
+            ev.preventDefault();
+            if (!openState) { openMenu(true); return; }
+            const len = Math.min(filtered.length, 120);
+            if (len > 0) {
+              activeIndex = activeIndex <= 0 ? len - 1 : activeIndex - 1;
+              renderList(showingAll ? '' : inputEl.value);
+            }
+          } else if (ev.key === 'Enter' && openState && activeIndex >= 0 && filtered[activeIndex]) {
+            ev.preventDefault();
+            selectOption(filtered[activeIndex]);
+          } else if (ev.key === 'Escape' && openState) {
+            ev.preventDefault();
+            closeMenu();
+          }
+        });
+        if (toggleEl) {
+          toggleEl.addEventListener('mousedown', ev => ev.preventDefault());
+          toggleEl.addEventListener('click', ev => {
+            ev.stopPropagation();
+            if (openState) closeMenu();
+            else { inputEl.focus(); openMenu(true); }
+          });
+        }
+        listEl.addEventListener('mousedown', ev => ev.preventDefault());
+        listEl.addEventListener('click', ev => {
+          const item = closestControl(ev, '[data-combo-idx]');
+          if (!item) return;
+          const opt = filtered[Number(item.dataset.comboIdx)];
+          if (opt) selectOption(opt);
+        });
+        document.addEventListener('click', ev => {
+          if (!openState) return;
+          const wrap = inputEl.closest('.topo-combo');
+          if (wrap && ev.target instanceof Node && !wrap.contains(ev.target)) closeMenu();
+        });
+      }
+
+      return {
+        bind: bindEvents,
+        setOptions(nextOpts) {
+          options = Array.isArray(nextOpts) ? nextOpts : [];
+          if (openState) renderList(getInput()?.value || '');
+        },
+        open: openMenu,
+        close: closeMenu,
+      };
+    }
+
+    function syncFindButton() {
+      const btn = /** @type {HTMLButtonElement | null} */ ($('btnTopoFind'));
+      if (!btn) return;
+      const busy = extracting || pendingFind === generation;
+      const fromVal = ($('topoFromSelect')?.value || '').trim();
+      const toVal = ($('topoToSelect')?.value || '').trim();
+      btn.textContent = pendingFind === generation ? '查找中…' : '查找通路';
+      btn.disabled = !data || busy || !fromVal || !toVal;
+      btn.title = !data
+        ? '解析板级拓扑后可查找通路'
+        : busy
+          ? '正在解析或查找通路…'
+          : (!fromVal || !toVal ? '请先选择起点和终点' : '查找从起点到终点的连通路径');
+    }
+
+    const fromCombo = createTopoCombobox('topoFromSelect', 'topoFromList', 'btnTopoFromToggle', () => {
+      syncFindButton();
+      updateQuerySummary();
+    });
+    const toCombo = createTopoCombobox('topoToSelect', 'topoToList', 'btnTopoToToggle', () => {
+      syncFindButton();
+      updateQuerySummary();
+    });
+
     function setExtracting(active) {
       extracting = active;
       $('btnTopoExtract').disabled = active;
@@ -77,6 +246,7 @@
       if (field) field.disabled = active;
       if (!active) findAfterExtract = false;
       updateExport();
+      syncFindButton();
     }
 
     function metrics() {
@@ -423,8 +593,10 @@
       results = [];
       $('topoSource').textContent = state.boardToken ? '工程已读取 · 待解析' : '等待读取工程';
       $('btnTopoExtract').textContent = '解析板级拓扑';
-      $('topoFromSelect').value = $('topoSearchInput').value = '';
-      $('topoStarts').innerHTML = $('topoToSelect').innerHTML = '';
+      $('topoFromSelect').value = $('topoToSelect').value = $('topoSearchInput').value = '';
+      fromCombo.setOptions([]);
+      toCombo.setOptions([]);
+      syncFindButton();
       $('topoCategory').innerHTML = '<option value="">全部类目</option>';
       directory = false;
       setQueryCollapsed(false);
@@ -513,13 +685,17 @@
         data.nodes.forEach(n => groups.set(n.category_zh, (groups.get(n.category_zh) || 0)+1));
         $('topoCategory').innerHTML = '<option value="">全部类目</option>' + [...groups].sort((a,b) => b[1]-a[1])
           .map(([name,count]) => '<option value="'+esc(name)+'">'+esc(name)+' ('+count+')</option>').join('');
-        const option = v => '<option value="'+esc(v)+'">'+esc(v)+'</option>';
-        $('topoStarts').innerHTML = refs.concat(Object.keys(data.net_directory).filter(n => data.net_directory[n].net_class !== 'ground')).map(option).join('');
-        const previousTo = keepEndpoints && $('topoToSelect').value;
-        $('topoToSelect').innerHTML = data.nodes.map(n => '<option value="'+esc(n.refdes)+'">'+esc(n.refdes+' · '+n.category_zh)+'</option>').join('');
+        const startOpts = data.nodes.map(n => ({ value: n.refdes, label: n.refdes, meta: n.category_zh || '器件' }))
+          .concat(Object.keys(data.net_directory).filter(n => data.net_directory[n].net_class !== 'ground')
+            .map(net => ({ value: net, label: net, meta: '网络' })));
+        const toOpts = data.nodes.map(n => ({ value: n.refdes, label: n.refdes, meta: n.category_zh || '器件' }));
+        fromCombo.setOptions(startOpts);
+        toCombo.setOptions(toOpts);
+        const previousTo = keepEndpoints && $('topoToSelect').value.trim();
         const chain = data.data_paths[0]?.node_chain || refs;
         if (!keepEndpoints) $('topoFromSelect').value = chain[0] || '';
         $('topoToSelect').value = previousTo && refs.includes(previousTo) ? previousTo : chain[chain.length-1] || '';
+        syncFindButton();
         render();
         success = true;
       } catch (err) {
@@ -543,15 +719,28 @@
         return;
       }
       if (radiusChanged()) return extract({radiusOnly:true, find:true});
+      const fromRef = $('topoFromSelect').value.trim();
+      const toRef = $('topoToSelect').value.trim();
+      if (!fromRef || !toRef) {
+        const missing = !fromRef ? $('topoFromSelect') : $('topoToSelect');
+        if (typeof showBanner === 'function') {
+          showBanner(!fromRef ? '请选择或输入寻路起点（器件或网络）。' : '请选择或输入寻路终点器件。', 'warn');
+        }
+        missing?.focus();
+        return;
+      }
+      fromCombo.close();
+      toCombo.close();
       const ticket = ++generation;
       pendingFind = ticket;
       updateExport();
+      syncFindButton();
       const limitRaw = /** @type {HTMLInputElement} */ ($('topoQueryLimit')) ? Math.round(Number(/** @type {HTMLInputElement} */ ($('topoQueryLimit')).value)) : 50;
       const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(200, limitRaw)) : 50;
       const netFilter = /** @type {HTMLInputElement} */ ($('topoQueryNetFilter')) ? String(/** @type {HTMLInputElement} */ ($('topoQueryNetFilter')).value || '').trim() : '';
       const params = {
-        from_ref: $('topoFromSelect').value.trim(),
-        to_ref: $('topoToSelect').value,
+        from_ref: fromRef,
+        to_ref: toRef,
         max_hops: Number($('topoHops').value),
         limit,
         net_filter: netFilter || undefined,
@@ -573,6 +762,7 @@
         if (pendingFind === ticket) {
           pendingFind = null;
           updateExport();
+          syncFindButton();
         }
       }
     }
@@ -1001,6 +1191,9 @@
           if (data && radiusChanged()) extract({radiusOnly:true});
         });
       }
+      fromCombo.bind();
+      toCombo.bind();
+      syncFindButton();
       $('topoQuery').addEventListener('submit',ev => { ev.preventDefault(); find(); });
       for (const [ext,id] of Object.entries(exports)) $('btnTopoExport'+id).addEventListener('click',() => {
         closeMenus();
