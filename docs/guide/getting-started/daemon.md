@@ -109,7 +109,7 @@ Test-NetConnection pcb.example.com -Port 8443
 Invoke-RestMethod https://pcb.example.com:8443/health
 ```
 
-确认 `TcpTestSucceeded` 和 `ok` 都为真。在插件「设置 → 求解器引擎端口」中填入 **`https://pcb.example.com:8443`**，不带 `/health`、`/api` 或其他路径。点击「检测服务」，核对远程地址后「保存并连接」，再用示例板验证同步和求解。可从未授权网段复核，确认无法取得健康检查结果。
+确认 `TcpTestSucceeded` 和 `ok` 都为真。点击插件底部状态栏左侧的引擎状态胶囊，在 **「本地计算引擎 → 引擎地址与远程连接」** 的 **「引擎地址」** 中填入 **`https://pcb.example.com:8443`**，不带 `/health`、`/api` 或其他路径。点击 **「检测服务」**，核对远程地址后点击 **「应用地址」**，再用示例板验证同步和求解。可从未授权网段复核，确认无法取得健康检查结果。
 
 **撤销共享**时，移除相应的 Nginx 服务块并检查、重载配置，再用 `Remove-NetFirewallRule -Name "EprjPhys-LAN-8443"` 删除本例新增的规则。本机引擎仍可继续运行。
 
