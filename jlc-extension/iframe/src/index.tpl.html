@@ -85,9 +85,11 @@
 
   function createWidgetsModule() {
 @@include js/components.js
+@@include js/external_links.js
 @@include js/shortcuts.js
 @@include js/dialog_focus.js
 @@include js/menu_button.js
+@@include js/canvas_search_popover.js
 @@include js/spotlight_guide.js
 @@include js/term_help.js
 @@include js/router.js
@@ -328,6 +330,7 @@
       PhysicsExport, exportPhysicsHeatmapPng,
       computeDropPct, syncPhysicsParamStaleTag, renderKpis, physicsLayerNames, renderLayerTabs,
       syncModeTabs, colorRamp, bindHeatmapTelemetryOnce, fitPcbCanvasView, focusPcbCanvasAt,
+      getPhysicsSearchController, openPhysicsCanvasSearch, clearPhysicsSearchHighlight,
       setPcbOverlayVisible, setPcbHighlightCategory, layerNamesMatch, renderHeatmap,
       refreshPhysicsCanvasGuide,
       canvasEventToCoords, bindCanvasLegend, syncPhysicsProbeReadout, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, invalidateCanvasTooltipLayout, showCanvasPatchTooltip,
@@ -347,6 +350,7 @@
     PhysicsExport, exportPhysicsHeatmapPng,
     computeDropPct, syncPhysicsParamStaleTag, renderKpis, physicsLayerNames, renderLayerTabs,
     syncModeTabs, colorRamp, bindHeatmapTelemetryOnce, fitPcbCanvasView, focusPcbCanvasAt,
+    getPhysicsSearchController, openPhysicsCanvasSearch, clearPhysicsSearchHighlight,
     setPcbOverlayVisible, setPcbHighlightCategory, layerNamesMatch, renderHeatmap,
     refreshPhysicsCanvasGuide,
     canvasEventToCoords, bindCanvasLegend, syncPhysicsProbeReadout, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, invalidateCanvasTooltipLayout, showCanvasPatchTooltip,

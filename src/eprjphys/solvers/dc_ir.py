@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -55,9 +56,14 @@ def solve_dc_ir_grid(
         raise ValueError("sink_mask must overlap at least one copper cell.")
     if np.any(src & snk):
         raise ValueError("source_mask and sink_mask must not overlap.")
+    if not math.isfinite(temp_c):
+        raise ValueError("temp_c must be finite.")
+    rho = copper_resistivity(temp_c)
+    if not math.isfinite(rho) or rho <= 0.0:
+        raise ValueError("copper_resistivity(temp_c) must be positive and finite.")
 
     ny, nx = copper.shape
-    sigma = 1.0 / copper_resistivity(temp_c)
+    sigma = 1.0 / rho
     gx = sigma * thickness_m * (dy_m / dx_m)
     gy = sigma * thickness_m * (dx_m / dy_m)
 
