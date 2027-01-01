@@ -377,7 +377,13 @@
           tabState.side = '';
           tabState.kind = '';
           tabState.net = '';
-          if (o.resetHideWaived) tabState.hideWaived = false;
+          const shouldResetHideWaived = o.resetHideWaived !== undefined
+            ? Boolean(o.resetHideWaived)
+            : Boolean(hideWaivedEl);
+          if (shouldResetHideWaived) {
+            tabState.hideWaived = false;
+            if (hideWaivedEl) hideWaivedEl.checked = false;
+          }
           preserveFocus(
             focusRoot,
             '[data-tbl-reset="' + escSel(tabKey) + '"]',

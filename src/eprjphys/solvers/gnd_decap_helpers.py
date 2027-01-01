@@ -9,7 +9,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from eprjphys.core.capacitor_derating import is_non_mlcc_dielectric, resolve_capacitor_derating
-from eprjphys.core.component_catalog import lookup_passive_spec
+from eprjphys.core.component_catalog import is_capacitor_component, lookup_passive_spec
 from eprjphys.core.intent import PowerIntent, is_ground_net_name, is_power_net_name
 from eprjphys.core.ir import BoardGeometry, Component, Pad, StackupLayer
 from eprjphys.core.net_classification import (
@@ -78,19 +78,6 @@ _CONNECTOR_REF_RE = re.compile(
 
 
 _MOSFET_REF_RE = re.compile(r"^(?:Q|M)(?:\d+|\?)", re.I)
-
-
-_CAP_REF_RE = re.compile(r"^C(?:X)?(?:\d+|\?)", re.I)
-
-
-_LETTERED_CAP_REF_RE = re.compile(r"^C[A-Z]{1,4}\d+$", re.I)
-
-
-_CAP_FP_RE = re.compile(
-    r"(?:^|[_.\-])(?:C_?(?:0201|0402|0603|0805|1206|1210|1812|2220)|CAP-(?:TH|SMD|D\d)|"
-    r"SMD-?D\d|CASE-[A-E]|EIA-\d{4})(?:$|[_.\-])",
-    re.I,
-)
 
 
 _PASSIVE_RES_FP_RE = re.compile(
@@ -215,47 +202,15 @@ def is_connector_component(ref: str, comp: Component | None = None) -> bool:
     return bool(fp and _CONNECTOR_FP_RE.search(fp))
 
 
-_RES_VAL_RE = re.compile(
-    r"^\s*\d+(?:\.\d+)?\s*(?:[kKmM]?[Ω]|OHM|K|M|R)\s*$",
-    re.I,
-)
-
-
-_CAP_VAL_RE = re.compile(
-    r"^\s*\d+(?:\.\d+)?\s*(?:[pnuµμm]F?)\b",
-    re.I,
-)
-
-
 def _is_capacitor_component(ref: str, comp: Component | None = None) -> bool:
     """Return True for decoupling capacitor refdes (C1, CX1, CL1, CR1, CVC4) excluding resistors/connectors."""
-    r = ref.strip()
-    if _CONNECTOR_REF_RE.match(r):
-        return False
-    fp = str(comp.footprint_name or comp.footprint or "").strip() if comp is not None else ""
-    val = str(comp.value or "").strip() if comp is not None else ""
-    if comp is not None:
-        # Reject unambiguous non-capacitor footprints (allow R0402/R0603 on numbered C* since
-        # many EDA libraries reuse 2-pad SMD resistor footprints for MLCC capacitors).
-        if fp and (
-            _PASSIVE_DIODE_FP_RE.search(fp)
-            or _PASSIVE_LED_FP_RE.search(fp)
-            or _PASSIVE_SWITCH_FP_RE.search(fp)
-            or _PASSIVE_SHIELD_MECH_FP_RE.search(fp)
-            or _IND_FP_RE.search(fp)
-            or _CONNECTOR_FP_RE.search(fp)
-        ):
-            return False
-        if val and (_RES_VAL_RE.match(val) or _IND_VAL_RE.match(val)):
-            return False
-    if _CAP_REF_RE.match(r):
-        return True
-    if _LETTERED_CAP_REF_RE.match(r) and comp is not None:
-        if fp and _CAP_FP_RE.search(fp):
-            return True
-        if val and _CAP_VAL_RE.match(val) and not (fp and _PASSIVE_RES_FP_RE.search(fp)):
-            return True
-    return False
+    return is_capacitor_component(
+        ref,
+        comp,
+        allow_unannotated=True,
+        allow_safety_cx=True,
+        exclude_dnp=False,
+    )
 
 
 def _is_phase_node_name(name: str) -> bool:

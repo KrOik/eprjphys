@@ -560,3 +560,42 @@ test('Engine Drawer diagnostic actions copy, export sanitized JSON bundle, and o
   expect(connectedBundle.engine.pid).toBe(18420);
   expect(connectedBundle.engine.abi_fingerprint).toBe('abi1-94b0edc611c890b4');
 });
+
+test('showBanner renders optional secondary action button alongside primary action in banner and modal mirror', async () => {
+  const api = await import('panel:bridge');
+  const onPrimary = vi.fn();
+  const onSecondary = vi.fn();
+
+  const dlg = document.createElement('dialog');
+  dlg.setAttribute('open', '');
+  dlg.matches = (sel) => sel === ':modal';
+  document.body.appendChild(dlg);
+
+  api.showBanner('导入本地 PCB 文件需先连接本地计算引擎。', 'warn', {
+    recovery: 'engine',
+    actionLabel: '打开引擎状态',
+    onAction: onPrimary,
+    secondaryActionLabel: '体验示例板',
+    onSecondaryAction: onSecondary,
+  });
+
+  const primaryBtn = document.querySelector('#bannerActions [data-banner-action="action"]');
+  const secondaryBtn = document.querySelector('#bannerActions [data-banner-action="secondary-action"]');
+  expect(primaryBtn).not.toBeNull();
+  expect(primaryBtn.textContent).toBe('打开引擎状态');
+  expect(primaryBtn.classList.contains('btn-primary')).toBe(true);
+  expect(secondaryBtn).not.toBeNull();
+  expect(secondaryBtn.textContent).toBe('体验示例板');
+  expect(secondaryBtn.classList.contains('btn-primary')).toBe(false);
+
+  primaryBtn.click();
+  secondaryBtn.click();
+  expect(onPrimary).toHaveBeenCalledTimes(1);
+  expect(onSecondary).toHaveBeenCalledTimes(1);
+
+  const mirrorSecondary = dlg.querySelector('.eds-dialog-banner [data-banner-action="secondary-action"]');
+  expect(mirrorSecondary).not.toBeNull();
+  expect(mirrorSecondary.textContent).toBe('体验示例板');
+  mirrorSecondary.click();
+  expect(onSecondary).toHaveBeenCalledTimes(2);
+});

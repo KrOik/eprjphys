@@ -1269,6 +1269,15 @@
         });
         actionsEl.appendChild(btnIssue);
       }
+      if (o.secondaryActionLabel && typeof o.onSecondaryAction === 'function') {
+        const btnSec = document.createElement('button');
+        btnSec.type = 'button';
+        btnSec.className = 'btn btn-xs';
+        if (btnSec.dataset) btnSec.dataset.bannerAction = 'secondary-action';
+        btnSec.textContent = o.secondaryActionLabel;
+        btnSec.addEventListener('click', o.onSecondaryAction);
+        actionsEl.appendChild(btnSec);
+      }
       const btnClose = document.createElement('button');
       btnClose.type = 'button';
       if (withIds) btnClose.id = 'btnCloseBanner';

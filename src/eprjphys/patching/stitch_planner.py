@@ -14,7 +14,7 @@ from shapely import LineString, Point, Polygon
 
 from eprjphys.core.ir import BoardGeometry, Via
 from eprjphys.core.units import MIL_TO_MM
-from eprjphys.patching.corridor import _on_layer
+from eprjphys.patching.corridor import on_layer
 from eprjphys.patching.models import AdditivePatch, PatchKind
 from eprjphys.patching.virtual_apply import _apply_add_via
 from eprjphys.solvers.geodesic_2d import exact_edt_mm, geodesic_distance_mm
@@ -333,7 +333,7 @@ class _Placement:
         track_keepouts = []
         self._track_ko_layers = []
         for k in board.keepouts:
-            if len(k.exterior_mm) < 3 or not any(_on_layer(ly, k.layer) for ly in scene.layers):
+            if len(k.exterior_mm) < 3 or not any(on_layer(ly, k.layer) for ly in scene.layers):
                 continue
             geom = Polygon(k.exterior_mm).buffer(0)
             if k.blocks_tracks:
@@ -450,7 +450,7 @@ class _Placement:
             trace = LineString(path).buffer(width / 2 + self.clearance)
             axis = LineString(path)
             for idx in self._track_ko_tree.query(axis, predicate="dwithin", distance=width / 2):
-                if _on_layer(layer, self._track_ko_layers[idx]) and (
+                if on_layer(layer, self._track_ko_layers[idx]) and (
                     axis.distance(self._track_ko_tree.geometries[idx]) < width / 2 - 1e-10
                 ):
                     return False
@@ -461,8 +461,8 @@ class _Placement:
         neighbors = [(r, c) for r in range(i - 1, i + 2) for c in range(j - 1, j + 2)]
         for shape, layer in checks:
             for idx in self.tree.query(shape, predicate="intersects"):
-                s_geom, other, on_layer, hard = self.solids[idx]
-                if layer and on_layer and on_layer != layer:
+                s_geom, other, solid_layer, hard = self.solids[idx]
+                if layer and solid_layer and solid_layer != layer:
                     continue
                 if self.solid_meta[idx][0] == "keepout":
                     if layer is None and pt.distance(s_geom) < size[0] / 2 - 1e-10:
