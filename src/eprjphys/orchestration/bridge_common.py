@@ -734,7 +734,7 @@ def _solver_stack_status() -> dict[str, bool]:
 
 @lru_cache(maxsize=1)
 def _cached_solver_stack():
-    pkgs = ("numpy", "scipy", "shapely", "yaml", "pyamg", "skfem", "scikit_fem", "pyclipper")
+    pkgs = ("numpy", "scipy", "shapely", "yaml", "pyamg", "skfem", "scikit_fem")
     found = {name: importlib.util.find_spec(name) is not None for name in pkgs}
     return {
         "numpy": found["numpy"],
@@ -743,7 +743,6 @@ def _cached_solver_stack():
         "pyyaml": found["yaml"],
         "pyamg": found["pyamg"],
         "scikit_fem": found["skfem"] or found["scikit_fem"],
-        "pyclipper": found["pyclipper"],
     }
 
 

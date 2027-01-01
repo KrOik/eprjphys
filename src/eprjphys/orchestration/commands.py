@@ -87,7 +87,7 @@ from eprjphys.solvers.impedance import (
 
 
 def run_doctor(*, verify_browser: bool = False) -> dict[str, Any]:
-    optional_pkgs = ("scikit_fem", "skfem", "pyamg", "pyclipper")
+    optional_pkgs = ("scikit_fem", "skfem", "pyamg")
     installed = {
         name: importlib.util.find_spec(name) is not None
         for name in ("numpy", "scipy", "shapely", "yaml", *optional_pkgs)
@@ -109,7 +109,6 @@ def run_doctor(*, verify_browser: bool = False) -> dict[str, Any]:
             "numpy": installed["numpy"],
             "playwright": browser.package_installed,
             "pyamg": installed["pyamg"],
-            "pyclipper": installed["pyclipper"],
             "pyyaml": installed["yaml"],
             "scikit_fem": installed["skfem"] or installed["scikit_fem"],
             "scipy": installed["scipy"],

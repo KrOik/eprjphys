@@ -44,9 +44,9 @@ outline: [2, 3]
    - 读板、同步、补丁规划自动签发短句柄 `board_ref`（`c_<10位十六进制>`）与 `patch_refs`（`p_<10位十六进制>`），替代手工复写磁盘路径及复合 UUID。
    - 服务端在有界容量（默认 `512` 条、`1,800 s` TTL）内将句柄与会话瞬态保险箱指纹（`vault_key_fingerprint`）及板卡内容哈希绑定。未变更快照重复注册自动去重续期。
    - 外部改写磁盘文件、切换标签页、拖动走线或传入冲突参数时，服务端直接返回 `HANDLE_CONFLICT` 或 `HANDLE_EXPIRED`，并给出重新读板或重新规划指引。
-2. **有界内联与制品切片读取（`ArtifactResourceStore` + `PackedRows`）**：
-   - 单次内联输出硬上限为 **`24,000` 字符**。超限报告将完整原始结果存入进程内制品库，内联返回 `ArtifactSpillEnvelope`（摘要、顶层键、`slice_paths`、写板回执、`eprjphys://artifacts/{artifact_id}`）。
-   - 大型嵌套表采用 `PackedRows` 分块 `zlib` 压缩索引（每块上限 `256` 行 / `256 KiB` 原始 JSON），支持 RFC 6901 JSON Pointer 随机读取与 `offset` / `next_offset` 顺序续读。
+2. **有界内联与制品切片读取（`ArtifactResourceStore`）**：
+   - 单次内联输出硬上限为 **`24,000` 字符**。超限报告将完整原始结果存入进程内有界 TTL + LRU 制品库，内联返回 `ArtifactSpillEnvelope`（摘要、顶层键、`slice_paths`、写板回执、`eprjphys://artifacts/{artifact_id}`）。
+   - 制品切片读取支持 RFC 6901 JSON Pointer 随机定位与 `offset` / `next_offset` 顺序续读，返回深拷贝数据以隔离存储状态。
 3. **跨版本基准对齐**：
    - 固定端点直流测量默认将有限体积网格边线锚定至公共原点 `grid_origin_mm=[0, 0]`，采用真实焊盘铜面电极。同时输出双网格敏感度标记（`grid_shift_exceeds_delta`）并抑制相对容差 `10⁻¹⁰` 以内的浮点尾差。
    - 原理图与 PCB 引脚对照并列 `sheet_net`、`pcb_net`。缺失封装几何的占位焊盘归入 `unresolved_pads` 并附加 `coverage_note`。板图预览（`view="layout"`）复用前端同源 `PcbCanvasEngine` 渲染。

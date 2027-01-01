@@ -96,15 +96,11 @@ _LAZY_ATTRS: dict[str, tuple[str, str | None]] = {
     "run_standalone_stdio": ("eprjphys.composition.mcp_runtime", "run_standalone_stdio"),
     "run_stdio_tunnel": ("eprjphys.composition.mcp_runtime", "run_stdio_tunnel"),
     "BoardAnalysisBundle": ("eprjphys.pipeline", "BoardAnalysisBundle"),
-    "_BoardAnalysisBundle": ("eprjphys.pipeline", "BoardAnalysisBundle"),
     "build_html_report_data": ("eprjphys.pipeline", "build_html_report_data"),
     "_build_html_report_data": ("eprjphys.pipeline", "build_html_report_data"),
     "bundle_to_compact_dict": ("eprjphys.pipeline", "bundle_to_compact_dict"),
-    "_bundle_to_compact_dict": ("eprjphys.pipeline", "bundle_to_compact_dict"),
     "generate_patches_for_bundle": ("eprjphys.pipeline", "generate_patches_for_bundle"),
-    "_generate_patches_for_bundle": ("eprjphys.pipeline", "generate_patches_for_bundle"),
     "resolve_epcb2_file": ("eprjphys.pipeline", "resolve_epcb2_file"),
-    "_resolve_epcb2_file": ("eprjphys.pipeline", "resolve_epcb2_file"),
     "resolve_rail_inputs": ("eprjphys.pipeline", "resolve_rail_inputs"),
     "_resolve_rail_inputs": ("eprjphys.pipeline", "resolve_rail_inputs"),
     "run_analyze": ("eprjphys.pipeline", "run_analyze"),
@@ -183,10 +179,6 @@ def _daemon_exception_exit_code(exc: Exception, *, pretty: bool = False) -> int:
 
 def _effective_cli_version() -> str:
     return _lazy("_transport").effective_cli_version(_lazy)
-
-
-def _skill_directory() -> Path:
-    return _lazy("_transport").skill_directory()
 
 
 def _probe_client_config(
