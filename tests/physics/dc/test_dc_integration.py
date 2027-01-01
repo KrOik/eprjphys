@@ -272,7 +272,7 @@ def test_intent_save_does_not_bulk_confirm(bridge, tmp_path):
         item["confirmed"] = True
     payload["devices"] = [{"refdes": "U1", "confirmed": True, "dissipation_w": 0.1}]
     path = tmp_path / "power-intent.yaml"
-    body = dict(board_token=token, intent=payload, intent_path=str(path), save_to_disk=True)
+    body = dict(board_token=token, repo_root=str(tmp_path), intent=payload, intent_path=str(path), save_to_disk=True)
     bridge("intent", body)
     saved = load_power_intent(path)
     assert not any(r.confirmed for r in saved.rails + saved.devices)
