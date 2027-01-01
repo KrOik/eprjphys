@@ -1358,6 +1358,22 @@
     }
   }
 
+  function syncCurrentVectorsToggle(hm) {
+    if (typeof PhysicsHeatmapOverlays !== 'undefined' && PhysicsHeatmapOverlays &&
+        typeof PhysicsHeatmapOverlays.syncCurrentVectorsToggle === 'function') {
+      return PhysicsHeatmapOverlays.syncCurrentVectorsToggle(hm);
+    }
+    return false;
+  }
+
+  function drawCurrentVectorsOverlay(canvas, engine, hm, theme) {
+    if (typeof PhysicsHeatmapOverlays !== 'undefined' && PhysicsHeatmapOverlays &&
+        typeof PhysicsHeatmapOverlays.drawCurrentVectorsOverlay === 'function') {
+      return PhysicsHeatmapOverlays.drawCurrentVectorsOverlay(canvas, engine, hm, theme);
+    }
+    return 0;
+  }
+
   const legendDisposers = new WeakMap();
 
   function bindCanvasLegend(foot, side) {
@@ -1582,6 +1598,7 @@
       plot: plot && { ...plot, visible: !m && state.showHeatmapOverlay && !(standard && drawer), contours: $('chkFieldContours').checked },
     });
     syncPhysicsCanvasExportButton(Boolean(state.plotRect && (state.analysis || m)));
+    syncCurrentVectorsToggle(!m ? thermal : null);
     syncPhysicsProbeReadout();
     if (!state.plotRect || previousField !== state.plotRect.fieldArr) updateLegendPointer(null);
     if (m && state.plotRect) {
@@ -1597,6 +1614,7 @@
         plan, state.showHeatmapOverlay ? 0.72 : 0, engine.viewport.dpr);
       EpWatermark.applyToCanvas(canvas);
     } else if (state.plotRect) {
+      drawCurrentVectorsOverlay(canvas, engine, thermal, theme);
       drawRefinementBoxesOverlay(canvas, engine, theme);
       if (!standard || (PhysicsPanel.showPatches() && !drawer)) drawLinePatchGeometryOverlay(canvas, engine, theme);
       drawLayoutFindingOverlay(canvas, engine, theme);

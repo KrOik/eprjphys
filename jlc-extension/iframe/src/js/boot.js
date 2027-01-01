@@ -91,6 +91,9 @@
   }
   $('chkRefinementOverlay').addEventListener('change', scheduleHeatmapRender);
   $('chkFieldContours').addEventListener('change', scheduleHeatmapRender);
+  if ($('chkCurrentVectors')) {
+    $('chkCurrentVectors').addEventListener('change', scheduleHeatmapRender);
+  }
   if ($('chkShowHeatmapOverlay')) {
     $('chkShowHeatmapOverlay').addEventListener('change', (ev) => {
       setPcbOverlayVisible(/** @type {HTMLInputElement} */ (ev.target).checked);
@@ -255,6 +258,7 @@
   const coordMm = document.createElement('span');
   const coordMil = document.createElement('span');
   const fieldValue = document.createElement('span');
+  const flowAngle = document.createElement('span');
   function handlePhysicsCanvasAction(action) {
     if (action === 'toggle_probe') {
       const engine = typeof getPcbCanvasEngine === 'function' ? getPcbCanvasEngine() : null;
@@ -446,7 +450,15 @@
       coordMm.textContent = '(' + pt.xMm.toFixed(2) + ', ' + pt.yMm.toFixed(2) + ') mm';
       coordMil.textContent = '(' + pt.xMil.toFixed(1) + ', ' + pt.yMil.toFixed(1) + ') mil';
       fieldValue.textContent = '当前值: ' + valStr;
-      if (readout.firstChild !== coordMm) readout.replaceChildren(coordMm, coordMil, fieldValue);
+      const hasAngle = pt.flowAngleDeg !== null && pt.flowAngleDeg !== undefined && Number.isFinite(pt.flowAngleDeg);
+      if (hasAngle) {
+        flowAngle.textContent = '流向: ' + Math.round(pt.flowAngleDeg) + '°';
+        if (readout.firstChild !== coordMm || readout.lastChild !== flowAngle) {
+          readout.replaceChildren(coordMm, coordMil, fieldValue, flowAngle);
+        }
+      } else if (readout.firstChild !== coordMm || readout.lastChild !== fieldValue) {
+        readout.replaceChildren(coordMm, coordMil, fieldValue);
+      }
     }
   }
 

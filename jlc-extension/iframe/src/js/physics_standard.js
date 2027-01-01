@@ -28,7 +28,7 @@
         ['面板',['快速引导','btnPhysicsGuide'],['快捷键速查','btnOpenShortcuts'],['设置','btnOpenSettings']],
       ],
       display: [
-        ['热力场',['热力场叠加','chkShowHeatmapOverlay'],['等值线','chkFieldContours'],['精算区标注','chkRefinementOverlay']],
+        ['热力场',['热力场叠加','chkShowHeatmapOverlay'],['等值线','chkFieldContours'],['电流矢量','chkCurrentVectors'],['精算区标注','chkRefinementOverlay']],
         ['画布高亮',['当前网络铜线','chkHlCopper'],['过孔','chkHlVias'],['元件','chkHlComponents']],
         ['问题与改板',['热点及修改点','chkHlModified'],['总览叠加回流问题','splitsOverlay'],['总览叠加改板建议','patchOverlay']],
       ],
@@ -67,8 +67,12 @@
         `<div class="so-menu-heading" id="stdMenuGrp${gi}">${esc(group)}</div>` +
         items.map(([title, id]) => {
           if (name === 'display') {
-            const on = id === 'splitsOverlay' ? splitsOverlay : id === 'patchOverlay' ? patchOverlay : Boolean(/** @type {HTMLInputElement|null} */ ($(id))?.checked);
-            return `<button type="button" class="btn btn-xs so-menu-item" role="menuitemcheckbox" aria-checked="${on ? 'true' : 'false'}" data-filter="${id}" tabindex="-1"><span class="so-menu-check" aria-hidden="true">${on ? '✓' : ''}</span><span>${esc(title)}</span></button>`;
+            const inputEl = /** @type {HTMLInputElement|null} */ ($(id));
+            const disabled = Boolean(inputEl && inputEl.disabled);
+            const on = !disabled && (id === 'splitsOverlay' ? splitsOverlay : id === 'patchOverlay' ? patchOverlay : Boolean(inputEl?.checked));
+            const tip = inputEl?.closest?.('label')?.getAttribute('title') || inputEl?.title || '';
+            const tipAttr = tip ? ` title="${esc(tip)}"` : '';
+            return `<button type="button" class="btn btn-xs so-menu-item" role="menuitemcheckbox" aria-checked="${on ? 'true' : 'false'}" data-filter="${id}" tabindex="-1"${disabled ? ' disabled' : ''}${tipAttr}><span class="so-menu-check" aria-hidden="true">${on ? '✓' : ''}</span><span>${esc(title)}</span></button>`;
           }
           const integrityAttr = (id === 'zprofile' || id === 'crosstalk') ? ` data-integrity-open="${id}"` : '';
           return button(title, `role="menuitem" tabindex="-1" data-choice="${id}"${integrityAttr} ${/** @type {HTMLButtonElement|null} */ ($(id))?.disabled ? 'disabled' : ''}`, 'so-menu-item');
@@ -86,6 +90,7 @@
       el.style.top = Math.max(0, Math.min((rect.bottom + 3) / zoom, innerHeight / zoom - el.offsetHeight)) + 'px';
     }
     function toggleDisplayFilter(btn) {
+      if (!btn || btn.disabled) return;
       const id = btn.dataset.filter;
       if (!id) return;
       let next = btn.getAttribute('aria-checked') !== 'true';
@@ -98,6 +103,7 @@
       } else {
         const input = /** @type {HTMLInputElement|null} */ ($(id));
         if (input) {
+          if (input.disabled) return;
           input.click();
           next = Boolean(input.checked);
         }
