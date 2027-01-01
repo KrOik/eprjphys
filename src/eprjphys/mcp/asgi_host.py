@@ -35,6 +35,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from eprjphys.core.vault_crypto import vault_key_fingerprint
 from eprjphys.mcp.constants import (
+    CLIENT_BINDING_EXPLICIT_ID_CLAIM,
     DEFAULT_DYNAMIC_MCP_PATH,
     DEFAULT_MCP_PATH,
     DEFAULT_PCB_PROBES_PATH,
@@ -189,7 +190,14 @@ class LoopbackOriginGuardMiddleware:
         ]
         binding = hashlib.sha256(json.dumps(source).encode()).hexdigest()
         if scope.get("user") is None:
-            scope["user"] = AuthenticatedUser(AccessToken(token="", client_id=binding, scopes=[]))
+            scope["user"] = AuthenticatedUser(
+                AccessToken(
+                    token="",
+                    client_id=binding,
+                    scopes=[],
+                    claims={CLIENT_BINDING_EXPLICIT_ID_CLAIM: bool(client_ids)},
+                )
+            )
         await self.app(scope, receive, send)
 
 
