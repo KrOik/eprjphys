@@ -16,7 +16,7 @@ import eprjphys.pipeline as _pipeline
 from eprjphys.adapters.topology import complete_rail_roles, draft_project_intent
 from eprjphys.core.dc_precheck import DEFAULT_POWER_GRID_CELLS
 from eprjphys.core.intent import PowerIntent
-from eprjphys.core.payload import PREC_MM, dumps_canonical
+from eprjphys.core.payload import PREC_MM, dumps_canonical, sanitize_error_text
 from eprjphys.core.performance_mode import performance_budget_scope
 from eprjphys.core.vault_crypto import vault_key_fingerprint
 from eprjphys.core.watermark import maybe_seal_structured_dict
@@ -44,6 +44,7 @@ from eprjphys.pipeline import (
     safe_load_power_intent as _safe_load_power_intent,
 )
 from eprjphys.server.progressive_jobs import job_stages
+from eprjphys.services.output_paths import reject_protected_metadata_dirs
 from eprjphys.solvers.field_whatif import evaluate_whatif_local_roi
 from eprjphys.vcs.store import HardwareRepo, VcsError
 
@@ -88,7 +89,127 @@ from .workspace import (
 )
 
 if TYPE_CHECKING:
+    from .cache import CachedBoardEntry
     from .server import BridgeServer
+
+
+_INTENT_ALLOWED_SUFFIXES: frozenset[str] = frozenset({".yaml", ".yml"})
+
+
+def _resolve_intent_anchor_root(
+    *,
+    repo_root: str | None,
+    board_path: str | None,
+    entry: CachedBoardEntry | None,
+) -> Path | None:
+    """Resolve the anchoring directory for bridge intent file reads/writes."""
+    if repo_root is not None:
+        if "\x00" in repo_root:
+            raise BridgeValidationError(
+                "Invalid null byte in 'repo_root'.", error_code="INVALID_PARAM"
+            )
+        return Path(repo_root).resolve()
+    if board_path is not None:
+        if "\x00" in board_path:
+            raise BridgeValidationError(
+                "Invalid null byte in 'board_path'.", error_code="INVALID_PARAM"
+            )
+        return Path(board_path).resolve().parent
+    if entry is not None and not entry.workspace_error:
+        if entry.managed_workspace_root:
+            return Path(entry.managed_workspace_root).resolve()
+        if entry.managed_board_path:
+            return Path(entry.managed_board_path).resolve().parent
+    return None
+
+
+def _validate_intent_path(
+    raw_path: str,
+    *,
+    anchor_root: Path | None,
+    field_name: str = "intent_path",
+) -> Path:
+    """Validate an intent file path for anchoring, containment, suffix, symlinks, and metadata dirs."""
+    cleaned = raw_path.strip()
+    if not cleaned:
+        raise BridgeValidationError(
+            f"Parameter '{field_name}' must be a non-empty string.",
+            error_code="INVALID_PARAM",
+        )
+    if "\x00" in cleaned:
+        raise BridgeValidationError(
+            f"Invalid null byte in '{field_name}'.",
+            error_code="INVALID_PARAM",
+        )
+
+    candidate = Path(cleaned)
+    safe_raw = sanitize_error_text(cleaned)
+    if ".." in candidate.parts or ".." in Path(cleaned.replace("\\", "/")).parts:
+        raise BridgeValidationError(
+            f"Path traversal ('..') is forbidden in '{field_name}': {safe_raw!r}",
+            error_code="INVALID_PARAM",
+        )
+
+    if anchor_root is None:
+        raise BridgeValidationError(
+            f"Parameter '{field_name}' requires 'repo_root', 'board_path', or a workspace-backed 'board_token'.",
+            error_code="INVALID_PARAM",
+        )
+
+    base_root = anchor_root.resolve()
+    raw_target = candidate if candidate.is_absolute() else (base_root / candidate)
+
+    if raw_target.is_symlink():
+        raise BridgeValidationError(
+            f"Parameter '{field_name}' cannot target a symbolic link.",
+            error_code="INVALID_PARAM",
+        )
+
+    if not candidate.is_absolute():
+        cur = base_root
+        for part in candidate.parts:
+            cur = cur / part
+            if cur.is_symlink():
+                raise BridgeValidationError(
+                    f"Parameter '{field_name}' cannot traverse a symbolic link.",
+                    error_code="INVALID_PARAM",
+                )
+    elif candidate.is_relative_to(base_root):
+        cur = base_root
+        for part in candidate.relative_to(base_root).parts:
+            cur = cur / part
+            if cur.is_symlink():
+                raise BridgeValidationError(
+                    f"Parameter '{field_name}' cannot traverse a symbolic link.",
+                    error_code="INVALID_PARAM",
+                )
+
+    resolved = raw_target.resolve()
+    if resolved == base_root or not resolved.is_relative_to(base_root):
+        raise BridgeValidationError(
+            f"Parameter '{field_name}' must stay inside the workspace, repository, or board directory.",
+            error_code="INVALID_PARAM",
+        )
+
+    if (
+        candidate.suffix.lower() not in _INTENT_ALLOWED_SUFFIXES
+        or resolved.suffix.lower() not in _INTENT_ALLOWED_SUFFIXES
+    ):
+        raise BridgeValidationError(
+            f"Parameter '{field_name}' must end with .yaml or .yml.",
+            error_code="INVALID_PARAM",
+        )
+
+    managed_root = _managed_workspaces_root()
+    metadata_check_path = (
+        resolved.relative_to(managed_root) if resolved.is_relative_to(managed_root) else resolved
+    )
+    try:
+        reject_protected_metadata_dirs(metadata_check_path, safe_raw)
+    except ValueError as exc:
+        raise BridgeValidationError(str(exc), error_code="INVALID_PARAM") from exc
+
+    return resolved
 
 
 class WhatIfController(DomainController):
@@ -923,22 +1044,31 @@ class WhatIfController(DomainController):
         token = (query.get("board_token", [""])[0] or "").strip()
         net = (query.get("net", [""])[0] or "").strip() or None
         raw_path = (query.get("intent_path", [""])[0] or "").strip() or None
+        repo_root_str = (query.get("repo_root", [""])[0] or "").strip() or None
+        board_path_str = (query.get("board_path", [""])[0] or "").strip() or None
         reset_draft = (query.get("reset", [""])[0] or "").strip().lower() in {"1", "true", "yes"}
 
         entry = self.ctx.board._require_cached_entry(token) if token else None
-        intent_path = (
-            None
-            if reset_draft
-            else (
-                Path(raw_path)
-                if raw_path
-                else (
-                    Path(entry.intent_path)
-                    if (entry is not None and entry.intent_path)
-                    else None
+        intent_path: Path | None = None
+        if not reset_draft:
+            if raw_path is not None:
+                anchor_root = _resolve_intent_anchor_root(
+                    repo_root=repo_root_str,
+                    board_path=board_path_str,
+                    entry=entry,
                 )
-            )
-        )
+                intent_path = _validate_intent_path(raw_path, anchor_root=anchor_root)
+            elif entry is not None and entry.intent_path:
+                explicit_anchor = (
+                    _resolve_intent_anchor_root(
+                        repo_root=repo_root_str,
+                        board_path=board_path_str,
+                        entry=None,
+                    )
+                    if (repo_root_str is not None or board_path_str is not None)
+                    else Path(entry.intent_path).resolve().parent
+                )
+                intent_path = _validate_intent_path(entry.intent_path, anchor_root=explicit_anchor)
 
         extra_fields: dict[str, dict[str, Any]] = {}
         if reset_draft and entry is not None:
@@ -1054,27 +1184,39 @@ class WhatIfController(DomainController):
             if entry.draft_intent:
                 new_intent = complete_rail_roles(new_intent, entry.draft_intent)
 
+        repo_root_str = _vcs_opt_str(data, "repo_root")
+        board_path_str = _vcs_opt_str(data, "board_path")
+        anchor_root = _resolve_intent_anchor_root(
+            repo_root=repo_root_str,
+            board_path=board_path_str,
+            entry=entry,
+        )
+        using_cached_intent_path = False
         if save_to_disk and not path_str:
-            repo_root_str = _vcs_opt_str(data, "repo_root")
-            board_path_str = _vcs_opt_str(data, "board_path")
             if repo_root_str:
                 path_str = str(Path(repo_root_str).resolve() / "power-intent.yaml")
             elif board_path_str:
                 path_str = str(Path(board_path_str).resolve().parent / "power-intent.yaml")
             elif entry is not None and entry.intent_path:
                 path_str = entry.intent_path
-            elif entry is not None and entry.managed_workspace_root:
-                path_str = str(Path(entry.managed_workspace_root) / "power-intent.yaml")
+                using_cached_intent_path = True
+            elif entry is not None and entry.managed_workspace_root and not entry.workspace_error:
+                path_str = str(Path(entry.managed_workspace_root).resolve() / "power-intent.yaml")
 
         saved_path: str | None = None
         if save_to_disk and path_str:
-            target_path = Path(path_str)
+            effective_anchor = (
+                Path(path_str).resolve().parent
+                if using_cached_intent_path and repo_root_str is None and board_path_str is None
+                else anchor_root
+            )
+            target_path = _validate_intent_path(path_str, anchor_root=effective_anchor)
             board = entry.board if entry is not None else None
-            if target_path.resolve().is_relative_to(_managed_workspaces_root()):
+            if target_path.is_relative_to(_managed_workspaces_root()):
                 from .vcs_helpers import _vcs_validate_repo_root
 
                 validated_ws_root = _vcs_validate_repo_root(
-                    target_path.resolve().parent,
+                    target_path.parent,
                     allowed_roots=getattr(self.server, "allowed_repo_roots", ()),
                 )
                 repo = HardwareRepo(validated_ws_root)
@@ -1084,7 +1226,7 @@ class WhatIfController(DomainController):
                     or target_path.name != "power-intent.yaml"
                 ):
                     raise VaultAccessDeniedError()
-                _ensure_managed_baseline(target_path.resolve().parent)
+                _ensure_managed_baseline(target_path.parent)
                 if is_yaml_mode and isinstance(raw_yaml_text, str):
                     text_out = (
                         raw_yaml_text if raw_yaml_text.endswith("\n") else raw_yaml_text + "\n"
