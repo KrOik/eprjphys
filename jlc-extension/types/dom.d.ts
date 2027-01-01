@@ -541,14 +541,17 @@ interface PanelTags {
   "engineCopyCodex": "button";
   "engineCopyCommand": "button";
   "engineCopyConfig": "button";
+  "engineCopyDiagnostics": "button";
   "engineCopyPip": "button";
   "engineCopyUv": "button";
   "engineCopyWheel": "button";
   "engineDiagnosticsDetails": "details";
+  "engineDiagnosticsHint": "p";
   "engineDownloadSkills": "button";
   "engineDownloadWheel": "button";
   "engineDrawer": "dialog";
   "engineEndpointDetails": "details";
+  "engineExportDiagnostics": "button";
   "engineHint": "p";
   "engineInstall": "button";
   "engineInstallGuide": "p";
@@ -565,6 +568,7 @@ interface PanelTags {
   "enginePanelSetup": "div";
   "enginePhase": "strong";
   "engineRepair": "button";
+  "engineReportIssue": "button";
   "engineRestart": "button";
   "engineRetry": "button";
   "engineSetup": "details";

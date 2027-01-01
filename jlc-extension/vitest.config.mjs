@@ -105,6 +105,8 @@ const groups = {
       'formatRunningEngineVersion', 'computeSha256Hex', 'verifyBundledArchiveBuffer',
       'evaluateEngineUpgradeNeed', 'bridgeRequest', 'normalizeError', 'setConnStatus',
       'showBanner', 'showErrorBanner', 'hideBanner', 'buildSanitizedDiagnosticReport',
+      'buildSanitizedDiagnosticBundle', 'buildDiagnosticIssueUrl', 'openExternalIssueUrl',
+      'exportDiagnosticBundle', 'DIAGNOSTIC_ISSUE_URL', 'MAX_ISSUE_URL_CHARS',
       'sanitizeDiagnosticText', 'TRANSIENT_RETRY_ERROR_CODES', 'MAX_DIAGNOSTIC_DETAIL_CHARS',
       'hasPendingBridgeWork', 'state', 'VaultSecurity', 'initBridgeUrl',
       'getValidatedBridgeBase', 'confirmAndApplyBridgeUrl', 'parseEngineEndpointUrl',
