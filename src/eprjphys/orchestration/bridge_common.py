@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 
 from eprjphys import __version__
 from eprjphys.core.ir import BoardGeometry
-from eprjphys.core.payload import PREC_MIL, PREC_MM, dumps_canonical, quantize_float
+from eprjphys.core.payload import PREC_MIL, PREC_MM, dumps_canonical
 from eprjphys.core.performance_mode import (
     PERFORMANCE_MODE_RATIO,
     PerformanceBudget,
@@ -31,6 +31,8 @@ from eprjphys.core.progressive import current_progressive_tracker
 from eprjphys.core.units import MIL_TO_MM
 from eprjphys.core.vault_crypto import EphemeralSecretBox
 from eprjphys.naming import PCB_MCP_PATH
+from eprjphys.orchestration.common import _q0 as _q0
+from eprjphys.orchestration.common import _round_pt as _round_pt
 from eprjphys.patching.models import PatchKind
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.worker_runner import current_cancel, current_deadline
@@ -503,15 +505,6 @@ VAULT_ACCESS_HINT = (
 class VaultAccessDeniedError(PermissionError):
     def __init__(self) -> None:
         super().__init__(VAULT_ACCESS_HINT)
-
-
-def _q0(val: float, decimals: int) -> float:
-    q = quantize_float(val, decimals)
-    return 0.0 if q is None else q
-
-
-def _round_pt(pt: tuple[float, float]) -> list[float]:
-    return [_q0(pt[0], 5), _q0(pt[1], 5)]
 
 
 def _fast_dumps_canonical(payload: Any) -> str:
