@@ -24,6 +24,8 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any, Literal
 
+from .net_classification import POWER_NET_RE as _POWER_NET_RE
+
 SCHEMA_VERSION: str = "eprjphys/pinout/v1"
 
 NetClass = Literal["ground", "power", "diff_pair", "bus_signal", "signal", "auto_net"]
@@ -46,13 +48,6 @@ _AUTO_NET_RE = re.compile(
 )
 _GND_NET_RE = re.compile(
     r"^(?:[ADP]?GND(?:_|\b|$)\w*|GND\w*|VSS\w*|AGND\w*|DGND\w*|PGND\w*|COM)$",
-    re.I,
-)
-_POWER_NET_RE = re.compile(
-    r"^(?:[+-]?\d+(?:[._V]\d*)?V\d*(?:_|\b|$)"
-    r"|(?:A|D|P|IO|SYS|CORE|BAT|USB)?V(?:CC|DD|BUS|BAT|IN|OUT|SYS|CORE|REF|PP|TT|MEM|IO|REG)\w*"
-    r"|P\d+V\d*\w*"
-    r"|SYS_\d+V\w*)",
     re.I,
 )
 _BUS_SIGNAL_RE = re.compile(

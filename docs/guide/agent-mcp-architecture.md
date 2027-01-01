@@ -26,11 +26,11 @@ outline: [2, 3]
 ### 1.1 工具命中率 {#_1-提高模型工具命中率-tool-hit-rate}
 
 1. **单一机器词表与两级命名（统一命令词表）**：
-   - 词表总计 `98` 条命令定义，派生出 **`92` 个 MCP 工具**（覆盖 `workbench`、`board`、`power`、`signal`、`patch`、`ci`、`vcs`、`intent`、`kit`、`plan`、`engine`、`watermark`、`telemetry`、`unsafe` 共 **`14` 个业务域**）与 `88` 个 CLI 业务命令（另含 `6` 个纯 CLI 命令、`daemon`/`mcp` 传输域）。统一采用 `eprjphys_<domain>_<action>` 命名（CLI 对应 `eprjphys <domain> <action>`）。
+   - 词表总计 `110` 条命令定义，派生出 **`102` 个 MCP 工具**（覆盖 `workbench`、`board`、`power`、`signal`、`patch`、`ci`、`vcs`、`intent`、`kit`、`plan`、`engine`、`watermark`、`telemetry`、`unsafe` 共 **`14` 个业务域**）与 `97` 个 CLI 业务命令（另含 `8` 个纯 CLI 命令、`daemon`/`mcp` 传输域）。统一采用 `eprjphys_<domain>_<action>` 命名（CLI 对应 `eprjphys <domain> <action>`）。
    - 不保留模糊缩写或历史别名。在线实时 DRC 固定为 `eprjphys_workbench_drc`。历史归档违规检索固定为 `eprjphys_ci_findings`。离线保存板铜皮与可制造性检查固定为 `eprjphys_ci_dfm`。
    - 补丁与布线拆分为只读规划（`eprjphys_patch_propose`、`eprjphys_patch_stitch`、`eprjphys_patch_plan_route`、`eprjphys_patch_plan_length_match`）与获权执行（`eprjphys_patch_apply_proposal`、`eprjphys_patch_apply_stitch`、`eprjphys_workbench_apply_route`、`eprjphys_workbench_apply_length_match`）。
 2. **动态工具集按需加载（`/mcp/dynamic`）**：
-   - Streamable HTTP 默认使用 `/mcp`。无私有会话头客户端直接使用固定的 `8` 个入口。全量 `92` 个工具通过 `/mcp/static` 获取。详见[接入 MCP](./automation/mcp-integration.md)。
+   - Streamable HTTP 默认使用 `/mcp`。无私有会话头客户端直接使用固定的 `8` 个入口。全量 `102` 个工具通过 `/mcp/static` 获取。详见[接入 MCP](./automation/mcp-integration.md)。
    - `stdio` 默认同样列出 **8 个入口**：`6` 个基础工具（`eprjphys_kit_doctor`、`eprjphys_kit_artifact`、`eprjphys_kit_tools`、`eprjphys_workbench_peers`、`eprjphys_workbench_current`、`eprjphys_board_validate`）加 `2` 个分发入口（`eprjphys_kit_read`、`eprjphys_kit_write`）。只传 `name` 查看参数，另传 `arguments` 对象才会执行。
    - 初始清单字节预算上限为 `11,000 B`。`eprjphys_kit_tools` 接受中英文 `query`，按需候选附带 `call_via`。单个候选参数说明在长度允许时直接返回 `input_schema`。检索与调用均不改变工具清单。
 3. **Skill 主入口瘦身**：
@@ -44,9 +44,9 @@ outline: [2, 3]
    - 读板、同步、补丁规划自动签发短句柄 `board_ref`（`c_<10位十六进制>`）与 `patch_refs`（`p_<10位十六进制>`），替代手工复写磁盘路径及复合 UUID。
    - 服务端在有界容量（默认 `512` 条、`1,800 s` TTL）内将句柄与会话瞬态保险箱指纹（`vault_key_fingerprint`）及板卡内容哈希绑定。未变更快照重复注册自动去重续期。
    - 外部改写磁盘文件、切换标签页、拖动走线或传入冲突参数时，服务端直接返回 `HANDLE_CONFLICT` 或 `HANDLE_EXPIRED`，并给出重新读板或重新规划指引。
-2. **有界内联与制品切片读取（`ArtifactResourceStore` + `PackedRows`）**：
-   - 单次内联输出硬上限为 **`24,000` 字符**。超限报告将完整原始结果存入进程内制品库，内联返回 `ArtifactSpillEnvelope`（摘要、顶层键、`slice_paths`、写板回执、`eprjphys://artifacts/{artifact_id}`）。
-   - 大型嵌套表采用 `PackedRows` 分块 `zlib` 压缩索引（每块上限 `256` 行 / `256 KiB` 原始 JSON），支持 RFC 6901 JSON Pointer 随机读取与 `offset` / `next_offset` 顺序续读。
+2. **有界内联与制品切片读取（`ArtifactResourceStore`）**：
+   - 单次内联输出硬上限为 **`24,000` 字符**。超限报告将完整原始结果存入进程内有界 TTL + LRU 制品库，内联返回 `ArtifactSpillEnvelope`（摘要、顶层键、`slice_paths`、写板回执、`eprjphys://artifacts/{artifact_id}`）。
+   - 制品切片读取支持 RFC 6901 JSON Pointer 随机定位与 `offset` / `next_offset` 顺序续读，返回深拷贝数据以隔离存储状态。
 3. **跨版本基准对齐**：
    - 固定端点直流测量默认将有限体积网格边线锚定至公共原点 `grid_origin_mm=[0, 0]`，采用真实焊盘铜面电极。同时输出双网格敏感度标记（`grid_shift_exceeds_delta`）并抑制相对容差 `10⁻¹⁰` 以内的浮点尾差。
    - 原理图与 PCB 引脚对照并列 `sheet_net`、`pcb_net`。缺失封装几何的占位焊盘归入 `unresolved_pads` 并附加 `coverage_note`。板图预览（`view="layout"`）复用前端同源 `PcbCanvasEngine` 渲染。
@@ -65,7 +65,7 @@ outline: [2, 3]
 
 | 指标项 | 调整前 / 基准值 | 现行契约 / 基准值 | 单位 |
 | --- | ---: | ---: | --- |
-| 初始工具目录入口数 | 92 | 8 | 个 |
+| 初始工具目录入口数 | 102 | 8 | 个 |
 | 初始工具清单体积上限 | — | 11,000 | B |
 | `SKILL.md` 主入口体积 | 8,124 | 4,043 | B |
 | `SKILL.md` 主入口 Token 估算 | 2,528 | 1,283 | token |
@@ -110,7 +110,7 @@ outline: [2, 3]
 
 ### 2.4 Schema 压缩与错误信封 {#_4-json-schema-图压缩与标准化溢出-错误信封}
 
-1. **Schema 无损瘦身（`_compact_schema`）**：递归移除冗余 `title`、`default: null`、默认 `additionalProperties: true`。将可空联合 `anyOf: [{type: T}, {type: "null"}]` 折叠为 `type: [T, "null"]`。请求基类 `McpRequestModel` 开启 `extra="forbid"`、`allow_inf_nan=False`。输出 Schema 使用轻量级 `if: {required: ["truncated"]} / then / else`，避免在 `92` 个工具定义中重复展开完整溢出信封。
+1. **Schema 无损瘦身（`_compact_schema`）**：递归移除冗余 `title`、`default: null`、默认 `additionalProperties: true`。将可空联合 `anyOf: [{type: T}, {type: "null"}]` 折叠为 `type: [T, "null"]`。请求基类 `McpRequestModel` 开启 `extra="forbid"`、`allow_inf_nan=False`。输出 Schema 使用轻量级 `if: {required: ["truncated"]} / then / else`，避免在 `102` 个工具定义中重复展开完整溢出信封。
 2. **标准信封**：
    - 超限转存返回 `truncated: true`、`artifact_id`、`resource_uri`、`first_chunk_uri`、`full_char_count`、`budget_char_limit`、`top_level_keys`、`summary`、`read_instructions`。
    - 错误响应由 MCP v2 第 6 层异常映射（`src/eprjphys/mcp/middleware.py` 中的 `map_exception_to_error_result`）统一生成，经 `redact_pii` 对错误消息脱敏后返回 `CallToolResult(isError=True)`，包含 `ok: false`、`error_code`、`message`、`recovery_hints`、`correlation_id`、`retry_safe` 及可选 `details`。

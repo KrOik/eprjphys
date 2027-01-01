@@ -1128,28 +1128,28 @@ def test_http_bridge_rejects_cross_pcb_index_and_condition_drift_partial_rerun(
     thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
     thread.start()
     try:
-        # 1. Full async run on pcb_index=0
+        # 1. Full async run on pcb_index=1
         init0 = request(
             "/api/v1/ci/run",
             {
                 "board_path": str(board),
-                "pcb_index": 0,
+                "pcb_index": 1,
                 "target": "tapeout-signoff",
                 "async_job": True,
             },
         )
         done0 = wait_job(init0["job_id"])
         assert done0["status"] == "done"
-        assert done0["report"]["pcb_index"] == 0
+        assert done0["report"]["pcb_index"] == 1
         assert physics_calls == 1
 
-        # 2. Cross-pcb_index partial rerun (pcb_index=1) with require_full_signoff=True -> HTTP 400
+        # 2. Cross-pcb_index partial rerun (pcb_index=2) with require_full_signoff=True -> HTTP 400
         with pytest.raises(urllib.error.HTTPError) as exc_pcb:
             request(
                 "/api/v1/ci/run",
                 {
                     "board_path": str(board),
-                    "pcb_index": 1,
+                    "pcb_index": 2,
                     "target": "tapeout-signoff",
                     "async_job": True,
                     "stages": ["constraints"],
@@ -1166,7 +1166,7 @@ def test_http_bridge_rejects_cross_pcb_index_and_condition_drift_partial_rerun(
             "/api/v1/ci/run",
             {
                 "board_path": str(board),
-                "pcb_index": 1,
+                "pcb_index": 2,
                 "target": "tapeout-signoff",
                 "async_job": True,
                 "stages": ["constraints"],
@@ -1184,7 +1184,7 @@ def test_http_bridge_rejects_cross_pcb_index_and_condition_drift_partial_rerun(
                 "/api/v1/ci/run",
                 {
                     "board_path": str(board),
-                    "pcb_index": 0,
+                    "pcb_index": 1,
                     "target": "tapeout-signoff",
                     "dx_mm": 0.25,
                     "async_job": True,

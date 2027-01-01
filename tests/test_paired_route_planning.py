@@ -6,7 +6,7 @@ import pytest
 
 from eprjphys.core.ir import BoardDesignRules, NetInfo, Pad
 from eprjphys.mcp.schemas.remedy import RemedyAnchorsRequest
-from eprjphys.patching.anchor_geometry import _grid_dimension
+from eprjphys.patching.anchor_geometry import grid_dimension
 from eprjphys.patching.anchor_router import (
     AnchorRouteConfig,
     SpanConstraint,
@@ -204,7 +204,7 @@ def test_solver_uses_writer_precision_without_relaxing_minima():
     plan = plan_anchor_routes(board, config)
     assert plan.status == "planned" and plan.rule_check_passed
     assert plan.spans[0].gap_mm == 0.1521
-    assert _grid_dimension(0.127001, 0.127001) == 0.1271
+    assert grid_dimension(0.127001, 0.127001) == 0.1271
     for value in [0.152, 0.15200121]:
         constraints = SpanConstraint(tune_allowed=False, gap_mm=value)
         spec = replace(config.spans[0], constraints=constraints)

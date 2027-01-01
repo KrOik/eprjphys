@@ -82,6 +82,81 @@ def test_search_cannot_reveal_forbidden_tools() -> None:
         assert set(naming.match_commands(query, allowed)) <= allowed
 
 
+def test_plural_and_inflection_folding_preserves_word_boundaries() -> None:
+    assert "eprjphys_power_thermal_solve" in naming.match_commands("hotspot", naming.MCP_COMMANDS)
+    assert "eprjphys_power_thermal_solve" in naming.match_commands("hotspots", naming.MCP_COMMANDS)
+
+    # Prefix boundaries are never stripped: "lock" != "unlock", "ir" != "wire".
+    assert naming._token_forms("lock").isdisjoint(naming._token_forms("unlock"))  # noqa: SLF001
+    assert naming._token_forms("ir").isdisjoint(naming._token_forms("wire"))  # noqa: SLF001
+
+    lock_matches = naming.match_commands("lock", naming.MCP_COMMANDS, limit=None)
+    assert lock_matches[0] == "eprjphys_vcs_lock"
+
+    locks_matches = naming.match_commands("locks", naming.MCP_COMMANDS, limit=None)
+    assert locks_matches[0] == "eprjphys_vcs_locks"
+
+    unlock_matches = naming.match_commands("unlock", naming.MCP_COMMANDS, limit=None)
+    assert unlock_matches[0] == "eprjphys_vcs_unlock"
+    assert "eprjphys_vcs_lock" not in unlock_matches
+
+    assert "eprjphys_power_solve" in naming.match_commands("ir", naming.MCP_COMMANDS)
+    assert "eprjphys_power_solve" not in naming.match_commands("wire", naming.MCP_COMMANDS)
+
+
+@pytest.mark.parametrize(
+    ("query", "expected_any"),
+    [
+        ("hotspot", {"eprjphys_power_thermal_solve"}),
+        ("fem", {"eprjphys_power_via_3d", "eprjphys_power_ac_loss", "eprjphys_signal_impedance_tolerance"}),
+        ("fvm", {"eprjphys_power_solve", "eprjphys_power_thermal_solve", "eprjphys_kit_benchmark"}),
+        ("skin", {"eprjphys_power_ac_loss", "eprjphys_signal_foil_ac"}),
+        ("gate", {"eprjphys_ci_status", "eprjphys_ci_run"}),
+        ("core", {"eprjphys_kit_tools", "eprjphys_kit_artifact"}),
+        (
+            "patch_write",
+            {"eprjphys_patch_apply_proposal", "eprjphys_patch_apply_stitch", "eprjphys_board_layout_copy"},
+        ),
+    ],
+)
+def test_curated_synonyms_partial_keywords_and_toolset_matching(
+    query: str, expected_any: set[str]
+) -> None:
+    matches = naming.match_commands(query, naming.MCP_COMMANDS)
+    assert matches, f"Expected non-empty matches for {query!r}"
+    assert expected_any & set(matches), f"Expected one of {expected_any} in {matches}"
+
+
+@pytest.mark.parametrize(
+    ("domain", "required_in_top_eight"),
+    [
+        ("power", {"eprjphys_power_solve", "eprjphys_power_thermal_solve", "eprjphys_power_scan"}),
+        ("board", {"eprjphys_board_validate", "eprjphys_board_inspect", "eprjphys_board_diff"}),
+        ("signal", {"eprjphys_signal_impedance", "eprjphys_signal_waveform", "eprjphys_signal_crosstalk"}),
+        ("vcs", {"eprjphys_vcs_status", "eprjphys_vcs_commit", "eprjphys_vcs_diff"}),
+        ("ci", {"eprjphys_ci_run", "eprjphys_ci_status", "eprjphys_ci_findings"}),
+        (
+            "workbench",
+            {
+                "eprjphys_workbench_current",
+                "eprjphys_workbench_peers",
+                "eprjphys_workbench_sync",
+                "eprjphys_workbench_drc",
+            },
+        ),
+    ],
+)
+def test_domain_priority_ranking_surfaces_primary_tools(
+    domain: str, required_in_top_eight: set[str]
+) -> None:
+    top_eight = naming.match_commands(domain, naming.MCP_COMMANDS)
+    assert len(top_eight) == 8
+    assert required_in_top_eight <= set(top_eight)
+    all_ranked = naming.match_commands(domain, naming.MCP_COMMANDS, limit=None)
+    assert len(all_ranked) > 8
+    assert all_ranked[:8] == top_eight
+
+
 def _subparser_choices(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
     for action in parser._actions:  # noqa: SLF001 - argparse introspection
         if isinstance(action, argparse._SubParsersAction):  # noqa: SLF001
