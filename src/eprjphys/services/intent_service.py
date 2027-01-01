@@ -16,7 +16,6 @@ from typing import Any
 
 from eprjphys import pipeline
 from eprjphys.adapters import load_board
-from eprjphys.adapters.jlc_eprj3 import load_jlc_board
 from eprjphys.core.envelope import canonical_json_fingerprint
 from eprjphys.core.intent import (
     DevicePowerIntent,
@@ -35,7 +34,6 @@ from eprjphys.services.board_selector import (
 from eprjphys.services.board_selector import (
     resolve_board_handle_record,
     resolve_board_source,
-    resolve_live_panel_board_path,
 )
 from eprjphys.services.output_paths import check_output_root, reject_protected_metadata_dirs
 from eprjphys.services.runtime_contracts import (
@@ -206,19 +204,6 @@ def mint_runtime_patch_refs(
     for patch_dict, p_ref in zip(patches, refs, strict=False):
         patch_dict["patch_ref"] = p_ref
     return refs
-
-
-def _resolve_live_panel_board_path(
-    runtime: McpRuntimeContext | None,
-    *,
-    target_client_id: str | None = None,
-    target_document_uuid: str | None = None,
-) -> Path | None:
-    return resolve_live_panel_board_path(
-        runtime,
-        target_client_id=target_client_id,
-        target_document_uuid=target_document_uuid,
-    )
 
 
 def resolve_board_selector(
@@ -437,6 +422,7 @@ def run_intent_glance(
     board_path: str | Path | None = None,
     board_ref: str | None = None,
     board_token: str | None = None,
+    pcb_index: int | None = None,
     intent_path: str | Path | None = None,
     net: str | None = None,
     runtime: McpRuntimeContext | None = None,
@@ -447,6 +433,7 @@ def run_intent_glance(
         board_path=board_path,
         board_ref=board_ref,
         board_token=board_token,
+        pcb_index=pcb_index,
         required=False,
     )
     resolved_intent = (
@@ -461,7 +448,7 @@ def run_intent_glance(
             error_code="INVALID_ARGUMENT",
         )
 
-    board = load_jlc_board(resolved_board) if resolved_board is not None else None
+    board = load_board(resolved_board, pcb_index=pcb_idx) if resolved_board is not None else None
     if hasattr(pipeline, "load_or_draft_intent"):
         intent, source = pipeline.load_or_draft_intent(
             board=board,
@@ -510,6 +497,7 @@ def run_intent_amend(
     board_path: str | Path | None = None,
     board_ref: str | None = None,
     board_token: str | None = None,
+    pcb_index: int | None = None,
     include_notes: bool = False,
     runtime: McpRuntimeContext | None = None,
     allowed_output_roots: tuple[Path, ...] | None = None,
@@ -525,9 +513,10 @@ def run_intent_amend(
         board_path=board_path,
         board_ref=board_ref,
         board_token=board_token,
+        pcb_index=pcb_index,
         required=False,
     )
-    board = load_jlc_board(resolved_board) if resolved_board is not None else None
+    board = load_board(resolved_board, pcb_index=pcb_idx) if resolved_board is not None else None
     if hasattr(pipeline, "save_intent"):
         saved = pipeline.save_intent(
             dict(intent_data),

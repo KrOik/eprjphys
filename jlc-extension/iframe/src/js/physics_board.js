@@ -1810,6 +1810,7 @@
     const st = d.state;
     const o = opts && typeof opts === 'object' && !(typeof Event !== 'undefined' && opts instanceof Event) ? opts : {};
     if (st.txRunning || st.activeBusyTasks > 0) return null;
+    if (typeof EDS !== 'undefined' && EDS?.SpotlightGuide?.dismiss) EDS.SpotlightGuide.dismiss(false);
     if (!st.connected) {
       const hydrated = loadOfflineDemoSnapshot(o);
       if (hydrated) return hydrated;
@@ -1857,6 +1858,35 @@
           '不支持的文件格式「' + (fileName || '未命名文件') + '」，请导入 .kicad_pcb / .epro2 / .epcb2 / .epru / .eprj3 文件。',
           'warn',
           { title: '文件格式不支持' },
+        );
+      }
+      return null;
+    }
+    if (!st.connected) {
+      if (st.offlineDemo) {
+        promptConnectEngineForLiveAction('导入本地 PCB 文件');
+        return null;
+      }
+      if (typeof d.showBanner === 'function') {
+        d.showBanner(
+          '导入本地 PCB 文件需先连接本地计算引擎，请启动服务或检查引擎地址；也可先离线体验示例板。',
+          'warn',
+          {
+            recovery: 'engine',
+            actionLabel: '打开引擎状态',
+            onAction: () => {
+              if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+                EngineController.open({ expandSetup: true });
+              }
+            },
+            secondaryActionLabel: '体验示例板',
+            onSecondaryAction: () => {
+              const demoFn = resolveDeps().handleOpenBuiltinDemo;
+              if (typeof demoFn === 'function') {
+                void demoFn({ autoAnalyze: true });
+              }
+            },
+          },
         );
       }
       return null;
@@ -1936,7 +1966,20 @@
       return false;
     }
 
+    function syncDropOverlayText() {
+      if (!overlay) return;
+      const connected = Boolean(resolveDeps().state.connected);
+      overlay.classList.toggle('is-offline', !connected);
+      const titleEl = overlay.querySelector('.eds-board-drop-overlay-title');
+      if (titleEl) {
+        titleEl.textContent = connected
+          ? '释放以导入 PCB 文件'
+          : '引擎未连接 · 释放后将显示连接指引或离线示例板';
+      }
+    }
+
     function setDragActive(active) {
+      if (active) syncDropOverlayText();
       hostEl.classList.toggle('is-board-drag-over', Boolean(active));
     }
 
