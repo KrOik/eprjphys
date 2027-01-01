@@ -262,3 +262,130 @@ def test_direct_board_selector_helpers_smoke(tmp_path: Path) -> None:
     with pytest.raises(McpToolError) as live_exc:
         resolve_live_panel_board_path(runtime, target_document_uuid="doc-1")
     assert live_exc.value.error_code == "BRIDGE_OFFLINE"
+
+
+def _make_bridge_with_tokens(token_paths: dict[str, Path]) -> Mock:
+    bridge = Mock()
+    entries = {
+        tok: SimpleNamespace(board_token=tok, managed_board_path=str(path))
+        for tok, path in token_paths.items()
+    }
+    bridge.board_cache.latest.side_effect = lambda *, board_token=None, **kw: entries.get(
+        board_token or ""
+    )
+    return bridge
+
+
+@pytest.mark.parametrize("facade", ["mcp", "intent", "vcs"])
+def test_all_facades_accept_matching_board_token_with_path_or_ref(
+    tmp_path: Path, facade: str
+) -> None:
+    board_a = tmp_path / "board_a.epro2"
+    shutil.copy2(demo_board_path(), board_a)
+    fp = compute_board_snapshot_fingerprint(board_a, refresh=True)
+    assert fp is not None
+
+    runtime = McpRuntimeContext(log_stream=io.StringIO())
+    runtime.bridge_server = _make_bridge_with_tokens({"tok_a": board_a})
+    ref_a = runtime.mint_board_ref(board_a, fingerprint=fp, metadata={"workspace_token": "tok_a"})
+
+    assert _call_facade(facade, runtime, board_path=str(board_a), board_token="tok_a") == board_a.resolve()
+    assert _call_facade(facade, runtime, board_ref=ref_a, board_token="tok_a") == board_a.resolve()
+    assert (
+        _call_facade(
+            facade,
+            runtime,
+            board_path=str(board_a),
+            board_ref=ref_a,
+            board_token="tok_a",
+        )
+        == board_a.resolve()
+    )
+
+    # Preserve .eprj3 file-to-parent-directory equivalence for board_token reconciliation.
+    project_dir = tmp_path / "eprj3_proj"
+    project_dir.mkdir()
+    eprj3_file = project_dir / "board.eprj3"
+    eprj3_file.write_text("{}", encoding="utf-8")
+    runtime_eprj3 = McpRuntimeContext(log_stream=io.StringIO())
+    runtime_eprj3.bridge_server = _make_bridge_with_tokens({"tok_dir": project_dir})
+    ref_dir = runtime_eprj3.mint_board_ref(project_dir, metadata={"workspace_token": "tok_dir"})
+
+    assert (
+        _call_facade(facade, runtime_eprj3, board_path=str(eprj3_file), board_token="tok_dir")
+        == (eprj3_file.resolve() if facade != "mcp" else eprj3_file)
+    )
+    assert (
+        _call_facade(facade, runtime_eprj3, board_ref=ref_dir, board_token="tok_dir")
+        == project_dir.resolve()
+    )
+
+
+@pytest.mark.parametrize("facade", ["mcp", "intent", "vcs"])
+def test_all_facades_reject_conflicting_unknown_and_offline_board_token_with_path_or_ref(
+    tmp_path: Path, facade: str
+) -> None:
+    board_a = tmp_path / "board_a.epro2"
+    board_b = tmp_path / "board_b.epro2"
+    shutil.copy2(demo_board_path(), board_a)
+    shutil.copy2(demo_board_path(), board_b)
+    fp_a = compute_board_snapshot_fingerprint(board_a, refresh=True)
+    assert fp_a is not None
+
+    # 1. Offline bridge with board_token + board_path or board_ref -> BRIDGE_OFFLINE.
+    offline_rt = McpRuntimeContext(log_stream=io.StringIO())
+    offline_ref_a = offline_rt.mint_board_ref(board_a, fingerprint=fp_a)
+    with pytest.raises(McpToolError) as off_path_exc:
+        _call_facade(facade, offline_rt, board_path=str(board_a), board_token="tok_a")
+    assert off_path_exc.value.error_code == "BRIDGE_OFFLINE"
+
+    with pytest.raises(McpToolError) as off_ref_exc:
+        _call_facade(facade, offline_rt, board_ref=offline_ref_a, board_token="tok_a")
+    assert off_ref_exc.value.error_code == "BRIDGE_OFFLINE"
+
+    # 2. Online bridge with unknown/evicted token -> BOARD_NOT_FOUND.
+    online_rt = McpRuntimeContext(log_stream=io.StringIO())
+    online_rt.bridge_server = _make_bridge_with_tokens({"tok_a": board_a, "tok_b": board_b})
+    ref_a = online_rt.mint_board_ref(board_a, fingerprint=fp_a)
+
+    with pytest.raises(McpToolError) as miss_path_exc:
+        _call_facade(
+            facade,
+            online_rt,
+            board_path=str(board_a),
+            board_token="tok_completely_different_board",
+        )
+    assert miss_path_exc.value.error_code == "BOARD_NOT_FOUND"
+
+    with pytest.raises(McpToolError) as miss_ref_exc:
+        _call_facade(
+            facade,
+            online_rt,
+            board_ref=ref_a,
+            board_token="tok_completely_different_board",
+        )
+    assert miss_ref_exc.value.error_code == "BOARD_NOT_FOUND"
+
+    # 3. Online bridge with valid token for board_b alongside board_a path or ref -> HANDLE_CONFLICT.
+    with pytest.raises(McpToolError) as conflict_path_exc:
+        _call_facade(facade, online_rt, board_path=str(board_a), board_token="tok_b")
+    assert conflict_path_exc.value.error_code == "HANDLE_CONFLICT"
+    assert conflict_path_exc.value.retry_safe is False
+    assert (conflict_path_exc.value.details or {}).get("reason") == "board_token_conflict"
+
+    with pytest.raises(McpToolError) as conflict_ref_exc:
+        _call_facade(facade, online_rt, board_ref=ref_a, board_token="tok_b")
+    assert conflict_ref_exc.value.error_code == "HANDLE_CONFLICT"
+    assert conflict_ref_exc.value.retry_safe is False
+    assert (conflict_ref_exc.value.details or {}).get("reason") == "board_token_conflict"
+
+    # 4. HandleRecord.metadata["workspace_token"] mismatch -> HANDLE_CONFLICT even if token path matches.
+    ws_rt = McpRuntimeContext(log_stream=io.StringIO())
+    ws_rt.bridge_server = _make_bridge_with_tokens({"tok_a": board_a, "tok_other_alias": board_a})
+    ws_ref_a = ws_rt.mint_board_ref(board_a, fingerprint=fp_a, metadata={"workspace_token": "tok_a"})
+    with pytest.raises(McpToolError) as ws_exc:
+        _call_facade(facade, ws_rt, board_ref=ws_ref_a, board_token="tok_other_alias")
+    assert ws_exc.value.error_code == "HANDLE_CONFLICT"
+    assert ws_exc.value.retry_safe is False
+    assert (ws_exc.value.details or {}).get("reason") == "board_token_conflict"
+

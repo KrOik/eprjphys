@@ -64,7 +64,11 @@ from .common import (
 )
 from .context import DomainController
 from .findings import _get_layout_limits_catalog
-from .vcs_helpers import _vcs_discover_manifest_path, _vcs_validate_output_path
+from .vcs_helpers import (
+    _vcs_discover_manifest_path,
+    _vcs_validate_output_path,
+    _vcs_validate_repo_root,
+)
 
 if TYPE_CHECKING:
     from .server import BridgeServer
@@ -75,6 +79,23 @@ class CiController(DomainController):
 
     if TYPE_CHECKING:
         server: BridgeServer
+
+    def _allowed_repo_roots(self) -> tuple[Path, ...]:
+        return tuple(getattr(self.server, "allowed_repo_roots", ()))
+
+    def _validate_repo_root(
+        self,
+        repo_root: str | Path | None,
+        *,
+        field_name: str = "repo_root",
+        context: str = "CI",
+    ) -> Path:
+        return _vcs_validate_repo_root(
+            repo_root,
+            field_name=field_name,
+            context=context,
+            allowed_roots=self._allowed_repo_roots(),
+        )
 
     def _handle_ci_progress_get(self, query: dict[str, list[str]]) -> dict[str, Any]:
         if not self.ctx.vcs._check_vcs_loopback():
@@ -180,7 +201,13 @@ class CiController(DomainController):
                 requested_stages = normalized_stages
         base_job_id = _vcs_opt_str(data, "base_job_id")
 
-        base_root = Path(repo_root).resolve() if repo_root is not None else None
+        base_root = (
+            self._validate_repo_root(repo_root, context="CI")
+            if repo_root is not None
+            else None
+        )
+        validated_repo_root_str = str(base_root) if base_root is not None else None
+        allowed_roots = self._allowed_repo_roots()
         board_p = _vcs_resolve_path(board_path_raw, base_root)
         if not board_p.exists() and fb_board and Path(fb_board).is_file():
             board_p = Path(fb_board)
@@ -238,6 +265,7 @@ class CiController(DomainController):
                 field_name="out_dir",
                 context="CI",
                 reject_symlink=True,
+                allowed_roots=allowed_roots,
             )
             if out_dir_raw is not None
             else None
@@ -296,7 +324,7 @@ class CiController(DomainController):
                     manifest=manifest_obj,
                     manifest_path=manifest_p,
                     target=target,
-                    repo_root=repo_root,
+                    repo_root=validated_repo_root_str,
                     now_date=None,
                     host_schematic=None,
                     schematic_fetch_diag=None,
@@ -428,7 +456,7 @@ class CiController(DomainController):
                             manifest=manifest_obj,
                             target=target,
                             base_board=base_p,
-                            repo_root=repo_root,
+                            repo_root=validated_repo_root_str,
                             base_ref=base_ref,
                             out_dir=out_p,
                             write_visual_diff=write_visual_diff,
@@ -454,7 +482,11 @@ class CiController(DomainController):
                             "dirty": None,
                         }
                     else:
-                        ci_rev_async = _working_revision(repo_root, str(board_p))
+                        ci_rev_async = _working_revision(
+                            validated_repo_root_str,
+                            str(board_p),
+                            allowed_roots=allowed_roots,
+                        )
                     prov_async = _build_provenance(
                         scope="board",
                         net=None,
@@ -584,7 +616,7 @@ class CiController(DomainController):
                 manifest=manifest_obj,
                 target=target,
                 base_board=base_p,
-                repo_root=repo_root,
+                repo_root=validated_repo_root_str,
                 base_ref=base_ref,
                 out_dir=out_p,
                 write_visual_diff=write_visual_diff,
@@ -602,7 +634,11 @@ class CiController(DomainController):
         if commit_id is not None:
             ci_revision: dict[str, Any] = {"kind": "commit", "sha": commit_id, "dirty": None}
         else:
-            ci_revision = _working_revision(repo_root, str(board_p))
+            ci_revision = _working_revision(
+                validated_repo_root_str,
+                str(board_p),
+                allowed_roots=allowed_roots,
+            )
         payload: dict[str, Any] = {
             "ok": True,
             "report": report,
@@ -692,7 +728,7 @@ class CiController(DomainController):
         board_path_raw = _vcs_opt_str(data, "board_path") or fb_board
         manifest_path_raw = _vcs_opt_str(data, "manifest_path")
         if repo_root_raw:
-            base_root: Path | None = Path(repo_root_raw).resolve()
+            base_root: Path | None = self._validate_repo_root(repo_root_raw, context="CI")
         elif board_path_raw:
             base_root = Path(board_path_raw).resolve().parent
         else:
