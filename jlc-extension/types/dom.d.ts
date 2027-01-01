@@ -31,6 +31,9 @@ interface PanelTags {
   "btnCancelPanelModal": "button";
   "btnCancelSettingsDrawer": "button";
   "btnCanvasExportPng": "button";
+  "btnCanvasExportReport": "button";
+  "btnCanvasExportReportHtml": "button";
+  "btnCanvasExportReportPdf": "button";
   "btnCanvasFit": "button";
   "btnCanvasProbe": "button";
   "btnCanvasSearch": "button";
@@ -897,6 +900,7 @@ interface PanelTags {
   "phyKpiStrip": "div";
   "phyKpiWaiting": "span";
   "phyProgressiveBar": "div";
+  "phyReportExportMenu": "div";
   "phySplitHandle": "div";
   "piAmbient": "input";
   "piGndNets": "input";
@@ -1126,6 +1130,9 @@ interface PanelTags {
   "thEmissivity": "input";
   "thExportDeratingSvg": "button";
   "thExportPng": "button";
+  "thExportReport": "button";
+  "thExportReportHtml": "button";
+  "thExportReportPdf": "button";
   "thExportTable": "button";
   "thFit": "button";
   "thFold": "button";
@@ -1162,6 +1169,7 @@ interface PanelTags {
   "thRadiation": "input";
   "thRank": "section";
   "thReadout": "span";
+  "thReportExportMenu": "div";
   "thReset": "button";
   "thResistanceStatus": "span";
   "thRestore": "button";

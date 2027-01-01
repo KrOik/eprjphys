@@ -345,6 +345,26 @@
           <span>过孔</span>
         </label>
         <button id="btnCanvasExportPng" class="btn btn-xs canvas-export-btn" type="button" disabled title="导出当前热图画布、色阶图例与工况摘要为 PNG 图片">导出 PNG</button>
+        <button id="btnCanvasExportReport" class="btn btn-xs btn-primary report-export-btn" type="button" disabled aria-haspopup="menu" aria-expanded="false" aria-controls="phyReportExportMenu" title="导出完整离线 HTML 报告或打开打印/另存 PDF 预览">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/><path d="M6 8h4M6 10.5h3"/></svg>
+          <span>导出报告 ▾</span>
+        </button>
+      </div>
+      <div id="phyReportExportMenu" class="report-export-menu" role="menu" aria-label="导出物理分析报告" hidden>
+        <button id="btnCanvasExportReportHtml" class="report-export-item" type="button" role="menuitem" data-report-action="html">
+          <span class="report-export-badge" aria-hidden="true">HTML</span>
+          <span class="report-export-copy">
+            <span class="report-export-title">导出 HTML 报告</span>
+            <span class="report-export-desc">离线交互式单文件，含热图、热点与过孔表</span>
+          </span>
+        </button>
+        <button id="btnCanvasExportReportPdf" class="report-export-item" type="button" role="menuitem" data-report-action="print">
+          <span class="report-export-icon" aria-hidden="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6V2h8v4"/><rect x="2" y="6" width="12" height="6" rx="1"/><path d="M4 10h8v4H4z"/></svg></span>
+          <span class="report-export-copy">
+            <span class="report-export-title">打印 / 另存 PDF</span>
+            <span class="report-export-desc">打开排版预览并调用系统打印导出 PDF</span>
+          </span>
+        </button>
       </div>
       <div class="field-viewport">
         <div class="canvas-wrap">

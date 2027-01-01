@@ -52,6 +52,20 @@
       if (typeof exportPhysicsHeatmapPng === 'function') exportPhysicsHeatmapPng();
     });
   }
+  if ($('btnCanvasExportReport') && $('phyReportExportMenu') && typeof PhysicsExport !== 'undefined' && PhysicsExport?.bindReportExportMenu) {
+    PhysicsExport.bindReportExportMenu({
+      triggerBtn: $('btnCanvasExportReport'),
+      menuEl: $('phyReportExportMenu'),
+      onExportHtml: () => {
+        if (typeof exportPhysicsHtmlReport === 'function') return exportPhysicsHtmlReport('html');
+        return null;
+      },
+      onPrintPdf: () => {
+        if (typeof exportPhysicsHtmlReport === 'function') return exportPhysicsHtmlReport('print');
+        return null;
+      },
+    });
+  }
   if ($('btnCanvasProbe')) {
     $('btnCanvasProbe').addEventListener('click', () => {
       const engine = typeof getPcbCanvasEngine === 'function' ? getPcbCanvasEngine() : null;

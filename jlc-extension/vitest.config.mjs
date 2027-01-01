@@ -398,6 +398,7 @@ const groups = {
     ],
     exports: [
       'state', 'EDS', 'downloadTextBlob', 'PhysicsExport', 'exportPhysicsHeatmapPng',
+      'exportPhysicsHtmlReport', 'syncPhysicsCanvasExportButton',
       'renderRightPane', 'ThermalStudy',
     ],
     mocks: ['downloadTextBlob'],

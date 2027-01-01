@@ -1603,6 +1603,50 @@
         btnSvg.disabled = (table !== 'derating' && table !== 'transient') || !hasRows;
       }
     }
+    let reportExporting = false;
+    function exportThermalHtmlReport(mode = 'html') {
+      if (!result || !state.boardToken) {
+        message('完成热检后可导出完整报告。', 'th-warn');
+        if (typeof showBanner === 'function') showBanner('完成热检后可导出完整报告。', 'warn');
+        return Promise.resolve(null);
+      }
+      if (typeof PhysicsExport === 'undefined' || !PhysicsExport || typeof PhysicsExport.exportHtmlReport !== 'function') {
+        return Promise.resolve(null);
+      }
+      if (reportExporting) return Promise.resolve(null);
+      const amb = Number.isFinite(result.solved_ambient_c)
+        ? result.solved_ambient_c
+        : ($('thAmbient')?.valueAsNumber ?? 25);
+      const dxMm = Number($('thPitch')?.value) || 0.5;
+      const targetNet = net || state.analysis?.summary?.net || $('railSelect')?.value || '';
+      const devicePowersW = {};
+      for (const d of enabled()) {
+        if (d && d.ref && !d.spec?.pad_heat_only && Number.isFinite(Number(d.spec?.dissipation_w)) && Number(d.spec.dissipation_w) > 0) {
+          devicePowersW[d.ref] = Number(d.spec.dissipation_w);
+        }
+      }
+      const payload = {
+        board_token: state.boardToken,
+        ...(targetNet ? { net: targetNet } : {}),
+        dx_mm: dxMm,
+        coupled: true,
+        ...(Number.isFinite(amb) ? { ambient_temp_c: amb } : {}),
+        ...(Object.keys(devicePowersW).length ? { device_powers_w: devicePowersW } : {}),
+      };
+      const triggerBtn = /** @type {HTMLButtonElement | null} */ ($('thExportReport'));
+      return PhysicsExport.exportHtmlReport({
+        mode,
+        payload,
+        boardName: state.filename || 'board',
+        net: targetNet || 'thermal',
+        triggerButton: triggerBtn,
+        onStatus: (msg, level) => message(msg, level === 'err' ? 'th-bad' : level === 'warn' ? 'th-warn' : 'th-good'),
+        onBusyChange: (isBusy) => {
+          reportExporting = Boolean(isBusy);
+        },
+        shouldKeepDisabled: () => !result || !state.boardToken || busy || reportExporting,
+      });
+    }
     function exportThermalHeatmapPng() {
       const ctx = view && typeof view.getExportContext === 'function' ? view.getExportContext() : null;
       if (!ctx || !ctx.canvas || !ctx.hasField || !result) {
@@ -2077,6 +2121,10 @@
       if (exportPngBtn) {
         const expCtx = view && typeof view.getExportContext === 'function' ? view.getExportContext() : null;
         exportPngBtn.disabled = !result || !expCtx?.hasField || busy;
+      }
+      const exportReportBtn = /** @type {HTMLButtonElement | null} */ ($('thExportReport'));
+      if (exportReportBtn) {
+        exportReportBtn.disabled = !result || !state.boardToken || busy || reportExporting;
       }
     }
     function requestData() {
@@ -3116,6 +3164,14 @@
       };
       $('thReset').onclick=reset;
       if ($('thExportPng')) $('thExportPng').onclick=()=>exportThermalHeatmapPng();
+      if ($('thExportReport') && $('thReportExportMenu') && typeof PhysicsExport !== 'undefined' && PhysicsExport?.bindReportExportMenu) {
+        PhysicsExport.bindReportExportMenu({
+          triggerBtn: $('thExportReport'),
+          menuEl: $('thReportExportMenu'),
+          onExportHtml: () => exportThermalHtmlReport('html'),
+          onPrintPdf: () => exportThermalHtmlReport('print'),
+        });
+      }
       if ($('thExportTable')) $('thExportTable').onclick=()=>exportThermalTableOrChart('primary');
       if ($('thExportDeratingSvg')) $('thExportDeratingSvg').onclick=()=>exportThermalTableOrChart('svg');
       const redrawThermalLayout = () => {
