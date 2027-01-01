@@ -413,6 +413,18 @@ def test_split_plane_increases_high_frequency_coupling_and_bounce() -> None:
     )
 
 
+@pytest.fixture(scope="module")
+def real_fixture_boards() -> dict[str, object]:
+    return {
+        path: load_board(path)
+        for path in (
+            "src/eprjphys/demo/eprjphys_demo.epro2",
+            "tests/fixtures/public/mini_2layer.epro2",
+            "tests/fixtures/public/mini_4layer.eprj3",
+        )
+    }
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize(
     "fixture_path",
@@ -422,8 +434,10 @@ def test_split_plane_increases_high_frequency_coupling_and_bounce() -> None:
         "tests/fixtures/public/mini_4layer.eprj3",
     ],
 )
-def test_real_fixtures_identify_and_scan_cleanly(fixture_path: str) -> None:
-    board = load_board(fixture_path)
+def test_real_fixtures_identify_and_scan_cleanly(
+    fixture_path: str, real_fixture_boards: dict[str, object]
+) -> None:
+    board = real_fixture_boards[fixture_path]
     ident = auto_identify_gnd_noise_setup(board)
     assert ident.primary_gnd_net
     assert len(ident.aggressors) >= 1

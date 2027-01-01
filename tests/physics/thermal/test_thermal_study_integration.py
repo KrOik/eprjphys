@@ -84,15 +84,23 @@ pytestmark = pytest.mark.integration
 # ===========================================================================
 
 
-def test_thermal_trial_through_bridge(tmp_path, monkeypatch):
+@pytest.fixture(scope="module")
+def demo_board():
+    return load_board(demo_board_path())
+
+
+@pytest.fixture(scope="module")
+def demo_board_b64():
+    return base64.b64encode(demo_board_bytes()).decode()
+
+
+def test_thermal_trial_through_bridge(tmp_path, monkeypatch, demo_board_b64):
     monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspace"))
     server = create_bridge_server(port=0, quiet=True, cache_dir=tmp_path / "cache")
     with _serve(server) as (_, url):
         status, meta = _post_json(
             url + "/api/v1/inspect",
-            dict(
-                filename="board.epro2", content_base64=base64.b64encode(demo_board_bytes()).decode()
-            ),
+            dict(filename="board.epro2", content_base64=demo_board_b64),
         )
         assert status == 200, meta
         token = meta["board_token"]
@@ -207,11 +215,6 @@ def _memoized_grid_fn(board: BoardGeometry, *, max_grid_cells: int | None = None
         return grid
 
     return _get_grid
-
-
-@functools.lru_cache(maxsize=1)
-def _demo_board() -> BoardGeometry:
-    return load_board(demo_board_path())
 
 
 @functools.lru_cache(maxsize=1)
@@ -789,7 +792,7 @@ def test_thermal_study_validation_and_cancellation_and_schema_parity():
         PowerSolveRequest(board_path="board.epro2", airflow_m_per_s=120.0)
 
 
-def test_worker_vs_in_process_coupled_thermal_parity(tmp_path, monkeypatch):
+def test_worker_vs_in_process_coupled_thermal_parity(tmp_path, monkeypatch, demo_board_b64):
     """Worker-isolated coupled solve preserves forced convection, edge/connector BCs &
     health_level."""
     monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspace"))
@@ -800,7 +803,7 @@ def test_worker_vs_in_process_coupled_thermal_parity(tmp_path, monkeypatch):
             url + "/api/v1/inspect",
             dict(
                 filename="board.epro2",
-                content_base64=base64.b64encode(demo_board_bytes()).decode(),
+                content_base64=demo_board_b64,
             ),
         )
         assert status == 200, meta
@@ -991,12 +994,13 @@ def _wait(scheduler, predicate):
 
 
 @pytest.fixture
-def bridge(tmp_path, monkeypatch):
+def bridge(tmp_path, monkeypatch, demo_board):
     monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
     monkeypatch.setenv("EPRJPHYS_TELEMETRY", "0")
     monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "ws"))
-    path = Path(os.environ.get("FAST_LANE_BOARD", demo_board_path()))
-    board = load_board(path)
+    custom_board = os.environ.get("FAST_LANE_BOARD")
+    path = Path(custom_board) if custom_board else demo_board_path()
+    board = load_board(path) if custom_board else demo_board
     server = create_bridge_server(port=0, quiet=True, cache_dir=tmp_path / "cache")
     server.scheduler.capacity = 2
     entry = CachedBoardEntry("test", path.name, board, draft_power_intent_from_board(board))
@@ -1344,9 +1348,9 @@ def _power(board, ref, **kwargs):
     return resolved[0].dissipation_w
 
 
-def test_same_example_on_import_with_or_without_intent_and_pinout():
+def test_same_example_on_import_with_or_without_intent_and_pinout(demo_board):
     path = demo_board_path()
-    board = load_board(path)
+    board = demo_board
     builtin = load_power_intent(path.with_name("power-intent.yaml"))
     assert builtin.get_rail("3V3").stress_current_a == 0.5
     plan = resolve_precheck(
@@ -1506,8 +1510,10 @@ def test_legacy_bulk_confirmed_estimates_and_source_only_in_field_provenance():
     assert rows["U139"]["power_source"] == "user_manual"
 
 
-def test_reopening_unconfirmed_draft_does_not_convert_estimates_to_real_loads(tmp_path):
-    board = load_board(demo_board_path())
+def test_reopening_unconfirmed_draft_does_not_convert_estimates_to_real_loads(
+    tmp_path, demo_board
+):
+    board = demo_board
     draft = draft_power_intent_from_board(board)
     assert draft.loads and draft.devices
     path = tmp_path / "power-intent.yaml"
@@ -1665,8 +1671,7 @@ def test_efficiency_budget_is_spent_once_including_coil_and_duplicate_sink_roles
 # ===========================================================================
 
 
-def _run(ref="LDO1", family="SOT-23-5", **kwargs):
-    board = _demo_board()
+def _run(board, ref="LDO1", family="SOT-23-5", **kwargs):
     device = dict(refdes=ref, package_family=family)
     device.update(kwargs.pop("overrides", {}))
     if "output_current_a" not in device and "operating_current_a" not in device:
@@ -1678,10 +1683,11 @@ def _run(ref="LDO1", family="SOT-23-5", **kwargs):
     )
 
 
-def test_demo_mesh_history_and_independent_limits():
+def test_demo_mesh_history_and_independent_limits(demo_board):
     # A deliberately hot, synthetic 2R fixture tests the independent limit
     # flags. The real demo package only publishes theta_JA.
     trial = _run(
+        demo_board,
         mesh_check=True,
         overrides=dict(
             theta_jb_c_per_w=42,
@@ -1706,8 +1712,8 @@ def test_demo_mesh_history_and_independent_limits():
     assert trial["heat_balance_error_w"] < 1e-6
 
 
-def test_demo_pad_only_and_thermal_source():
-    result = _run(overrides=dict(pad_heat_only=True, dissipation_w=0.51))
+def test_demo_pad_only_and_thermal_source(demo_board):
+    result = _run(demo_board, overrides=dict(pad_heat_only=True, dissipation_w=0.51))
     row = result["devices"][0]
     assert row["thermal_source"] == "pad_flux" and row["pad_heat_only"]
     assert row["junction_temp_c"] is row["margin_c"] is row["tj_max_c"] is None
@@ -1717,17 +1723,20 @@ def test_demo_pad_only_and_thermal_source():
     assert row["heat_to_board_w"] == pytest.approx(0.51)
     assert result["ambient_heat_w"] == pytest.approx(0.51, abs=1e-6)
     with pytest.raises(ValueError, match="焊盘入板功率"):
-        _run(overrides=dict(pad_heat_only=True, theta_jb_c_per_w=15))
+        _run(demo_board, overrides=dict(pad_heat_only=True, theta_jb_c_per_w=15))
     values = dict(theta_jb_c_per_w=25, theta_jc_c_per_w=70)
-    missing = _run(overrides=values)["devices"][0]
+    missing = _run(demo_board, overrides=values)["devices"][0]
     assert any("缺少标定" in r for r in missing["review_reasons"])
-    given = _run(overrides=dict(values, thermal_model_source="  fixture A  "))["devices"][0]
+    given = _run(
+        demo_board, overrides=dict(values, thermal_model_source="  fixture A  ")
+    )["devices"][0]
     assert given["thermal_model_source"] == "fixture A"
     assert given["junction_temp_c"] == pytest.approx(missing["junction_temp_c"])
 
 
-def test_demo_ldo_current_and_specified_connector():
+def test_demo_ldo_current_and_specified_connector(demo_board):
     trial = _run(
+        demo_board,
         overrides=dict(output_current_a=0.5),
         connector_cooling=True,
         connector_conductance_w_per_k={"USB1": 0.01},
@@ -1739,16 +1748,18 @@ def test_demo_ldo_current_and_specified_connector():
     assert "0.5 A" in trial["devices"][0]["power_basis"]
 
 
-def test_ldo_current_is_checked_even_on_pad_flux():
-    row = _run(overrides=dict(operating_current_a=0.6, pad_heat_only=True))["devices"][0]
+def test_ldo_current_is_checked_even_on_pad_flux(demo_board):
+    row = _run(demo_board, overrides=dict(operating_current_a=0.6, pad_heat_only=True))[
+        "devices"
+    ][0]
     assert row["estimated_iout_a"] is None
     assert row["operating_current_a"] == 0.6
     assert row["power_w"] == pytest.approx(1.0202)
     assert any("额定输出电流" in s for s in row["rating_violations"])
 
 
-def test_demo_stm32_grade_limit_cannot_be_raised():
-    trial = _run("U1", "LQFP-48", overrides=dict(dissipation_w=0.1, tj_max_c=200))
+def test_demo_stm32_grade_limit_cannot_be_raised(demo_board):
+    trial = _run(demo_board, "U1", "LQFP-48", overrides=dict(dissipation_w=0.1, tj_max_c=200))
     row = trial["devices"][0]
     assert row["tj_max_c"] == 105
     assert row["junction_temp_c"] is row["margin_c"] is None
@@ -1833,11 +1844,9 @@ def _add_comp(
         board.pads.append(Pad(ref, str(i), net, "TopLayer", x, y, 0.8, 0.8))
 
 
-def test_tier_hierarchy_and_auto_enabled_unconfirmed_heat_sources() -> None:
+def test_tier_hierarchy_and_auto_enabled_unconfirmed_heat_sources(demo_board) -> None:
     """Zero-manual-input thermal catalog auto-enables unconfirmed priors with tier separation."""
     # 1. Built-in demo preserves exact 4 mA teaching point (13.2 mW + 7 mW), unconfirmed
-    demo_path = Path("src/eprjphys/demo/eprjphys_demo.epro2")
-    demo_board = load_board(demo_path)
     demo_cat = ts.thermal_catalog(demo_board)
     demo_sources = {s["refdes"]: s for s in _enabled_sources(demo_cat, None)}
     assert set(demo_sources) == {"U1", "LDO1"}
@@ -1978,7 +1987,7 @@ def test_buck_u_prefixed_inductor_and_kelvin_sense_exclusion() -> None:
     assert rail.voltage_inferred is True
 
 
-def test_coupled_scope_contract_and_same_rail_decap_return_anchoring() -> None:
+def test_coupled_scope_contract_and_same_rail_decap_return_anchoring(demo_board) -> None:
     """Coupled rail solve reports copper_joule_only and anchors ungrounded FETs."""
     board = BoardGeometry(
         "half_bridge_pgnd",
@@ -2025,8 +2034,7 @@ def test_coupled_scope_contract_and_same_rail_decap_return_anchoring() -> None:
     assert et["converged"] is True
     assert bundle.precheck["is_copper_stress"] is False
 
-    demo_path = Path("src/eprjphys/demo/eprjphys_demo.epro2")
-    demo_board = load_board(demo_path)
+    demo_path = demo_board_path()
     from eprjphys.orchestration.intent_io import load_or_draft_intent
 
     demo_intent, _ = load_or_draft_intent(
