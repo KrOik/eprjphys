@@ -974,6 +974,104 @@ async def test_kit_tools_query_is_permission_filtered_and_never_enables_tools() 
 
 @pytest.mark.integration
 @pytest.mark.anyio
+async def test_kit_tools_ranked_pagination_synonyms_and_dispatch_adapters() -> None:
+    from eprjphys.mcp.server import create_mcp_server
+
+    app = create_mcp_server(dynamic_toolsets=True)
+    async with open_test_session(app) as session:
+        listed = (await session.list_tools()).tools
+        wire_bytes = len(
+            json.dumps(
+                [t.model_dump(by_alias=True, exclude_none=True) for t in listed],
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        )
+        assert wire_bytes < 11_000, f"Dynamic tools/list exceeded 11,000 B budget: {wire_bytes}"
+
+        # 1. Broad domain queries surface primary tools on page 1 with accurate truncation metadata.
+        domain_expectations = {
+            "power": {"eprjphys_power_solve", "eprjphys_power_thermal_solve", "eprjphys_power_scan"},
+            "board": {"eprjphys_board_validate", "eprjphys_board_inspect", "eprjphys_board_diff"},
+            "signal": {"eprjphys_signal_impedance", "eprjphys_signal_waveform", "eprjphys_signal_crosstalk"},
+            "vcs": {"eprjphys_vcs_status", "eprjphys_vcs_commit", "eprjphys_vcs_diff"},
+            "ci": {"eprjphys_ci_run", "eprjphys_ci_status", "eprjphys_ci_findings"},
+            "workbench": {"eprjphys_workbench_current", "eprjphys_workbench_peers", "eprjphys_workbench_drc"},
+        }
+        for domain, expected in domain_expectations.items():
+            res = await session.call_tool(KIT_TOOLS_NAME, {"query": domain})
+            assert not res.is_error
+            doc = res.structured_content
+            assert doc is not None
+            names = [m["name"] for m in doc["matches"]]
+            assert len(names) == 8
+            assert expected <= set(names)
+            assert doc["total_matches"] > 8
+            assert doc["truncated"] is True
+            assert doc["next_offset"] == 8
+            assert all(m["toolset"] != "unsafe" for m in doc["matches"])
+
+        # 2. Paginating through all pages of "power" yields no duplicates and ends cleanly.
+        seen: list[str] = []
+        offset = 0
+        expected_total: int | None = None
+        while True:
+            page_res = await session.call_tool(
+                KIT_TOOLS_NAME, {"query": "power", "limit": 8, "offset": offset}
+            )
+            assert not page_res.is_error
+            page_doc = page_res.structured_content
+            assert page_doc is not None
+            if expected_total is None:
+                expected_total = page_doc["total_matches"]
+            else:
+                assert page_doc["total_matches"] == expected_total
+            seen.extend(m["name"] for m in page_doc["matches"])
+            if not page_doc["truncated"]:
+                assert page_doc.get("next_offset") is None
+                break
+            offset = page_doc["next_offset"]
+        assert len(seen) == expected_total
+        assert len(set(seen)) == len(seen)
+
+        # 3. Common engineering terms return permitted relevant tools.
+        for term in ("hotspot", "fem", "fvm", "skin", "gate", "core"):
+            term_res = await session.call_tool(KIT_TOOLS_NAME, {"query": term})
+            assert not term_res.is_error
+            term_doc = term_res.structured_content
+            assert term_doc is not None
+            assert term_doc["total_matches"] >= 1
+            assert len(term_doc["matches"]) >= 1
+            assert all(m["toolset"] != "unsafe" for m in term_doc["matches"])
+
+        # 4. Exact dispatch adapter lookup returns visible adapter instead of intent_read.
+        for adapter, expected_ro in (("eprjphys_kit_read", True), ("eprjphys_kit_write", False)):
+            ad_res = await session.call_tool(KIT_TOOLS_NAME, {"query": adapter})
+            assert not ad_res.is_error
+            ad_doc = ad_res.structured_content
+            assert ad_doc is not None
+            assert ad_doc["total_matches"] == 1
+            assert ad_doc["truncated"] is False
+            assert ad_doc.get("next_offset") is None
+            (match,) = ad_doc["matches"]
+            assert match["name"] == adapter
+            assert match["toolset"] == "core"
+            assert match["visible"] is True
+            assert match["read_only"] is expected_ro
+            assert "call_via" not in match
+
+        # 5. Bounds validation on limit and offset.
+        for bad_args in (
+            {"query": "power", "limit": 0},
+            {"query": "power", "limit": 26},
+            {"query": "power", "offset": -1},
+        ):
+            bad_res = await session.call_tool(KIT_TOOLS_NAME, bad_args)
+            assert bad_res.is_error
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
 async def test_large_schema_keeps_the_route_available_without_resources() -> None:
     from eprjphys.mcp.server import create_mcp_server
 

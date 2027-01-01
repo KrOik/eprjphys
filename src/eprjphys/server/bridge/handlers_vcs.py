@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from eprjphys.core.intent import PowerIntent
+from eprjphys.core.payload import sanitize_error_text
 from eprjphys.pipeline import intent_from_dict
 from eprjphys.server.build_info import detect_git_revision
 from eprjphys.server.ota import is_loopback_host
@@ -180,7 +181,12 @@ class VcsController(DomainController):
                 if raw_p is None:
                     out[path_key] = fb_board
                 else:
-                    resolved = _vcs_resolve_path(raw_p, base_root)
+                    resolved = _vcs_resolve_path(
+                        raw_p,
+                        base_root,
+                        field_name=path_key,
+                        reject_protected_metadata=True,
+                    )
                     if not resolved.is_file():
                         out[path_key] = fb_board
         return out
@@ -226,9 +232,19 @@ class VcsController(DomainController):
         manifest_path_raw = _vcs_opt_str(data, "manifest_path")
         include_git = bool(data.get("include_git", False))
         repo = HardwareRepo(validated_root)
+        resolved_board_p: Path | None = (
+            _vcs_resolve_path(
+                board_path_raw,
+                repo.root_dir,
+                field_name="board_path",
+                reject_protected_metadata=True,
+            )
+            if board_path_raw is not None
+            else None
+        )
         manifest_summary = self._build_manifest_summary(
             repo.root_dir,
-            board_path=board_path_raw or fb_board,
+            board_path=resolved_board_p or fb_board,
             manifest_path=manifest_path_raw,
         )
 
@@ -256,12 +272,14 @@ class VcsController(DomainController):
             head_commit = repo.get_commit("HEAD")
 
         board_status: dict[str, Any] | None = None
-        if board_path_raw is not None:
-            board_p = _vcs_resolve_path(board_path_raw, repo.root_dir)
+        if resolved_board_p is not None:
+            board_p = resolved_board_p
             if not board_p.exists() and fb_board and Path(fb_board).is_file():
                 board_p = Path(fb_board)
             if not board_p.exists():
-                raise FileNotFoundError(f"Board path does not exist: {board_path_raw}")
+                raise FileNotFoundError(
+                    f"Board path does not exist: {sanitize_error_text(board_path_raw or '')}"
+                )
             board_status = repo.status(board_p)
         elif fb_board and Path(fb_board).is_file():
             board_status = repo.status(Path(fb_board))
@@ -340,7 +358,12 @@ class VcsController(DomainController):
         metadata = _vcs_opt_dict(data, "metadata")
 
         repo = HardwareRepo(validated_root)
-        board_p = _vcs_resolve_path(board_path_raw, repo.root_dir)
+        board_p = _vcs_resolve_path(
+            board_path_raw,
+            repo.root_dir,
+            field_name="board_path",
+            reject_protected_metadata=True,
+        )
         if not board_p.exists() and fb_board and Path(fb_board).is_file():
             board_p = Path(fb_board)
         token = _vcs_opt_str(data, "board_token")
@@ -481,7 +504,12 @@ class VcsController(DomainController):
         if ((action == "overwrite" or force_editor_sync)
                 and data.get("overwrite_confirmed") is not True):
             raise ValueError("覆盖工作区需要再次确认。")
-        board = _vcs_resolve_path(_vcs_require_str(data, "board_path"), repo.root_dir)
+        board = _vcs_resolve_path(
+            _vcs_require_str(data, "board_path"),
+            repo.root_dir,
+            field_name="board_path",
+            reject_protected_metadata=True,
+        )
         if (board.is_symlink() or not board.is_file()
                 or not board.resolve().is_relative_to(repo.root_dir)
                 or repo.config_file.parent in board.resolve().parents):

@@ -94,11 +94,96 @@ def _site(board, patch):
                 for x, y in ((a, b), (b, a))
             )
         )
+    if patch.kind == PatchKind.ADD_PAD_VIA:
+        via_hits = [
+            ("via", v.net, v.start_layer, v.end_layer, round(v.pad_mm, 4), round(v.drill_mm, 4))
+            for v in board.vias
+            if math.hypot(v.x_mm - p["x_mm"], v.y_mm - p["y_mm"]) < tol
+        ]
+        pts = p.get("stub_points_mm") or ()
+        stub_layer = p.get("stub_layer")
+        stub_hits = [
+            ("stub", i, t.net, t.layer, round(t.width_mm, 4))
+            for i, (a, b) in enumerate(zip(pts[:-1], pts[1:], strict=True))
+            for t in board.traces
+            if t.net == patch.net
+            and t.layer == stub_layer
+            and any(
+                math.dist(t.start_mm, x) < tol and math.dist(t.end_mm, y) < tol
+                for x, y in ((a, b), (b, a))
+            )
+        ]
+        return sorted(via_hits + stub_hits)
     return sorted(
         (v.net, v.start_layer, v.end_layer, round(v.pad_mm, 4), round(v.drill_mm, 4))
         for v in board.vias
         if math.hypot(v.x_mm - p["x_mm"], v.y_mm - p["y_mm"]) < tol
     )
+
+
+def _is_target_trace(trace, patch: AdditivePatch, tol: float = 5e-5) -> bool:
+    p = patch.params
+    if is_line_plan(patch):
+        targets = [t for pair in line_edits(patch) for t in pair if t is not None]
+        return any(same_line(target, trace) for target in targets)
+    if patch.kind == PatchKind.WIDEN_TRACE:
+        a, b = p["start_mm"], p["end_mm"]
+        return (
+            trace.net == patch.net
+            and trace.layer == patch.layer
+            and any(
+                math.dist(trace.start_mm, x) < tol and math.dist(trace.end_mm, y) < tol
+                for x, y in ((a, b), (b, a))
+            )
+        )
+    if patch.kind == PatchKind.ADD_PAD_VIA:
+        pts = p.get("stub_points_mm") or ()
+        return (
+            trace.net == patch.net
+            and trace.layer == p.get("stub_layer")
+            and any(
+                math.dist(trace.start_mm, x) < tol and math.dist(trace.end_mm, y) < tol
+                for a, b in zip(pts[:-1], pts[1:], strict=True)
+                for x, y in ((a, b), (b, a))
+            )
+        )
+    return False
+
+
+def _is_target_via(via, patch: AdditivePatch, tol: float = 5e-5) -> bool:
+    if patch.kind in {
+        PatchKind.ADD_CURRENT_VIA,
+        PatchKind.ADD_THERMAL_VIA,
+        PatchKind.ADD_STITCHING_VIA,
+        PatchKind.ADD_PAD_VIA,
+    }:
+        p = patch.params
+        return math.hypot(via.x_mm - p["x_mm"], via.y_mm - p["y_mm"]) < tol
+    return False
+
+
+def _non_target_fingerprint(board: BoardGeometry, patches: Sequence[AdditivePatch]) -> str:
+    """Canonical digest of all board objects outside the patch target set."""
+    target_refdes = {p.params["refdes"] for p in patches if p.kind == PatchKind.FIT_MLCC}
+    payload = {
+        "stackup": [asdict(s) for s in board.stackup],
+        "outline": asdict(board.outline) if board.outline is not None else None,
+        "design_rules": asdict(board.design_rules) if board.design_rules is not None else None,
+        "nets": {k: asdict(v) for k, v in board.nets.items()},
+        "pads": [asdict(pad) for pad in board.pads],
+        "keepouts": [asdict(ko) for ko in board.keepouts],
+        "components": [asdict(c) for c in board.components if c.refdes not in target_refdes],
+        "traces": [
+            asdict(t)
+            for t in board.traces
+            if not any(_is_target_trace(t, patch) for patch in patches)
+        ],
+        "vias": [
+            asdict(v) for v in board.vias if not any(_is_target_via(v, patch) for patch in patches)
+        ],
+    }
+    data = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
 
 def _transitions(board, patches, constraints):
@@ -117,11 +202,13 @@ def _transitions(board, patches, constraints):
             raise ValueError("Virtual batch skipped a patch.")
         name = patch.patch_id
         after = {**current, name: _site(board, patch)}
-        count = (
-            len(line_edits(patch)) + len(fill_polygons(patch))
-            if is_line_plan(patch)
-            else 1
-        )
+        if is_line_plan(patch):
+            count = len(line_edits(patch)) + len(fill_polygons(patch))
+        elif patch.kind == PatchKind.ADD_PAD_VIA:
+            pts = patch.params.get("stub_points_mm") or ()
+            count = 1 + max(0, len(pts) - 1)
+        else:
+            count = 1
         if len(after[name]) != count or after == current:
             raise ValueError("Ambiguous or ineffective virtual edit.")
         phase = (
@@ -230,6 +317,7 @@ def transact(
     )
     status = outcome.status.value
     drc = outcome.evidence.full_board_drc.status
+    readback_status = "skipped" if dry else outcome.evidence.native_readback.status.value
     if dry:
         if outcome.status != TransactionStatus.COMMITTED or snapshot(virtual) != snapshot(patched):
             raise ValueError("Joint transaction rehearsal failed.")
@@ -251,12 +339,28 @@ def transact(
             restoring=True,
             deadline=deadline,
         )
-        status = (
-            "rolled_back"
-            if rollback.status == TransactionStatus.COMMITTED
+        restored = False
+        if (
+            rollback.status == TransactionStatus.COMMITTED
             and rollback.evidence.full_board_drc.status == EvidenceStatus.PASS
-            else "uncertain"
-        )
+        ):
+            try:
+                restored = snapshot(read_board()) == original
+            except Exception:
+                restored = False
+        status = "rolled_back" if restored else "uncertain"
+    elif patches and outcome.status == TransactionStatus.COMMITTED and drc == EvidenceStatus.PASS:
+        intact = False
+        try:
+            live = read_board()
+            intact = snapshot(live) == snapshot(patched) or (
+                _non_target_fingerprint(live, patches) == _non_target_fingerprint(board, patches)
+            )
+        except Exception:
+            intact = False
+        if not intact:
+            status = "uncertain"
+            readback_status = EvidenceStatus.FAIL.value
     if (
         not dry
         and attempted
@@ -278,7 +382,7 @@ def transact(
         status=status,
         stages=[s.name for s in stages],
         geometric_model="pass",
-        native_readback="skipped" if dry else outcome.evidence.native_readback.status.value,
+        native_readback=readback_status,
         native_drc="skipped" if dry or not patches else drc.value,
         completed_stages=outcome.completed_stages,
         invalidated_models=outcome.invalidated_models,
