@@ -616,4 +616,321 @@ describe('Shared Physics & Thermal table sort, filter, and inline waiver', () =>
     expect(document.querySelector('.waiver-popover')).toBeNull();
     expect(document.activeElement).toBe(anchor);
   });
+
+  test('PhysicsTableController.bindToolbar reset clears inline hideWaived by default, respects resetHideWaived: false, and leaves global hideWaived untouched', () => {
+    // 1. Inline hideWaived checkbox -> cleared on reset by default
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const st = PhysicsTableController.getState('inline-waiver-reset', { defaultSort: { key: 'name', dir: 'asc' } });
+    const render = (opts) => {
+      host.innerHTML = PhysicsTableController.renderToolbar({
+        tabKey: 'inline-waiver-reset',
+        state: st,
+        showHideWaived: true,
+        counterText: '显示 0 / 共 2',
+      });
+      PhysicsTableController.bindToolbar(host, 'inline-waiver-reset', st, () => render(opts), { debounceMs: 0, ...opts });
+    };
+    render({});
+
+    const chk = host.querySelector('[data-tbl-hide-waived]');
+    chk.checked = true;
+    chk.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(st.hideWaived).toBe(true);
+
+    host.querySelector('[data-tbl-reset="inline-waiver-reset"]').click();
+    expect(st.hideWaived).toBe(false);
+    expect(host.querySelector('[data-tbl-hide-waived]').checked).toBe(false);
+
+    // 2. Explicit resetHideWaived: false preserves inline hideWaived
+    render({ resetHideWaived: false });
+    const chk2 = host.querySelector('[data-tbl-hide-waived]');
+    chk2.checked = true;
+    chk2.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(st.hideWaived).toBe(true);
+    host.querySelector('[data-tbl-reset="inline-waiver-reset"]').click();
+    expect(st.hideWaived).toBe(true);
+    expect(host.querySelector('[data-tbl-hide-waived]').checked).toBe(true);
+
+    // 3. Toolbar without inline checkbox leaves global state.hideWaived and tabState.hideWaived untouched
+    state.hideWaived = true;
+    const globalHost = document.createElement('div');
+    document.body.appendChild(globalHost);
+    const stGlobal = PhysicsTableController.getState('global-waiver-tab', { defaultHideWaived: true });
+    globalHost.innerHTML = PhysicsTableController.renderToolbar({
+      tabKey: 'global-waiver-tab',
+      state: stGlobal,
+      showHideWaived: false,
+    });
+    PhysicsTableController.bindToolbar(globalHost, 'global-waiver-tab', stGlobal, () => {}, { debounceMs: 0 });
+    globalHost.querySelector('[data-tbl-reset="global-waiver-tab"]').click();
+    expect(state.hideWaived).toBe(true);
+    expect(stGlobal.hideWaived).toBe(true);
+  });
+
+  test('Thermal Ranking reset clears inline hideWaived and restores hidden waived devices', async () => {
+    const mfSpy = vi.spyOn(ManifestRulesEditor, 'getManifest').mockImplementation(() => ({
+      waivers: [{ rule_id: 'PHY_DEVICE_TJ', scope: '*', reason: 'verified' }],
+      design_rules: {},
+    }));
+    document.body.innerHTML =
+      thermalHtml +
+      '<div id="edsApp"></div><input id="railSelect" value="VCC">' +
+      '<input id="inputCurrent" value="5"><input id="inputVoltage" value="5">' +
+      '<button id="btnVoltageDrop"></button><button id="btnThermal"></button><button id="btnIntentToggle"></button>';
+
+    state.devicePowers = [{ refdes: 'U1', dissipation_w: '1.0' }];
+    vi.stubGlobal('Router', { current: () => 'physics' });
+    vi.stubGlobal('boardSceneKey', v => v);
+    const thermalComponents = [{ ref: 'U1', value: 'LDO', role: 'ldo', layer: 'Top', side: 'top', family: 'SOT23' }];
+    vi.stubGlobal('ensureBoardScene', async () => ({
+      components: thermalComponents,
+      layers: [{ name: 'Top' }],
+      pads: [],
+    }));
+    vi.stubGlobal('createThermalCanvas', () => ({ fit: vi.fn(), update: vi.fn() }));
+    vi.stubGlobal('bridgeRequest', vi.fn(async (_, __, data) => {
+      if (data && data.catalog) {
+        return { ok: true, board_token: 'board-1', components: thermalComponents, packages: [] };
+      }
+      return {
+        ok: true,
+        board_token: 'board-1',
+        total_thermal_power_w: 1.0,
+        devices: [
+          {
+            refdes: 'U1',
+            side: 'top',
+            power_w: 1.0,
+            board_temp_c: 65.0,
+            junction_temp_c: 132.0,
+            tj_max_c: 125.0,
+            margin_c: -7.0,
+            theta_ja_self_c_per_w: 67.0,
+            cross_heating_rise_c: 4.5,
+            status: 'error',
+            rating_violations: ['Tj > Tj_max'],
+            review_reasons: [],
+          },
+        ],
+        fields: [{}],
+      };
+    }));
+
+    ThermalStudy.init();
+    document.getElementById('btnThermal').click();
+    const tableHost = document.getElementById('thTable');
+    await vi.waitFor(() => expect(tableHost.querySelectorAll('tbody tr')).toHaveLength(1));
+
+    // Hide waived devices -> table becomes empty
+    const hideWaivedChk = tableHost.querySelector('[data-tbl-hide-waived]');
+    hideWaivedChk.checked = true;
+    hideWaivedChk.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(tableHost.querySelectorAll('tbody tr')).toHaveLength(0);
+    expect(tableHost.textContent).toContain('没有符合当前筛选条件的器件');
+
+    // Click reset -> unchecks hideWaived and restores U1 immediately
+    tableHost.querySelector('[data-tbl-reset="thermal_rank"]').click();
+    expect(tableHost.querySelector('[data-tbl-hide-waived]').checked).toBe(false);
+    expect(tableHost.querySelectorAll('tbody tr')).toHaveLength(1);
+    expect(tableHost.querySelector('tbody tr').dataset.ref).toBe('U1');
+    mfSpy.mockRestore();
+  });
+
+  test('Hotspots hidden-passed count only reflects hidePassed and never counts search/layer/severity-filtered errors', async () => {
+    state.activeRightTab = 'hotspots';
+    state.hidePassed = false;
+    state.analysis = {
+      hotspots: [
+        { id: 'hs-1', severity_level: 'error', layer: 'Top', current_density_a_mm2: 140, drop_mv: 50, x_mm: 1, y_mm: 2, title: '主干线过流' },
+        { id: 'hs-2', severity_level: 'error', layer: 'Bottom', current_density_a_mm2: 130, drop_mv: 45, x_mm: 3, y_mm: 4, title: '分支过流' },
+        { id: 'hs-3', severity_level: 'ok', layer: 'Top', current_density_a_mm2: 10, drop_mv: 2, x_mm: 5, y_mm: 6, title: '正常采样点' },
+      ],
+    };
+    const host = document.getElementById('rightBody');
+    renderRightPane();
+
+    // Filter by layer=Top while hidePassed is false -> hides 1 error row, must NOT show hidden passed items
+    const layerSel = host.querySelector('[data-tbl-filter="layer"]');
+    layerSel.value = 'Top';
+    layerSel.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(host.querySelectorAll('tbody tr')).toHaveLength(2);
+    expect(host.querySelector('.list-meta-bar').textContent).not.toContain('已隐藏');
+
+    // Enable hidePassed -> 1 passed item is hidden; layer=Top also hides 1 error row -> hidden passed count must stay 1
+    state.hidePassed = true;
+    renderRightPane();
+    expect(host.querySelectorAll('tbody tr')).toHaveLength(1);
+    expect(host.querySelector('.list-meta-bar').textContent).toContain('已隐藏 1 处通过项');
+    expect(host.querySelector('.list-meta-bar').textContent).not.toContain('已隐藏 2 处通过项');
+  });
+
+  test('Return-Path Splits advances server cursor by raw fetched count, avoids duplicates, and auto-advances fully waived pages up to safety cap', async () => {
+    const mfSpy = vi.spyOn(ManifestRulesEditor, 'getManifest').mockImplementation(() => ({
+      waivers: [{ rule_id: 'SI_SPLIT_CROSSING', scope: 'WAIVED_NET', reason: 'approved' }],
+      design_rules: {},
+    }));
+    const makeSplit = (idx, net) => ({
+      id: 'sp-' + idx,
+      severity: 'error',
+      severity_level: 'error',
+      net,
+      layer: 'Top',
+      ref_layer: 'GND',
+      kind: 'split_crossing',
+      message: 'Split #' + idx,
+      x_mm: idx,
+      y_mm: 8,
+    });
+
+    // Part A: Page 1 has 60 items (40 waived, 20 visible), Page 2 has 60 items (0 waived) -> offset=60, no duplicates
+    const requestsA = [];
+    vi.stubGlobal('bridgeRequest', vi.fn(async path => {
+      requestsA.push(path);
+      const url = new URL('http://localhost' + path);
+      const offset = Number(url.searchParams.get('offset'));
+      if (offset === 0) {
+        const items = Array.from({ length: 60 }, (_, i) => makeSplit(i, i < 40 ? 'WAIVED_NET' : 'ACTIVE_NET_' + i));
+        return { ok: true, items, total: 120, available: 120, has_more: true, nets: ['WAIVED_NET', 'ACTIVE_NET_40'], kinds: { split_crossing: '跨分割' } };
+      }
+      const items = Array.from({ length: 60 }, (_, i) => makeSplit(offset + i, 'PAGE2_NET_' + (offset + i)));
+      return { ok: true, items, total: 120, available: 120, has_more: false };
+    }));
+
+    state.hideWaived = true;
+    state.activeRightTab = 'splits';
+    state.analysis = {
+      summary: { split_crossings_count: 120 },
+      return_path_violations: [],
+    };
+    const host = document.getElementById('rightBody');
+    renderRightPane();
+    await vi.waitFor(() => expect(requestsA).toHaveLength(1));
+    expect(host.querySelectorAll('#splitsFeedTbody tr')).toHaveLength(20);
+    // Remaining count must be 120 - 60 = 60, not 120 - 20 = 100
+    expect(host.querySelector('#btnSplitsLoadMore').textContent).toContain('剩余 60 项');
+
+    host.querySelector('#btnSplitsLoadMore').click();
+    await vi.waitFor(() => expect(requestsA).toHaveLength(2));
+    expect(requestsA[1]).toContain('offset=60');
+    const renderedNets = Array.from(host.querySelectorAll('#splitsFeedTbody tr .phy-net-cell')).map(td => td.textContent);
+    expect(renderedNets).toHaveLength(80);
+    expect(new Set(renderedNets).size).toBe(80);
+
+    // Part B: Fully waived page 1 automatically advances to page 2
+    const requestsB = [];
+    vi.stubGlobal('bridgeRequest', vi.fn(async path => {
+      requestsB.push(path);
+      const url = new URL('http://localhost' + path);
+      const offset = Number(url.searchParams.get('offset'));
+      if (offset === 0) {
+        const items = Array.from({ length: 60 }, (_, i) => makeSplit(i, 'WAIVED_NET'));
+        return { ok: true, items, total: 120, available: 120, has_more: true, nets: ['WAIVED_NET', 'UNWAIVED_NET'], kinds: { split_crossing: '跨分割' } };
+      }
+      const items = [makeSplit(60, 'UNWAIVED_NET')];
+      return { ok: true, items, total: 120, available: 120, has_more: false };
+    }));
+    renderRightPane();
+    await vi.waitFor(() => expect(requestsB).toHaveLength(2));
+    expect(requestsB[0]).toContain('offset=0');
+    expect(requestsB[1]).toContain('offset=60');
+    expect(host.querySelectorAll('#splitsFeedTbody tr')).toHaveLength(1);
+    expect(host.querySelector('#splitsFeedTbody tr .phy-net-cell').textContent).toBe('UNWAIVED_NET');
+
+    // Part C: All-waived dataset caps consecutive auto-advance fetches at 5 pages
+    const requestsC = [];
+    vi.stubGlobal('bridgeRequest', vi.fn(async path => {
+      requestsC.push(path);
+      const url = new URL('http://localhost' + path);
+      const offset = Number(url.searchParams.get('offset'));
+      const items = Array.from({ length: 60 }, (_, i) => makeSplit(offset + i, 'WAIVED_NET'));
+      return { ok: true, items, total: 1000, available: 1000, has_more: true, nets: ['WAIVED_NET'], kinds: { split_crossing: '跨分割' } };
+    }));
+    renderRightPane();
+    await vi.waitFor(() => expect(host.querySelector('#btnSplitsLoadMore')).toBeTruthy());
+    expect(requestsC).toHaveLength(5);
+    expect(requestsC[4]).toContain('offset=240');
+    expect(host.querySelector('#btnSplitsLoadMore').textContent).toContain('剩余 700 项');
+    mfSpy.mockRestore();
+  });
+
+  test('WaiverPopover tracks ancestor scroll via rAF, closes when anchor leaves bounds or disconnects, and removes scroll listener on close', () => {
+    const rafQueue = [];
+    const rafMock = vi.fn(cb => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    const cancelRafMock = vi.fn();
+    vi.stubGlobal('requestAnimationFrame', rafMock);
+    vi.stubGlobal('cancelAnimationFrame', cancelRafMock);
+
+    const flushRaf = () => {
+      const pending = rafQueue.splice(0, rafQueue.length);
+      pending.forEach(cb => cb(16));
+    };
+
+    const scrollBox = document.createElement('div');
+    scrollBox.style.overflowY = 'auto';
+    scrollBox.getBoundingClientRect = () => ({ top: 100, bottom: 300, left: 0, right: 600, width: 600, height: 200 });
+
+    let anchorTop = 180;
+    const anchor = document.createElement('button');
+    anchor.type = 'button';
+    anchor.textContent = '豁免';
+    anchor.getBoundingClientRect = () => ({
+      top: anchorTop,
+      bottom: anchorTop + 24,
+      left: 420,
+      right: 480,
+      width: 60,
+      height: 24,
+    });
+    scrollBox.appendChild(anchor);
+    document.body.appendChild(scrollBox);
+
+    const addSpy = vi.spyOn(document, 'addEventListener');
+    const removeSpy = vi.spyOn(document, 'removeEventListener');
+
+    WaiverPopover.openPopover(anchor, { rule_id: 'PHY_IR_DROP', scope: 'VDD_3V3' });
+    const pop = document.querySelector('.waiver-popover');
+    expect(pop).toBeTruthy();
+    expect(pop.style.top).toBe('210px'); // 180 + 24 + 6
+
+    const scrollAddCall = addSpy.mock.calls.find(([type, , capture]) => type === 'scroll' && capture === true);
+    expect(scrollAddCall).toBeTruthy();
+
+    // 1. Scroll ancestor while anchor remains in view -> rAF throttles multiple scrolls and repositions popover
+    anchorTop = 140;
+    scrollBox.dispatchEvent(new Event('scroll', { bubbles: false }));
+    scrollBox.dispatchEvent(new Event('scroll', { bubbles: false }));
+    expect(rafMock).toHaveBeenCalledTimes(1);
+    flushRaf();
+    expect(pop.style.top).toBe('170px'); // 140 + 24 + 6
+
+    // 2. Scrolling inside the popover itself does not schedule reposition or close
+    pop.dispatchEvent(new Event('scroll', { bubbles: false }));
+    expect(rafMock).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('.waiver-popover')).toBe(pop);
+
+    // 3. Scroll anchor above scrollable container top -> closes popover cleanly and removes capture-phase scroll listener
+    anchorTop = 60; // bottom = 84 <= scrollBox.top (100)
+    scrollBox.dispatchEvent(new Event('scroll', { bubbles: false }));
+    flushRaf();
+    expect(document.querySelector('.waiver-popover')).toBeNull();
+    expect(anchor.getAttribute('aria-expanded')).toBe('false');
+    const scrollRemoveCall = removeSpy.mock.calls.find(([type, fn, capture]) => type === 'scroll' && fn === scrollAddCall[1] && capture === true);
+    expect(scrollRemoveCall).toBeTruthy();
+
+    // 4. Disconnected anchor closes popover on scroll
+    anchorTop = 180;
+    WaiverPopover.openPopover(anchor, { rule_id: 'PHY_IR_DROP', scope: 'VDD_3V3' });
+    expect(document.querySelector('.waiver-popover')).toBeTruthy();
+    anchor.remove();
+    scrollBox.dispatchEvent(new Event('scroll', { bubbles: false }));
+    flushRaf();
+    expect(document.querySelector('.waiver-popover')).toBeNull();
+
+    addSpy.mockRestore();
+    removeSpy.mockRestore();
+  });
 });

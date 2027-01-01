@@ -204,8 +204,45 @@
         ctx.strokeRect(barX + 0.5, barTop + 0.5, barW - 1, barH - 1);
 
         if (legend.logScale) {
-          ctx.fillStyle = textSecondary;
-          ctx.font = Math.max(11, Math.round(11 * dpr)) + 'px "JetBrains Mono", "Consolas", monospace';
+          const logFontPx = Math.max(11, Math.round(11 * dpr));
+          const pillW = Math.round(34 * dpr);
+          const pillH = Math.round(18 * dpr);
+          const pillX = Math.round(lx + (legendW - pillW) / 2);
+          const pillY = Math.round(barTop + (barH - pillH) / 2);
+          const pillR = Math.round(4 * dpr);
+          ctx.fillStyle = bgFooter;
+          ctx.strokeStyle = borderCol;
+          ctx.lineWidth = Math.max(1, dpr);
+          if (typeof ctx.roundRect === 'function' && typeof ctx.fill === 'function') {
+            ctx.beginPath();
+            ctx.roundRect(pillX + 0.5, pillY + 0.5, pillW - 1, pillH - 1, pillR);
+            ctx.fill();
+            ctx.stroke();
+          } else if (typeof ctx.quadraticCurveTo === 'function' && typeof ctx.closePath === 'function' && typeof ctx.fill === 'function') {
+            const rx = pillX + 0.5;
+            const ry = pillY + 0.5;
+            const rw = pillW - 1;
+            const rh = pillH - 1;
+            const rr = Math.min(pillR, rw / 2, rh / 2);
+            ctx.beginPath();
+            ctx.moveTo(rx + rr, ry);
+            ctx.lineTo(rx + rw - rr, ry);
+            ctx.quadraticCurveTo(rx + rw, ry, rx + rw, ry + rr);
+            ctx.lineTo(rx + rw, ry + rh - rr);
+            ctx.quadraticCurveTo(rx + rw, ry + rh, rx + rw - rr, ry + rh);
+            ctx.lineTo(rx + rr, ry + rh);
+            ctx.quadraticCurveTo(rx, ry + rh, rx, ry + rh - rr);
+            ctx.lineTo(rx, ry + rr);
+            ctx.quadraticCurveTo(rx, ry, rx + rr, ry);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+          } else {
+            ctx.fillRect(pillX, pillY, pillW, pillH);
+            ctx.strokeRect(pillX + 0.5, pillY + 0.5, pillW - 1, pillH - 1);
+          }
+          ctx.fillStyle = textPrimary;
+          ctx.font = '600 ' + logFontPx + 'px "JetBrains Mono", "Consolas", monospace';
           ctx.textBaseline = 'middle';
           ctx.fillText('LOG', lx + legendW / 2, barTop + barH / 2);
         }
@@ -338,10 +375,24 @@
       return { svg: '<?xml version="1.0" encoding="UTF-8"?>\n' + rawSvg, width, height };
     }
 
-    function exportSvgAsSvg(svgEl, filename, onStatus) {
+    function resolveSvgExportLabels(options) {
+      const opts = options && typeof options === 'object' ? options : {};
+      const customChart = typeof opts.chartLabel === 'string' && opts.chartLabel.trim() ? opts.chartLabel.trim() : '';
+      const chartLabel = customChart || '热降额曲线';
+      const svgLabel = typeof opts.svgLabel === 'string' && opts.svgLabel.trim()
+        ? opts.svgLabel.trim()
+        : (customChart ? customChart + '矢量图' : '热降额矢量图');
+      const pngLabel = typeof opts.pngLabel === 'string' && opts.pngLabel.trim()
+        ? opts.pngLabel.trim()
+        : (customChart ? customChart + '图表' : '热降额图表');
+      return { chartLabel, svgLabel, pngLabel };
+    }
+
+    function exportSvgAsSvg(svgEl, filename, onStatus, options) {
+      const labels = resolveSvgExportLabels(options);
       const ser = serializeStandaloneSvg(svgEl);
       if (!ser) {
-        notifyStatus('当前没有可导出的热降额曲线。', 'warn', onStatus);
+        notifyStatus('当前没有可导出的' + labels.chartLabel + '。', 'warn', onStatus);
         return null;
       }
       const fname = String(filename || 'eprjphys_derating.svg');
@@ -350,15 +401,16 @@
       } else if (typeof Blob !== 'undefined') {
         downloadBinaryBlob(new Blob([ser.svg], { type: 'image/svg+xml;charset=utf-8' }), '', fname);
       }
-      const msg = '已导出热降额矢量图 ' + fname + '（' + ser.width + '×' + ser.height + ' px）';
+      const msg = '已导出' + labels.svgLabel + ' ' + fname + '（' + ser.width + '×' + ser.height + ' px）';
       notifyStatus(msg, 'ok', onStatus);
       return { filename: fname, width: ser.width, height: ser.height, svg: ser.svg, message: msg };
     }
 
-    function exportSvgAsPng(svgEl, filename, onStatus) {
+    function exportSvgAsPng(svgEl, filename, onStatus, options) {
+      const labels = resolveSvgExportLabels(options);
       const ser = serializeStandaloneSvg(svgEl);
       if (!ser) {
-        notifyStatus('当前没有可导出的热降额曲线。', 'warn', onStatus);
+        notifyStatus('当前没有可导出的' + labels.chartLabel + '。', 'warn', onStatus);
         return Promise.resolve(null);
       }
       const fname = String(filename || 'eprjphys_derating.png');
@@ -366,7 +418,7 @@
       return new Promise((resolve) => {
         if (typeof Image === 'undefined' || typeof Blob === 'undefined' ||
             typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
-          resolve(exportSvgAsSvg(svgEl, fallbackSvgName, onStatus));
+          resolve(exportSvgAsSvg(svgEl, fallbackSvgName, onStatus, options));
           return;
         }
         const blob = new Blob([ser.svg], { type: 'image/svg+xml;charset=utf-8' });
@@ -379,7 +431,7 @@
           canvas.height = ser.height;
           const ctx = canvas.getContext('2d');
           if (!ctx) {
-            resolve(exportSvgAsSvg(svgEl, fallbackSvgName, onStatus));
+            resolve(exportSvgAsSvg(svgEl, fallbackSvgName, onStatus, options));
             return;
           }
           ctx.drawImage(img, 0, 0, ser.width, ser.height);
@@ -388,7 +440,7 @@
           }
           const done = (pngBlob, dataUrl) => {
             downloadBinaryBlob(pngBlob, dataUrl, fname);
-            const msg = '已导出热降额图表 ' + fname + '（' + ser.width + '×' + ser.height + ' px）';
+            const msg = '已导出' + labels.pngLabel + ' ' + fname + '（' + ser.width + '×' + ser.height + ' px）';
             notifyStatus(msg, 'ok', onStatus);
             resolve({ filename: fname, width: ser.width, height: ser.height, message: msg });
           };
@@ -409,7 +461,7 @@
         };
         img.onerror = () => {
           try { URL.revokeObjectURL(url); } catch (_e) {}
-          resolve(exportSvgAsSvg(svgEl, fallbackSvgName, onStatus));
+          resolve(exportSvgAsSvg(svgEl, fallbackSvgName, onStatus, options));
         };
         img.src = url;
       });

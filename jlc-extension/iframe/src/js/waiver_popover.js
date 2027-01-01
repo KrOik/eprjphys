@@ -329,6 +329,37 @@
       };
     }
 
+    function isAnchorVisible(anchorEl) {
+      if (!anchorEl || !anchorEl.isConnected || typeof anchorEl.getBoundingClientRect !== 'function') return false;
+      const rect = anchorEl.getBoundingClientRect();
+      const vw = (typeof window !== 'undefined' && window.innerWidth) ? window.innerWidth : 1080;
+      const vh = (typeof window !== 'undefined' && window.innerHeight) ? window.innerHeight : 720;
+      const hasBox = rect.width > 0 || rect.height > 0 || rect.top !== 0 || rect.left !== 0 || rect.bottom !== 0 || rect.right !== 0;
+      if (hasBox && (rect.bottom <= 0 || rect.top >= vh || rect.right <= 0 || rect.left >= vw)) {
+        return false;
+      }
+      let parent = anchorEl.parentElement;
+      while (parent && parent !== document.body && parent !== document.documentElement) {
+        const style = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+          ? window.getComputedStyle(parent)
+          : null;
+        const overflow = style ? (style.overflow || '') : '';
+        const overflowY = style ? (style.overflowY || '') : '';
+        const overflowX = style ? (style.overflowX || '') : '';
+        const clipsY = /auto|scroll|hidden|clip/.test(overflowY) || /auto|scroll|hidden|clip/.test(overflow);
+        const clipsX = /auto|scroll|hidden|clip/.test(overflowX) || /auto|scroll|hidden|clip/.test(overflow);
+        if ((clipsY || clipsX) && typeof parent.getBoundingClientRect === 'function') {
+          const pRect = parent.getBoundingClientRect();
+          if (pRect.width > 0 || pRect.height > 0) {
+            if (clipsY && (rect.bottom <= pRect.top || rect.top >= pRect.bottom)) return false;
+            if (clipsX && (rect.right <= pRect.left || rect.left >= pRect.right)) return false;
+          }
+        }
+        parent = parent.parentElement;
+      }
+      return true;
+    }
+
     function positionPopover(pop, anchorEl) {
       if (!pop || !anchorEl || typeof anchorEl.getBoundingClientRect !== 'function') return;
       const rect = anchorEl.getBoundingClientRect();
@@ -423,17 +454,40 @@
         if (t instanceof Node && (activePopover.contains(t) || (activeAnchor && activeAnchor.contains(t)))) return;
         closePopover(false);
       };
-      const onScrollOrResize = () => {
-        if (activePopover && activeAnchor && activeAnchor.isConnected) {
+      let repositionRaf = 0;
+      const runReposition = () => {
+        repositionRaf = 0;
+        if (activePopover !== pop) return;
+        if (activeAnchor) {
+          if (!activeAnchor.isConnected || !isAnchorVisible(activeAnchor)) {
+            closePopover(false);
+            return;
+          }
           positionPopover(activePopover, activeAnchor);
         }
       };
+      const onScrollOrResize = (ev) => {
+        if (activePopover !== pop) return;
+        if (ev && ev.type === 'scroll' && ev.target instanceof Node && activePopover.contains(ev.target)) return;
+        if (repositionRaf) return;
+        if (typeof requestAnimationFrame === 'function') {
+          repositionRaf = requestAnimationFrame(runReposition);
+        } else {
+          runReposition();
+        }
+      };
       document.addEventListener('mousedown', onOutsideMouseDown, true);
+      document.addEventListener('scroll', onScrollOrResize, true);
       window.addEventListener('resize', onScrollOrResize);
 
       activeCleanup = () => {
+        if (repositionRaf && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(repositionRaf);
+        }
+        repositionRaf = 0;
         unmountForm();
         document.removeEventListener('mousedown', onOutsideMouseDown, true);
+        document.removeEventListener('scroll', onScrollOrResize, true);
         window.removeEventListener('resize', onScrollOrResize);
       };
     }

@@ -91,10 +91,12 @@
       dragStart: { x: 0, y: 0, ox: 0, oy: 0 },
       rafId: null,
       blinkTimerId: null,
+      disposeBlinkEnvListeners: null,
       tokens: null,
       themeRev: 0,
       selectedEcnId: null,
       selectedPinId: null,
+      inspectorFingerprint: null,
       disposeCanvasInteraction: null,
       invalidateRects: null,
       cache: {
@@ -115,6 +117,26 @@
     const geomBoundsCache = new WeakMap();
     const diffOverlayBoundsCache = new WeakMap();
     const diffSpatialCache = new WeakMap();
+    const diffFingerprintIds = new WeakMap();
+    let nextDiffFingerprintId = 1;
+
+    function getDiffFingerprintId(diff) {
+      if (!diff || typeof diff !== 'object') return 0;
+      let id = diffFingerprintIds.get(diff);
+      if (!id) {
+        id = nextDiffFingerprintId++;
+        diffFingerprintIds.set(diff, id);
+      }
+      return id;
+    }
+
+    function safeJsonFingerprint(val) {
+      try {
+        return JSON.stringify(val);
+      } catch (_e) {
+        return '';
+      }
+    }
 
     function computeDiffSpatialBbox(diff) {
       let minX = Infinity;
@@ -1355,7 +1377,7 @@
       if (!bbox || bbox.length !== 4) return;
       const pad = Math.max(2.0, 0.4 * Math.max(bbox[2] - bbox[0], bbox[3] - bbox[1]));
       fitBbox([bbox[0] - pad, bbox[1] - pad, bbox[2] + pad, bbox[3] + pad], true);
-      d.AppStore.patchVcs({ diffFocusBox: bbox });
+      d.AppStore.patchVcs({ diffFocusBox: bbox }, { silent: true });
     }
 
     function worldToScreen(wx, wy, h) {
@@ -2358,6 +2380,31 @@
       });
     }
 
+    function syncBlinkControls(panelEl) {
+      const root = panelEl || revUi.panel;
+      if (!root) return;
+      const playing = Boolean(state.vcs.blinkPlaying);
+      const toggleBtn = root.querySelector('#wsRevBlinkToggle');
+      if (toggleBtn) {
+        toggleBtn.textContent = playing ? '暂停' : '播放';
+        toggleBtn.setAttribute('aria-pressed', playing ? 'true' : 'false');
+      }
+      const clampedHz = BlinkUtils.clampBlinkHz(state.vcs.blinkHz);
+      const hzInput = root.querySelector('#wsRevBlinkHz');
+      if (hzInput) {
+        hzInput.value = BlinkUtils.formatBlinkHzValue(clampedHz);
+      }
+      const hzVal = root.querySelector('#wsRevBlinkHzVal');
+      if (hzVal) {
+        hzVal.textContent = BlinkUtils.formatBlinkHz(clampedHz);
+      }
+      const badge = root.querySelector('#wsRevBlinkRole');
+      if (badge) {
+        badge.textContent = state.vcs.blinkShowHead ? 'B' : 'A';
+        badge.className = 'eds-role-badge ' + (state.vcs.blinkShowHead ? 'role-b' : 'role-a');
+      }
+    }
+
     function stopBlinkLoop() {
       if (revUi.blinkTimerId != null) {
         clearInterval(revUi.blinkTimerId);
@@ -2365,19 +2412,64 @@
       }
     }
 
+    function pauseBlinkPlayback() {
+      if (state.vcs.blinkPlaying) {
+        resolveDeps().AppStore.patchVcs({ blinkPlaying: false }, { silent: true });
+      }
+      stopBlinkLoop();
+      syncBlinkControls(revUi.panel);
+    }
+
+    function stepBlinkFrame() {
+      const nextShowHead = !state.vcs.blinkShowHead;
+      resolveDeps().AppStore.patchVcs({ blinkShowHead: nextShowHead }, { silent: true });
+      syncBlinkControls(revUi.panel);
+      scheduleDraw();
+    }
+
+    function bindBlinkEnvListeners() {
+      revUi.disposeBlinkEnvListeners?.();
+      const unsubMotion = BlinkUtils.subscribeReducedMotion((matches) => {
+        if (matches) pauseBlinkPlayback();
+      });
+      const onVisibilityChange = () => {
+        if (typeof document !== 'undefined' && document.hidden) {
+          pauseBlinkPlayback();
+        }
+      };
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', onVisibilityChange);
+      }
+      revUi.disposeBlinkEnvListeners = () => {
+        unsubMotion();
+        if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+          document.removeEventListener('visibilitychange', onVisibilityChange);
+        }
+      };
+    }
+
     function startBlinkLoop() {
       if ((state.vcs.diffMode || 'overlay') !== 'blink' || !state.vcs.blinkPlaying) {
         stopBlinkLoop();
         return;
       }
+      if (typeof document !== 'undefined' && document.hidden) {
+        pauseBlinkPlayback();
+        return;
+      }
       if (revUi.blinkTimerId != null) return;
+      resolveDeps().AppStore.patchVcs({ lastBlinkTick: performance.now() }, { silent: true });
       revUi.blinkTimerId = setInterval(() => {
         if (Router.current() !== 'review' || state.vcs.diffMode !== 'blink' || !state.vcs.blinkPlaying) {
           stopBlinkLoop();
           return;
         }
+        if (typeof document !== 'undefined' && document.hidden) {
+          pauseBlinkPlayback();
+          return;
+        }
         const now = performance.now();
-        const intervalMs = 500 / Math.max(0.25, state.vcs.blinkHz || 1.5);
+        const intervalMs = BlinkUtils.blinkHalfCycleMs(state.vcs.blinkHz);
         if (now - (state.vcs.lastBlinkTick || 0) >= intervalMs) {
           resolveDeps().AppStore.patchVcs({
             lastBlinkTick: now,
@@ -2498,7 +2590,7 @@
       if (shouldFocus && found.bbox_mm) {
         focusBbox(found.bbox_mm);
       } else if (found.bbox_mm) {
-        resolveDeps().AppStore.patchVcs({ diffFocusBox: found.bbox_mm });
+        resolveDeps().AppStore.patchVcs({ diffFocusBox: found.bbox_mm }, { silent: true });
       }
       updateSelectedTableRow();
       updateEcnStepperUi();
@@ -3127,6 +3219,69 @@
         '</tbody></table>';
     }
 
+    function computeReviewInspectorMeta(sel, ctx) {
+      const diff = vcsCurrentDiff();
+      if (!diff) {
+        return { key: 'no-diff', fingerprint: 'no-diff', diff: null, pins: [], activePin: null, activePinIdx: -1, ecn: null, allAttrs: [], shownIndices: [], linkedIndices: [], linkedPins: [], curEcnSt: 'pending' };
+      }
+      const bm = diff.base_meta || {};
+      const hm = diff.head_meta || {};
+      const diffSig = getDiffFingerprintId(diff) + '|' + String(diff.schema_version || '') + '|' + String(bm.canonical_sha256 || '') + '|' + String(hm.canonical_sha256 || '');
+      const pins = currentReviewData().pins || [];
+      const activePinId = (sel && sel.kind === 'pin') ? sel.id : revUi.selectedPinId;
+      if (activePinId) {
+        const pinIdx = pins.findIndex((p) => p.pin_id === activePinId);
+        if (pinIdx !== -1) {
+          const pin = pins[pinIdx];
+          const key = 'pin:' + String(pin.pin_id);
+          const fingerprint = key + '|' + diffSig + '|' + pinIdx + '|' + safeJsonFingerprint(pin);
+          return { key, fingerprint, diff, pins, activePin: pin, activePinIdx: pinIdx, ecn: null, allAttrs: [], shownIndices: [], linkedIndices: [], linkedPins: [], curEcnSt: 'pending' };
+        }
+      }
+      const allAttrs = Array.isArray(diff.physics_attribution) ? diff.physics_attribution : [];
+      const ecn = (sel && sel.item && sel.kind === 'ecn')
+        ? sel.item
+        : ((diff.ecn_items || []).find((e) => e.id === revUi.selectedEcnId) || null);
+      const attrCtxFp = String(state.vcs.diffHeadRef || '') + '|'
+        + (state.vcs.diffHeadRef === '__WORKDIR__'
+          ? (String((ctx && ctx.revision && ctx.revision.sha) || '') + '|' + String(Boolean(ctx && ctx.revision && ctx.revision.dirty)))
+          : '')
+        + '|' + safeJsonFingerprint(diff.provenance || null)
+        + '|' + (diff.provenance && diff.provenance.conditions ? '' : safeJsonFingerprint((ctx && ctx.conditions) || null));
+
+      if (!ecn) {
+        const key = 'empty';
+        const fingerprint = key + '|' + diffSig + '|' + safeJsonFingerprint(allAttrs.slice(0, 4)) + '|' + (allAttrs.length > 0 ? attrCtxFp : '');
+        return { key, fingerprint, diff, pins, activePin: null, activePinIdx: -1, ecn: null, allAttrs, shownIndices: [], linkedIndices: [], linkedPins: [], curEcnSt: 'pending' };
+      }
+
+      const linkedIndices = [];
+      allAttrs.forEach((a, idx) => {
+        const hitCause = (a.suspected_causes || []).some((c) => c.ecn_id === ecn.id);
+        const hitNet = ecn.net && a.target === ecn.net;
+        if (hitCause || hitNet) linkedIndices.push(idx);
+      });
+      const shownIndices = linkedIndices.length > 0
+        ? linkedIndices
+        : allAttrs.slice(0, 2).map((_a, idx) => idx);
+      const curEcnSt = ecnReviewStatus(ecn.id);
+      const linkedPins = pins
+        .map((p, i) => ({ pin: p, idx: i + 1 }))
+        .filter((x) => (x.pin.ecn_id && x.pin.ecn_id === ecn.id) || (ecn.refdes && x.pin.refdes === ecn.refdes));
+      const placementEntry = (ecn.refdes && Array.isArray(diff.placement_diff))
+        ? (diff.placement_diff.find((p) => p.refdes === ecn.refdes) || null)
+        : null;
+      const shownAttrs = shownIndices.map((idx) => ({ idx, attr: allAttrs[idx] }));
+      const key = 'ecn:' + String(ecn.id);
+      const fingerprint = key + '|' + diffSig + '|' + curEcnSt + '|'
+        + safeJsonFingerprint(ecn) + '|'
+        + safeJsonFingerprint(placementEntry) + '|'
+        + safeJsonFingerprint(linkedPins) + '|'
+        + safeJsonFingerprint(shownAttrs) + '|'
+        + (shownIndices.length > 0 ? attrCtxFp : '');
+      return { key, fingerprint, diff, pins, activePin: null, activePinIdx: -1, ecn, allAttrs, shownIndices, linkedIndices, linkedPins, curEcnSt };
+    }
+
     function renderReviewInspector(sel, ctx) {
       const clearStaleNonEcnHeader = () => {
         if (sel && sel.ws === 'review' && sel.kind !== 'ecn' && sel.kind !== 'pin') {
@@ -3135,30 +3290,32 @@
           if (titleEl) titleEl.textContent = '检查器';
         }
       };
-      const diff = vcsCurrentDiff();
-      if (!diff) {
+      const insMeta = computeReviewInspectorMeta(sel, ctx);
+      if (!insMeta.diff || (!insMeta.activePin && !insMeta.ecn)) {
         clearStaleNonEcnHeader();
+      }
+      const body = (typeof $ === 'function' ? $('edsInspectorBody') : null)
+        || (typeof document !== 'undefined' && typeof document.getElementById === 'function' ? document.getElementById('edsInspectorBody') : null);
+      const firstChild = /** @type {HTMLElement | null} */ (body?.firstElementChild || null);
+      if (firstChild && firstChild.dataset && firstChild.dataset.revInspectorKey === insMeta.key && revUi.inspectorFingerprint === insMeta.fingerprint) {
+        return { __edsKeepInspector: true };
+      }
+      revUi.inspectorFingerprint = insMeta.fingerprint;
+
+      const diff = insMeta.diff;
+      if (!diff) {
         return EDS.EmptyState({
           title: '未运行设计对比',
           description: '选择基准版本和对比版本并点击「运行对比」后，在此检查选中变更的前后值与物理归因。',
         });
       }
-      const pins = currentReviewData().pins || [];
-      const activePinId = (sel && sel.kind === 'pin') ? sel.id : revUi.selectedPinId;
-      if (activePinId) {
-        const pinIdx = pins.findIndex((p) => p.pin_id === activePinId);
-        if (pinIdx !== -1) {
-          const pin = pins[pinIdx];
-          return EDS.InspectorSection('空间图钉批注 #' + (pinIdx + 1), renderPinCardHtml(pin, pinIdx + 1));
-        }
+      if (insMeta.activePin) {
+        return EDS.InspectorSection('空间图钉批注 #' + (insMeta.activePinIdx + 1), renderPinCardHtml(insMeta.activePin, insMeta.activePinIdx + 1));
       }
-      const allAttrs = Array.isArray(diff.physics_attribution) ? diff.physics_attribution : [];
-      const ecn = (sel && sel.item && sel.kind === 'ecn')
-        ? sel.item
-        : ((diff.ecn_items || []).find((e) => e.id === revUi.selectedEcnId) || null);
+      const allAttrs = insMeta.allAttrs;
+      const ecn = insMeta.ecn;
 
       if (!ecn) {
-        clearStaleNonEcnHeader();
         const overview = allAttrs.length > 0
           ? EDS.InspectorSection('物理归因概览', allAttrs.slice(0, 4).map((a, idx) =>
               renderAttrMetricAtom(a, ctx, { compact: false, attrIndex: idx })
@@ -3196,15 +3353,8 @@
             '</div>'
           : '');
 
-      const linkedIndices = [];
-      allAttrs.forEach((a, idx) => {
-        const hitCause = (a.suspected_causes || []).some((c) => c.ecn_id === ecn.id);
-        const hitNet = ecn.net && a.target === ecn.net;
-        if (hitCause || hitNet) linkedIndices.push(idx);
-      });
-      const shownIndices = linkedIndices.length > 0
-        ? linkedIndices
-        : allAttrs.slice(0, 2).map((_a, idx) => idx);
+      const linkedIndices = insMeta.linkedIndices;
+      const shownIndices = insMeta.shownIndices;
       const physTitle = linkedIndices.length > 0 ? '关联物理归因' : '整板物理影响';
       const physBody = shownIndices.length > 0
         ? shownIndices.map((idx) => renderAttrMetricAtom(allAttrs[idx], ctx, { compact: false, attrIndex: idx })).join('')
@@ -3219,10 +3369,8 @@
         { label: 'raw_bbox_mm', value: ecn.bbox_mm ? JSON.stringify(ecn.bbox_mm) : '' },
       ]);
 
-      const curEcnSt = ecnReviewStatus(ecn.id);
-      const linkedPins = pins
-        .map((p, i) => ({ pin: p, idx: i + 1 }))
-        .filter((x) => (x.pin.ecn_id && x.pin.ecn_id === ecn.id) || (ecn.refdes && x.pin.refdes === ecn.refdes));
+      const curEcnSt = insMeta.curEcnSt;
+      const linkedPins = insMeta.linkedPins;
       const reviewSectionHtml =
         '<div class="ws-rev-inline-row" style="margin-bottom:6px;">' +
           ecnReviewStatusBadge(curEcnSt) +
@@ -3243,12 +3391,16 @@
         techHtml;
     }
 
-    function bindReviewInspector(body, sel) {
-      const diff = vcsCurrentDiff();
+    function bindReviewInspector(body, sel, ctx) {
+      const insMeta = computeReviewInspectorMeta(sel, ctx);
+      if (body && body.firstElementChild) {
+        const el = /** @type {HTMLElement} */ (body.firstElementChild);
+        el.dataset.revInspectorKey = insMeta.key;
+      }
+      revUi.inspectorFingerprint = insMeta.fingerprint;
+      const diff = insMeta.diff;
       const attrs = (diff && diff.physics_attribution) || [];
-      const ecn = (sel && sel.item && sel.kind === 'ecn')
-        ? sel.item
-        : ((diff && diff.ecn_items) || []).find((e) => e.id === revUi.selectedEcnId) || null;
+      const ecn = insMeta.ecn;
       const btnFocus = body.querySelector('#btnInsRevFocus');
       if (btnFocus && ecn && ecn.bbox_mm) {
         btnFocus.addEventListener('click', () => {
@@ -3495,17 +3647,19 @@
                 '<button type="button" class="ws-rev-mode-btn' + (mode === 'side-by-side' ? ' active' : '') + '" role="tab" aria-selected="' + (mode === 'side-by-side' ? 'true' : 'false') + '" tabindex="' + (mode === 'side-by-side' ? '0' : '-1') + '" data-rev-mode="side-by-side">Side-by-Side</button>' +
               '</div>' +
               '<div class="ws-rev-blink' + (mode === 'blink' ? ' show' : '') + '">' +
-                '<button type="button" class="btn btn-xs" id="wsRevBlinkToggle">' + (state.vcs.blinkPlaying ? '暂停' : '播放') + '</button>' +
+                '<button type="button" class="btn btn-xs" id="wsRevBlinkToggle" aria-pressed="' + (state.vcs.blinkPlaying ? 'true' : 'false') + '">' + (state.vcs.blinkPlaying ? '暂停' : '播放') + '</button>' +
+                '<button type="button" class="btn btn-xs" id="wsRevBlinkStep" title="手动切换 A/B 帧" aria-label="手动切换 A/B 帧">切换 A/B</button>' +
                 EDS.FormField({
                   id: 'wsRevBlinkHz',
                   type: 'range',
                   label: '闪烁频率',
                   srOnly: true,
-                  min: '0.5',
-                  max: '4',
-                  step: '0.5',
-                  value: String(state.vcs.blinkHz || 1.5),
+                  min: BlinkUtils.formatBlinkHzValue(BlinkUtils.MIN_HZ),
+                  max: BlinkUtils.formatBlinkHzValue(BlinkUtils.MAX_HZ),
+                  step: String(BlinkUtils.STEP_HZ),
+                  value: BlinkUtils.formatBlinkHzValue(state.vcs.blinkHz),
                 }) +
+                '<span id="wsRevBlinkHzVal" class="ws-rev-blink-hz">' + escapeHtml(BlinkUtils.formatBlinkHz(state.vcs.blinkHz)) + '</span>' +
                 '<span id="wsRevBlinkRole" class="eds-role-badge ' + (state.vcs.blinkShowHead ? 'role-b' : 'role-a') + '">' + (state.vcs.blinkShowHead ? 'B' : 'A') + '</span>' +
               '</div>' +
               '<div class="ws-rev-stepper" aria-label="ECN 变更步进">' +
@@ -3749,7 +3903,11 @@
       const applyDiffMode = (nextMode, activeBtn, preserveFocus) => {
         const d = resolveDeps();
         const prevMode = d.state.vcs.diffMode || 'overlay';
-        d.AppStore.patchVcs({ diffMode: nextMode });
+        const modePatch = { diffMode: nextMode };
+        if (nextMode === 'blink' && BlinkUtils.prefersReducedMotion()) {
+          modePatch.blinkPlaying = false;
+        }
+        d.AppStore.patchVcs(modePatch);
         revUi.invalidateRects?.();
         if ((prevMode === 'side-by-side') !== (nextMode === 'side-by-side')) {
           if (nextMode !== 'blink') stopBlinkLoop();
@@ -3783,8 +3941,12 @@
         if (swipeHandle) swipeHandle.classList.toggle('show', nextMode === 'swipe' && hasDiff);
         const modeStatus = panel.querySelector('#wsRevModeStatus');
         if (modeStatus) modeStatus.textContent = '模式 ' + nextMode.toUpperCase();
-        if (nextMode === 'blink') startBlinkLoop();
-        else stopBlinkLoop();
+        if (nextMode === 'blink') {
+          syncBlinkControls(panel);
+          startBlinkLoop();
+        } else {
+          stopBlinkLoop();
+        }
         scheduleDraw();
       };
       panel.querySelectorAll('[data-rev-mode]').forEach((btn) => {
@@ -3835,20 +3997,30 @@
         });
       }
 
+      bindBlinkEnvListeners();
+
       const blinkToggle = panel.querySelector('#wsRevBlinkToggle');
       if (blinkToggle) {
         blinkToggle.addEventListener('click', () => {
           const nextPlaying = !state.vcs.blinkPlaying;
           resolveDeps().AppStore.patchVcs({ blinkPlaying: nextPlaying }, { silent: true });
-          blinkToggle.textContent = nextPlaying ? '暂停' : '播放';
+          syncBlinkControls(panel);
           if (nextPlaying) startBlinkLoop();
           else stopBlinkLoop();
+        });
+      }
+      const blinkStep = panel.querySelector('#wsRevBlinkStep');
+      if (blinkStep) {
+        blinkStep.addEventListener('click', () => {
+          stepBlinkFrame();
         });
       }
       const blinkHz = panel.querySelector('#wsRevBlinkHz');
       if (blinkHz) {
         blinkHz.addEventListener('input', () => {
-          resolveDeps().AppStore.patchVcs({ blinkHz: parseFloat(blinkHz.value) || 1.5 }, { silent: true });
+          const clampedHz = BlinkUtils.clampBlinkHz(blinkHz.value);
+          resolveDeps().AppStore.patchVcs({ blinkHz: clampedHz }, { silent: true });
+          syncBlinkControls(panel);
         });
       }
 
@@ -4424,14 +4596,14 @@
         resolveDeps().AppStore.patchVcs({
           diffTargetCam: null,
           diffCam: Object.assign({}, state.vcs.diffCam, { ox: snap.ox, oy: snap.oy, scale: snap.scale }),
-        });
+        }, { silent: true });
         scheduleDraw();
       };
       const runRevAuxAction = (action) => {
         if (!action || action === 'none') return;
         if (action === 'fit_view') {
           pushRevHist();
-          resolveDeps().AppStore.patchVcs({ diffFocusBox: null });
+          resolveDeps().AppStore.patchVcs({ diffFocusBox: null }, { silent: true });
           fitBbox(state.vcs.diffBoardBbox, true);
           scheduleDraw();
           pushRevHist();
@@ -4477,11 +4649,11 @@
                 ox: revUi.dragStart.ox + dx,
                 oy: revUi.dragStart.oy - dy,
               }),
-            });
+            }, { silent: true });
             scheduleDraw();
           }
           const [wx, wy] = screenToWorld(sx, sy, rect.height);
-          resolveDeps().AppStore.patchVcs({ diffCursorWorld: [wx, wy] });
+          resolveDeps().AppStore.patchVcs({ diffCursorWorld: [wx, wy] }, { silent: true });
           if (coordEl) coordEl.textContent = 'X ' + wx.toFixed(2) + ' mm  Y ' + wy.toFixed(2) + ' mm';
 
           const ruler = ensureRulerState();
@@ -4541,7 +4713,7 @@
           if (!isPanBtn) return;
           pushRevHist();
           revUi.dragging = true;
-          resolveDeps().AppStore.patchVcs({ diffTargetCam: null });
+          resolveDeps().AppStore.patchVcs({ diffTargetCam: null }, { silent: true });
           stage.classList.add('dragging');
           revUi.dragStart = {
             x: ev.clientX,
@@ -4597,9 +4769,14 @@
           cancelPendingMove();
           lastHudKey = null;
           lastHudItem = null;
-          resolveDeps().AppStore.patchVcs({ diffCursorWorld: null });
+          resolveDeps().AppStore.patchVcs({ diffCursorWorld: null }, { silent: true });
           if (hud) hud.classList.remove('show');
-          if ((state.vcs.diffMode || 'overlay') === 'side-by-side' || ensureRulerState().active) {
+          const ruler = ensureRulerState();
+          if (ruler.active) {
+            ruler.snapPoint = null;
+            updateRulerStatus();
+          }
+          if ((state.vcs.diffMode || 'overlay') === 'side-by-side' || ruler.active) {
             scheduleDraw();
           }
         });
@@ -4664,7 +4841,7 @@
         targetCv.addEventListener('wheel', (ev) => {
           if (!state.vcs.diffData) return;
           ev.preventDefault();
-          resolveDeps().AppStore.patchVcs({ diffTargetCam: null });
+          resolveDeps().AppStore.patchVcs({ diffTargetCam: null }, { silent: true });
           revUi.wheelInteracting = true;
           clearWheelSettleTimer();
           revUi.wheelSettleTimer = setTimeout(() => {
@@ -4687,7 +4864,8 @@
               ox: sx - wx * nextScale,
               oy: (rect.height - sy) - wy * nextScale,
             }),
-          });
+          }, { silent: true });
+          if (coordEl) coordEl.textContent = 'X ' + wx.toFixed(2) + ' mm  Y ' + wy.toFixed(2) + ' mm';
           scheduleDraw();
         }, { passive: false });
       };
@@ -4933,12 +5111,15 @@
       bindInspector: bindReviewInspector,
       unmount() {
         stopBlinkLoop();
+        revUi.disposeBlinkEnvListeners?.();
+        revUi.disposeBlinkEnvListeners = null;
         stopDiffProgressTick();
         clearWheelSettleTimer();
         revUi.dragging = false;
         revUi.panInteracting = false;
         revUi.wheelInteracting = false;
         revUi.swipeDragging = false;
+        revUi.inspectorFingerprint = null;
         revUi.disposeCanvasInteraction?.();
         revUi.disposeCanvasInteraction = null;
         revUi.invalidateRects = null;

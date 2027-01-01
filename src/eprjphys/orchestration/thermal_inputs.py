@@ -38,12 +38,13 @@ def _enabled_sources(
                 not d.thermal_source and item.get("power_source") in {"user", "user_manual"}
             ):
                 for key in (
-                    "theta_jb_c_per_w", "theta_jc_c_per_w", "package_family", "layer",
-                    "heatsink_rth_c_per_w", "tj_max_c",
+                    "theta_jb_c_per_w", "theta_jc_c_per_w", "theta_jc_bottom_c_per_w",
+                    "psi_jt_c_per_w", "psi_jb_c_per_w", "interconnect_mode", "interconnect",
+                    "package_family", "layer", "heatsink_rth_c_per_w", "tj_max_c",
                 ):
-                    value = getattr(d, key)
+                    value = getattr(d, key, None)
                     if value is not None:
-                        item[key] = value
+                        item[key] = dict(value) if isinstance(value, Mapping) else value
                 if d.footprint_size_mm:
                     item["footprint_size_mm"] = list(d.footprint_size_mm)
                 if d.thermal_basis:

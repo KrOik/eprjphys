@@ -101,6 +101,7 @@ from .common import (
     _vcs_opt_str_list,
     _vcs_require_str,
     _vcs_resolve_path,
+    parse_pcb_index,
 )
 from .context import DomainController
 from .findings import _get_layout_limits_catalog
@@ -150,6 +151,36 @@ def _accepts_text_html(accept_header: str | None) -> bool:
         if not rejected:
             return True
     return False
+
+
+def _is_checkout_working_tree_dirty(repo: HardwareRepo, cur_status: dict[str, Any]) -> bool:
+    """Return True when the tracked working file has uncommitted changes.
+
+    A working tree is clean when ``cur_status["state"] == "clean"`` against the
+    current branch HEAD, or when its exact bytes already match the HEAD commit
+    of another branch for the same tracked board (clean cross-branch switch
+    where ``switch_branch`` updated HEAD before ``action="checkout"``).
+    """
+    if cur_status.get("state") == "clean":
+        return False
+    cur_sha = cur_status.get("source_sha256")
+    board_relpath = cur_status.get("board_relpath")
+    if not cur_sha or not board_relpath:
+        return True
+    for branch_info in repo.list_branches():
+        branch_cid = branch_info.get("commit_id")
+        if not branch_cid:
+            continue
+        try:
+            branch_commit = repo.get_commit(branch_cid)
+        except VcsError:
+            continue
+        if (
+            branch_commit.get("board_relpath") == board_relpath
+            and branch_commit.get("source_sha256") == cur_sha
+        ):
+            return False
+    return True
 
 
 class VcsController(DomainController):
@@ -482,7 +513,12 @@ class VcsController(DomainController):
                 if raw_p is None:
                     out[path_key] = fb_board
                 else:
-                    resolved = _vcs_resolve_path(raw_p, base_root)
+                    resolved = _vcs_resolve_path(
+                        raw_p,
+                        base_root,
+                        field_name=path_key,
+                        reject_protected_metadata=True,
+                    )
                     if not resolved.is_file():
                         out[path_key] = fb_board
         return out
@@ -514,7 +550,16 @@ class VcsController(DomainController):
         base_root = Path(repo_root).resolve() if repo_root else None
         cand = _vcs_discover_manifest_path(manifest_path, base_root)
         if cand is None and board_path:
-            bp = Path(board_path).resolve()
+            bp = (
+                _vcs_resolve_path(
+                    str(board_path),
+                    base_root,
+                    field_name="board_path",
+                    reject_protected_metadata=True,
+                )
+                if base_root is not None
+                else Path(board_path).resolve()
+            )
             for name in ("eprjphys.yaml", "eprjphys.yml"):
                 c = bp.parent / name
                 if c.is_file():
@@ -550,9 +595,19 @@ class VcsController(DomainController):
         manifest_path_raw = _vcs_opt_str(data, "manifest_path")
         include_git = bool(data.get("include_git", False))
         repo = HardwareRepo(validated_root)
+        resolved_board_p: Path | None = (
+            _vcs_resolve_path(
+                board_path_raw,
+                repo.root_dir,
+                field_name="board_path",
+                reject_protected_metadata=True,
+            )
+            if board_path_raw is not None
+            else None
+        )
         manifest_summary = self._build_manifest_summary(
             repo.root_dir,
-            board_path=board_path_raw or fb_board,
+            board_path=resolved_board_p or fb_board,
             manifest_path=manifest_path_raw,
         )
 
@@ -580,12 +635,14 @@ class VcsController(DomainController):
             head_commit = repo.get_commit("HEAD")
 
         board_status: dict[str, Any] | None = None
-        if board_path_raw is not None:
-            board_p = _vcs_resolve_path(board_path_raw, repo.root_dir)
+        if resolved_board_p is not None:
+            board_p = resolved_board_p
             if not board_p.exists() and fb_board and Path(fb_board).is_file():
                 board_p = Path(fb_board)
             if not board_p.exists():
-                raise FileNotFoundError(f"Board path does not exist: {board_path_raw}")
+                raise FileNotFoundError(
+                    f"Board path does not exist: {sanitize_error_text(board_path_raw or '')}"
+                )
             board_status = repo.status(board_p)
         elif fb_board and Path(fb_board).is_file():
             board_status = repo.status(Path(fb_board))
@@ -664,7 +721,12 @@ class VcsController(DomainController):
         metadata = _vcs_opt_dict(data, "metadata")
 
         repo = HardwareRepo(validated_root)
-        board_p = _vcs_resolve_path(board_path_raw, repo.root_dir)
+        board_p = _vcs_resolve_path(
+            board_path_raw,
+            repo.root_dir,
+            field_name="board_path",
+            reject_protected_metadata=True,
+        )
         if not board_p.exists() and fb_board and Path(fb_board).is_file():
             board_p = Path(fb_board)
         token = _vcs_opt_str(data, "board_token")
@@ -805,7 +867,12 @@ class VcsController(DomainController):
         if ((action == "overwrite" or force_editor_sync)
                 and data.get("overwrite_confirmed") is not True):
             raise ValueError("覆盖工作区需要再次确认。")
-        board = _vcs_resolve_path(_vcs_require_str(data, "board_path"), repo.root_dir)
+        board = _vcs_resolve_path(
+            _vcs_require_str(data, "board_path"),
+            repo.root_dir,
+            field_name="board_path",
+            reject_protected_metadata=True,
+        )
         if (board.is_symlink() or not board.is_file()
                 or not board.resolve().is_relative_to(repo.root_dir)
                 or repo.config_file.parent in board.resolve().parents):
@@ -946,34 +1013,94 @@ class VcsController(DomainController):
                 if cur_status["head_commit_id"] != head or cur_status["branch"] != status["branch"]:
                     raise ValueError("分支或最新版本已变化，请刷新后重试。")
                 if cur_status["source_sha256"] != target["source_sha256"]:
-                    txid = uuid.uuid4().hex
-                    wrote_fence = False
-                    if managed and "editor" in response:
-                        from_blob = repo.editor_blob(cur_status["source_sha256"], working=True)
-                        to_blob = target.get("editor_source_blob") or repo.editor_blob(
-                            target["source_sha256"]
+                    dirty = _is_checkout_working_tree_dirty(repo, cur_status)
+                    if dirty:
+                        if data.get("overwrite_confirmed") is not True:
+                            raise VcsError(
+                                "工作区存在未提交改动，请先提交或确认覆盖工作区。",
+                                error_code="VCS_DIRTY_WORKING_TREE",
+                                details={
+                                    "board_relpath": cur_status["board_relpath"],
+                                    "state": cur_status["state"],
+                                    "source_sha256": cur_status["source_sha256"],
+                                    "head_commit_id": cur_status["head_commit_id"],
+                                },
+                            )
+                        if cur_status["source_sha256"] != _vcs_require_str(data, "expected_source"):
+                            raise ValueError("工作区内容已变化，请刷新后重试。")
+
+                        def stage_checkout_editor_request(repo, board, fence):
+                            if (
+                                fence["from_sha"] != cur_status["source_sha256"]
+                                or fence["to_sha"] != target["source_sha256"]
+                            ):
+                                raise ValueError("恢复内容已变化。")
+                            response["editor"]["transaction_id"] = fence["transaction_id"]
+
+                        req_owner = _vcs_opt_str(data, "owner") or "human:engineer"
+                        result = savepoint(
+                            dict(
+                                action="revert",
+                                repo_root=repo.root_dir,
+                                board_path=board,
+                                ref=cid,
+                                expected_head=head,
+                                expected_branch=status["branch"],
+                                expected_source=cur_status["source_sha256"],
+                                snapshot_before_restore=True,
+                                document_uuid=data.get("document_uuid"),
+                                author=req_owner,
+                                owner=req_owner,
+                                revalidate=bool(data.get("revalidate", False)),
+                                editor_restore=(
+                                    stage_checkout_editor_request
+                                    if "editor" in response
+                                    else None
+                                ),
+                            )
                         )
-                        _atomic_write_json(
-                            fence_path(repo),
-                            {
-                                "board": board.name,
-                                "from_sha": cur_status["source_sha256"],
-                                "to_sha": target["source_sha256"],
-                                "from_editor_blob": from_blob,
-                                "to_editor_blob": to_blob,
-                                "transaction_id": txid,
-                            },
+                        if not result.get("commit_id") or result.get("restored_from") != cid:
+                            raise ValueError(result.get("error") or "恢复失败，请刷新版本记录。")
+                        if result.get("editor_error"):
+                            raise ValueError(result["editor_error"])
+                        response.update(
+                            commit_id=result["commit_id"],
+                            backup_id=result.get("backup_id"),
+                            revalidation=result.get("revalidation"),
                         )
-                        wrote_fence = True
-                        response["editor"]["transaction_id"] = txid
-                    try:
-                        repo.checkout(cid, board)
-                    except Exception:
-                        if wrote_fence:
-                            current_fence = read_fence(repo)
-                            if current_fence and current_fence.get("transaction_id") == txid:
-                                fence_path(repo).unlink(missing_ok=True)
-                        raise
+                    else:
+                        txid = uuid.uuid4().hex
+                        wrote_fence = False
+                        if managed and "editor" in response:
+                            from_blob = repo.editor_blob(cur_status["source_sha256"], working=True)
+                            to_blob = target.get("editor_source_blob") or repo.editor_blob(
+                                target["source_sha256"]
+                            )
+                            _atomic_write_json(
+                                fence_path(repo),
+                                {
+                                    "board": board.name,
+                                    "from_sha": cur_status["source_sha256"],
+                                    "to_sha": target["source_sha256"],
+                                    "from_editor_blob": from_blob,
+                                    "to_editor_blob": to_blob,
+                                    "transaction_id": txid,
+                                },
+                            )
+                            wrote_fence = True
+                            response["editor"]["transaction_id"] = txid
+                        try:
+                            repo.checkout(
+                                cid,
+                                board,
+                                force=cur_status.get("state") != "clean",
+                            )
+                        except Exception:
+                            if wrote_fence:
+                                current_fence = read_fence(repo)
+                                if current_fence and current_fence.get("transaction_id") == txid:
+                                    fence_path(repo).unlink(missing_ok=True)
+                            raise
                 else:
                     response.pop("editor", None)
                     response.pop("content_base64", None)
@@ -1591,12 +1718,7 @@ class VcsController(DomainController):
         require_full_signoff = bool(data.get("require_full_signoff", False))
         async_job = bool(data.get("async_job", False))
         host_drc = _vcs_opt_dict(data, "host_drc")
-        raw_pcb_index = data.get("pcb_index")
-        pcb_index: int | None = None
-        if raw_pcb_index is not None:
-            if isinstance(raw_pcb_index, bool) or not isinstance(raw_pcb_index, int) or raw_pcb_index < 0:
-                raise BridgeValidationError("'pcb_index' must be a non-negative integer.")
-            pcb_index = int(raw_pcb_index)
+        pcb_index = parse_pcb_index(data)
         raw_stages = data.get("stages")
         requested_stages: list[str] | None = None
         if raw_stages is not None:
@@ -1620,13 +1742,25 @@ class VcsController(DomainController):
         )
         validated_repo_root_str = str(base_root) if base_root is not None else None
         allowed_roots = self._allowed_repo_roots()
-        board_p = _vcs_resolve_path(board_path_raw, base_root)
+        board_p = _vcs_resolve_path(
+            board_path_raw,
+            base_root,
+            field_name="board_path",
+            reject_protected_metadata=True,
+        )
         if not board_p.exists() and fb_board and Path(fb_board).is_file():
             board_p = Path(fb_board)
-        manifest_p = _vcs_discover_manifest_path(manifest_path_raw, base_root)
+        effective_root = base_root or board_p.parent
+        manifest_p = _vcs_discover_manifest_path(manifest_path_raw, effective_root)
         manifest_obj = None
         if intent_raw is not None:
-            resolved_intent = _vcs_resolve_path(intent_raw, base_root)
+            resolved_intent = _vcs_resolve_path(
+                intent_raw,
+                effective_root,
+                field_name="intent",
+                require_root=True,
+                reject_protected_metadata=True,
+            )
             if manifest_p is not None and manifest_p.is_file():
                 with contextlib.suppress(Exception):
                     manifest_obj = load_manifest(manifest_p)
@@ -1667,7 +1801,15 @@ class VcsController(DomainController):
                     )
 
         base_p = (
-            _vcs_resolve_path(base_board_raw, base_root) if base_board_raw is not None else None
+            _vcs_resolve_path(
+                base_board_raw,
+                effective_root,
+                field_name="base_board",
+                require_root=True,
+                reject_protected_metadata=True,
+            )
+            if base_board_raw is not None
+            else None
         )
         out_p: Path | None = (
             _vcs_validate_output_path(
