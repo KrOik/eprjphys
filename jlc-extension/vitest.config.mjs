@@ -372,7 +372,11 @@ const groups = {
   },
   'panel:review-bom-branches': {
     files: ['core_state', 'store', 'core_theme', 'components', 'router', 'table_controller', 'vcs_client', 'ws_versions', 'ws_review'],
-    exports: ['state', 'Router', 'AppStore', 'Bus', 'PhysicsTableController', 'vcsDiffKey'],
+    exports: [
+      'state', 'Router', 'AppStore', 'Bus', 'PhysicsTableController',
+      'VcsClient', 'normalizeBranchRef', 'resolveRefToCommit', 'formatRefFilenameSegment',
+      'vcsDiffKey', 'vcsSyncDiffState', 'vcsRefreshAll',
+    ],
     mocks: ['vcsCurrentDiff', 'downloadTextBlob', 'vcsDiffResultKey'],
     private: ['bindPair'],
   },
