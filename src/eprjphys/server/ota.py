@@ -12,18 +12,17 @@ import base64
 import hashlib
 import json
 import math
-import os
 import re
 import subprocess
 import threading
-import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from eprjphys import __version__
+from eprjphys.core.atomic_io import atomic_write_bytes
+from eprjphys.core.primitives import utc_iso_now
 from eprjphys.server.release_trust import (
     OFFICIAL_RELEASE_KEY_ID,
     OFFICIAL_RELEASE_PUBLIC_KEY_RAW_B64,
@@ -110,29 +109,6 @@ def is_loopback_host(host: str | None) -> bool:
         return True
 
     return False
-
-
-def _utc_iso_now() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _atomic_write_bytes(target_path: Path, data: bytes, *, temp_prefix: str) -> None:
-    """Write bytes to a sibling temp file, fsync, and atomically rename."""
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = target_path.parent / f"{temp_prefix}-{uuid.uuid4().hex}.tmp"
-    try:
-        with tmp_path.open("wb") as fh:
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_path, target_path)
-    except Exception:
-        try:
-            if tmp_path.exists():
-                tmp_path.unlink()
-        except OSError:
-            pass
-        raise
 
 
 def run_node_precheck(
@@ -464,7 +440,7 @@ class OtaBundleStore:
             "bytes": len(raw),
             "version": str(version).strip() or __version__,
             "url": f"/ota/catalogs/{sha256}.json",
-            "published_at": _utc_iso_now(),
+            "published_at": utc_iso_now(),
         }
         if isinstance(pack.get("revision"), str) and pack["revision"].strip():
             manifest["revision"] = pack["revision"].strip()
@@ -480,8 +456,8 @@ class OtaBundleStore:
 
         with self._lock:
             pack_path = self._catalogs_dir / f"{sha256}.json"
-            _atomic_write_bytes(pack_path, raw, temp_prefix=f"catalog-{sha256[:12]}")
-            _atomic_write_bytes(self._manifest_path, manifest_bytes, temp_prefix="manifest")
+            atomic_write_bytes(pack_path, raw, temp_prefix=f"catalog-{sha256[:12]}")
+            atomic_write_bytes(self._manifest_path, manifest_bytes, temp_prefix="manifest")
 
         return signed_manifest
 
@@ -558,7 +534,7 @@ class OtaBundleStore:
             "bytes": len(raw),
             "version": str(version).strip() or __version__,
             "url": f"/ota/bundles/{sha256}.js",
-            "published_at": _utc_iso_now(),
+            "published_at": utc_iso_now(),
         }
         if build_stamp is not None and str(build_stamp).strip():
             manifest["build_stamp"] = str(build_stamp).strip()
@@ -569,8 +545,8 @@ class OtaBundleStore:
 
         with self._lock:
             bundle_path = self._bundles_dir / f"{sha256}.js"
-            _atomic_write_bytes(bundle_path, raw, temp_prefix=f"bundle-{sha256[:12]}")
-            _atomic_write_bytes(self._manifest_path, manifest_bytes, temp_prefix="manifest")
+            atomic_write_bytes(bundle_path, raw, temp_prefix=f"bundle-{sha256[:12]}")
+            atomic_write_bytes(self._manifest_path, manifest_bytes, temp_prefix="manifest")
 
         return manifest
 
@@ -626,14 +602,14 @@ class OtaBundleStore:
                 "bytes": len(raw),
                 "version": str(resolved_version or __version__),
                 "url": f"/ota/bundles/{target_sha256}.js",
-                "published_at": _utc_iso_now(),
+                "published_at": utc_iso_now(),
                 "rolled_back": True,
             }
             if build_stamp is not None and str(build_stamp).strip():
                 manifest["build_stamp"] = str(build_stamp).strip()
 
             manifest_bytes = (json.dumps(manifest, sort_keys=True, indent=2) + "\n").encode("utf-8")
-            _atomic_write_bytes(self._manifest_path, manifest_bytes, temp_prefix="manifest")
+            atomic_write_bytes(self._manifest_path, manifest_bytes, temp_prefix="manifest")
             return manifest
 
     def handle_http_request(

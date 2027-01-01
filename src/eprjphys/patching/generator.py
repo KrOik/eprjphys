@@ -1141,6 +1141,62 @@ def _check_widen_trace_free_space(
     return (False, reason) if reason else (True, "ok")
 
 
+def _parse_pad_via_stubs(
+    patch: AdditivePatch,
+    x_mm: float,
+    y_mm: float,
+    via_layers: Sequence[str],
+) -> tuple[list[TraceSegment], str | None]:
+    """Parse and validate `ADD_PAD_VIA` stub segments matching `_apply_add_via` rules."""
+    params = patch.params
+    raw_pts = params.get("stub_points_mm")
+    raw_w = params.get("stub_width_mm")
+    stub_layer = params.get("stub_layer")
+    if isinstance(raw_w, bool):
+        stub_w = None
+    else:
+        try:
+            stub_w = float(raw_w) if raw_w is not None else None
+        except (TypeError, ValueError):
+            stub_w = None
+    endpoint_layers = {via_layers[0], via_layers[-1]} if via_layers else set()
+    if (
+        not isinstance(raw_pts, (list, tuple))
+        or len(raw_pts) not in (2, 3)
+        or stub_w is None
+        or not math.isfinite(stub_w)
+        or not (0.2 <= stub_w <= 0.4)
+        or not isinstance(stub_layer, str)
+        or stub_layer not in endpoint_layers
+    ):
+        return [], "invalid_stub"
+
+    points: list[Point2D] = []
+    for pt in raw_pts:
+        if not isinstance(pt, (list, tuple)) or len(pt) != 2:
+            return [], "invalid_stub"
+        if isinstance(pt[0], bool) or isinstance(pt[1], bool):
+            return [], "invalid_stub"
+        try:
+            px, py = float(pt[0]), float(pt[1])
+        except (TypeError, ValueError):
+            return [], "invalid_stub"
+        if not (math.isfinite(px) and math.isfinite(py)):
+            return [], "invalid_stub"
+        points.append((px, py))
+
+    if math.dist(points[-1], (x_mm, y_mm)) > 1e-5:
+        return [], "invalid_stub"
+
+    segments: list[TraceSegment] = []
+    for a, b in zip(points[:-1], points[1:], strict=True):
+        dx, dy = abs(b[0] - a[0]), abs(b[1] - a[1])
+        if max(dx, dy) < 1e-6 or min(dx, dy, abs(dx - dy)) > 1e-5:
+            return [], "invalid_stub"
+        segments.append(TraceSegment(patch.net, stub_layer, a, b, stub_w))
+    return segments, None
+
+
 def verify_patch_clearance(
     board: BoardGeometry,
     patch: AdditivePatch,
@@ -1198,6 +1254,15 @@ def verify_patch_clearance(
     )
     if not ok_space:
         return False, space_reason
+    if patch.kind == PatchKind.ADD_PAD_VIA:
+        stub_segs, stub_err = _parse_pad_via_stubs(patch, x_mm, y_mm, layers)
+        if stub_err is not None:
+            return False, stub_err
+        scene = _get_cached_scene(board, cfg)
+        for seg in stub_segs:
+            stub_reason = scene.centered(seg, seg.width_mm)
+            if stub_reason:
+                return False, stub_reason
     if patch.kind == PatchKind.ADD_THERMAL_VIA:
         pt = Point(x_mm, y_mm)
         anchor_ly = patch.layer if patch.layer and "->" not in patch.layer else None

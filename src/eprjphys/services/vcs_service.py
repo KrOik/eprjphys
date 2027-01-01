@@ -4,9 +4,9 @@ Zero module-level mutable singletons: all `board_ref` handle operations flow thr
 the caller's lifespan-scoped `McpRuntimeContext`.
 """
 
-import contextlib
 import json
 import tempfile
+import zipfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -1071,18 +1071,45 @@ def run_watermark_extract(
         target_path = Path(path)
         if not target_path.is_file():
             raise FileNotFoundError(f"Watermark target file not found: {target_path}")
-        raw_head = target_path.read_bytes()[:8]
-        wm = extract_watermark(target_path, key=key, require_valid_mac=require_valid_mac)
+        with target_path.open("rb") as fh:
+            raw_head = fh.read(8)
+        suffix = target_path.suffix.lower()
         detail = {
             "source": "file",
-            "suffix": target_path.suffix.lower(),
+            "suffix": suffix,
         }
-        if raw_head.startswith(ZIP_SIGNATURES) or target_path.suffix.lower() in (".zip", ".eext"):
-            with contextlib.suppress(Exception):
+        if raw_head.startswith(ZIP_SIGNATURES):
+            layers = extract_zip_watermarks(
+                target_path, key=key, require_valid_mac=require_valid_mac
+            )
+            detail["layers"] = {k: v.to_dict() for k, v in layers.items()}
+            wm = layers.get("zip_extra")
+            if wm is None:
+                wm = next(
+                    (payload for layer_key, payload in layers.items() if layer_key.startswith("png:")),
+                    next(iter(layers.values()), None),
+                )
+        elif suffix in (".zip", ".eext"):
+            try:
                 layers = extract_zip_watermarks(
                     target_path, key=key, require_valid_mac=require_valid_mac
                 )
+            except zipfile.BadZipFile:
+                wm = extract_watermark(target_path, key=key, require_valid_mac=require_valid_mac)
+            else:
                 detail["layers"] = {k: v.to_dict() for k, v in layers.items()}
+                wm = layers.get("zip_extra")
+                if wm is None:
+                    wm = next(
+                        (
+                            payload
+                            for layer_key, payload in layers.items()
+                            if layer_key.startswith("png:")
+                        ),
+                        next(iter(layers.values()), None),
+                    )
+        else:
+            wm = extract_watermark(target_path, key=key, require_valid_mac=require_valid_mac)
     else:
         assert text is not None
         wm = extract_watermark(

@@ -12,6 +12,7 @@ from shapely import STRtree, linestrings, prepare, union_all
 from shapely.geometry import LineString, MultiPoint
 
 from eprjphys.core.component_catalog import (
+    is_ic_ref,
     lookup_victim_spec,
     make_provenance,
     match_component_spec,
@@ -180,7 +181,6 @@ _FAST_REC_DIODE_RE = re.compile(
     re.I,
 )
 _EXCLUDE_DIODE_RE = re.compile(r"TVS|ESD|ZENER|LED|稳压二极管|静电|发光", re.I)
-_IC_REF_RE = re.compile(r"^(?:U|IC|MCU)\d+", re.I)
 _CORE_RAIL_HINT_RE = re.compile(r"VCORE|VDD_?(?:CORE|CPU|INT|LOG|DIG)|0V\d|1V[012]", re.I)
 
 
@@ -264,7 +264,9 @@ def _infer_victim_rail_vdd(
     net_pads = (
         pads_by_net.get(net, []) if pads_by_net is not None else list(board.pads_on_net(net))
     )
-    attached_ics = sorted({p.refdes for p in net_pads if p.refdes and _IC_REF_RE.match(p.refdes)})
+    attached_ics = sorted(
+        {p.refdes for p in net_pads if p.refdes and is_ic_ref(p.refdes, include_mcu=True)}
+    )
     if not attached_ics:
         return 3.3, "heuristic_default", "low", "No attached IC supply rail found; default 3.3 V IO"
 

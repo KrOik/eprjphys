@@ -181,10 +181,6 @@ _URL_QUERY_RE = re.compile(r"(https?://[^\s?#]+)\?[^\s#]+", re.IGNORECASE)
 _PHONE_RE = re.compile(
     r"(?<!\d)(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)|\d{2,4})[\s.-]\d{3,4}[\s.-]\d{4}(?!\d)"
 )
-_PRC_ID_RE = re.compile(
-    r"(?<![\dA-Za-z])[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?![\dA-Za-z])"
-)
-_PRC_MOBILE_RE = re.compile(r"(?<![\dA-Za-z.])(?:\+?86[\s-]?)?1[3-9]\d{9}(?![\dA-Za-z.])")
 _EVENT_SAFE_RE = re.compile(r"[^A-Za-z0-9_./:-]+")
 _SURFACE_SAFE_RE = re.compile(r"[^a-z0-9_-]+")
 _CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
@@ -1103,8 +1099,6 @@ def sanitize_telemetry_string(
     redacted = _MAC_ADDR_RE.sub("<redacted_mac>", redacted)
     redacted = _IPV6_RE.sub("<redacted_ip>", redacted)
     redacted = _IPV4_RE.sub("<redacted_ip>", redacted)
-    redacted = _PRC_ID_RE.sub("<redacted_id>", redacted)
-    redacted = _PRC_MOBILE_RE.sub("<redacted_phone>", redacted)
     redacted = _PHONE_RE.sub("<redacted_phone>", redacted)
     redacted = _EDA_FILENAME_RE.sub("<redacted_file>", redacted)
     return truncate_string(redacted, max(1, int(max_chars)))
