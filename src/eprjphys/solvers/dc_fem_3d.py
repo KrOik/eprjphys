@@ -825,6 +825,8 @@ def _assemble_and_solve_3d(
     nz_copper: int,
     nz_via: int,
     bc_mode: str,
+    *,
+    expected_free_outflow_a: float | None = None,
 ) -> DcFem3DResult:
     """Assemble 3D stiffness matrix, solve SPD system, and compute volumetric diagnostics & DcBalance."""
     _, basis_cls, bilinear_form, discrete_field_cls, elem_hex1_cls, _, asm, dot, grad = (
@@ -882,7 +884,20 @@ def _assemble_and_solve_3d(
     )
     dir_currents = r_all[dir_ids]
     free_in_current = float(np.sum(nodal_rhs[free_ids])) if free_ids.size > 0 else 0.0
-    port_imb = float(abs(np.sum(dir_currents) + free_in_current))
+    dropped_rhs_a = float(np.sum(np.abs(nodal_rhs[~free_mask])))
+    applied_free_outflow_a = (
+        float(-np.sum(nodal_rhs[free_ids][nodal_rhs[free_ids] < 0.0]))
+        if free_ids.size > 0
+        else 0.0
+    )
+    outflow_mismatch_a = (
+        abs(applied_free_outflow_a - expected_free_outflow_a)
+        if expected_free_outflow_a is not None
+        else 0.0
+    )
+    port_imb = float(abs(np.sum(dir_currents) + free_in_current)) + max(
+        dropped_rhs_a, outflow_mismatch_a
+    )
 
     joule_power_w = float(du @ r_all)
     work_ext_w = float(du[dir_ids] @ dir_currents) + (
@@ -926,7 +941,7 @@ def _assemble_and_solve_3d(
         sink_current_a += float(-np.sum(neg_f[neg_f < 0.0]))
     total_current_a = max(source_current_a, sink_current_a)
 
-    i_scale = max(total_current_a, 1.0e-12)
+    i_scale = max(total_current_a, expected_free_outflow_a or 0.0, 1.0e-12)
     p_scale = max(abs(joule_power_w), 1.0e-18)
     tol = 1.0e-10
     balance = DcBalance(
@@ -1398,7 +1413,9 @@ def solve_dc_fem_3d_roi(
             hex_mesh, snk, l_i, n_layers, pad_surface, i_eff, dir_mask, nodal_rhs
         )
 
-    # 3. Transfer coarse boundary voltages / fluxes onto the 3D ROI perimeter vertical faces.
+    # 3. Transfer coarse boundary voltages / fluxes onto the 3D ROI perimeter vertical faces
+    #    in two passes: Pass 1 pins all Dirichlet faces; Pass 2 distributes outflow onto
+    #    the remaining strictly free vertices (~dir_mask).
     if np.ndim(temp_c) == 0:
         temp_coarse_arr = np.full((n_layers, ny_c, nx_c), float(temp_c), dtype=np.float64)
     else:
@@ -1420,6 +1437,9 @@ def solve_dc_fem_3d_roi(
 
     has_outflow_faces = False
     outflow_face_dofs: list[tuple[int, np.ndarray]] = []
+    pending_outflow_faces: list[
+        tuple[int, float, list[tuple[int, int, int, int]], set[int]]
+    ] = []
 
     def _assign_dirichlet_dofs(l_i: int, dofs: np.ndarray) -> None:
         if dofs.size == 0:
@@ -1437,7 +1457,7 @@ def solve_dc_fem_3d_roi(
 
     layer_dir_verts: set[int] | None = None
 
-    def _process_perimeter_face(
+    def _classify_perimeter_face(
         l_i: int,
         r_in: int,
         c_in: int,
@@ -1447,7 +1467,6 @@ def solve_dc_fem_3d_roi(
         side: Literal["left", "right", "bottom", "top"],
         fine_indices: np.ndarray,
     ) -> None:
-        nonlocal has_outflow_faces
         if not (
             coarse_result.active_mask[l_i, r_in, c_in]
             and coarse_result.active_mask[l_i, r_out, c_out]
@@ -1524,21 +1543,7 @@ def solve_dc_fem_3d_roi(
         i_into_roi = g_face * (v_out - v_in)
 
         if eff_bc_mode == "flux_matched" and i_into_roi < -1.0e-12:
-            has_outflow_faces = True
-            i_out = -i_into_roi
-            w_local: dict[int, float] = {}
-            for q in face_quads:
-                free_q = [d for d in q if not dir_mask[d]]
-                if free_q:
-                    wq = 1.0 / float(len(free_q))
-                    for d in free_q:
-                        w_local[d] = w_local.get(d, 0.0) + wq
-            w_tot = sum(w_local.values())
-            if w_tot > 0.0:
-                d_arr = np.fromiter(w_local.keys(), dtype=np.int64)
-                for d, w in w_local.items():
-                    nodal_rhs[d] -= i_out * (w / w_tot)
-                outflow_face_dofs.append((l_i, d_arr))
+            pending_outflow_faces.append((l_i, -i_into_roi, face_quads, face_verts_set))
         elif layer_dir_verts is not None:
             layer_dir_verts.update(face_verts_set)
         else:
@@ -1558,30 +1563,75 @@ def solve_dc_fem_3d_roi(
         for cc in range(c_start, c_end)
     ]
 
+    # Pass 1: classify all four perimeter sides and pin all Dirichlet faces.
     for l_i in range(n_layers):
         layer_dir_verts = set() if eff_bc_mode == "dirichlet" else None
         if c_start > 0:
             for idx_r, rc in enumerate(range(r_start, r_end)):
-                _process_perimeter_face(
+                _classify_perimeter_face(
                     l_i, rc, c_start, rc, c_start - 1, True, "left", fine_rows_for_c[idx_r]
                 )
         if c_end < nx_c:
             for idx_r, rc in enumerate(range(r_start, r_end)):
-                _process_perimeter_face(
+                _classify_perimeter_face(
                     l_i, rc, c_end - 1, rc, c_end, True, "right", fine_rows_for_c[idx_r]
                 )
         if r_start > 0:
             for idx_c, cc in enumerate(range(c_start, c_end)):
-                _process_perimeter_face(
+                _classify_perimeter_face(
                     l_i, r_start, cc, r_start - 1, cc, False, "bottom", fine_cols_for_c[idx_c]
                 )
         if r_end < ny_c:
             for idx_c, cc in enumerate(range(c_start, c_end)):
-                _process_perimeter_face(
+                _classify_perimeter_face(
                     l_i, r_end - 1, cc, r_end, cc, False, "top", fine_cols_for_c[idx_c]
                 )
         if layer_dir_verts:
             _assign_dirichlet_dofs(l_i, np.array(sorted(layer_dir_verts), dtype=np.int64))
+
+    # 3. Preserve internal original current sinks on physical copper surface inside ROI
+    #    (applied after Pass 1 so perimeter Dirichlet faces cannot overwrite sink RHS).
+    expected_internal_sink_a = 0.0
+    for snk in resolved_sinks:
+        if snk.layer not in layer_index or snk.current_a is None:
+            continue
+        l_i = layer_index[snk.layer]
+        c_t = terminal_to_mask(snk.region, xs_c, ys_c, dx_c, dy_c) & coarse_result.active_mask[l_i]
+        n_total_c = int(np.count_nonzero(c_t))
+        if n_total_c == 0:
+            continue
+        n_in_c = int(np.count_nonzero(c_t[r_start:r_end, c_start:c_end]))
+        if n_in_c == 0:
+            continue
+        i_eff = float(snk.current_a) * (float(n_in_c) / float(n_total_c))
+        applied_sink = _apply_surface_neumann_terminal(
+            hex_mesh, snk, l_i, n_layers, pad_surface, i_eff, dir_mask, nodal_rhs
+        )
+        if applied_sink > 0.0:
+            expected_internal_sink_a += applied_sink
+
+    # Pass 2: distribute each outflow face's i_out onto remaining strictly free vertices (~dir_mask),
+    # or fall back to Dirichlet when a face has no free vertices.
+    raw_perimeter_outflow_a = 0.0
+    for l_i, i_out, face_quads, face_verts_set in pending_outflow_faces:
+        w_local: dict[int, float] = {}
+        for q in face_quads:
+            free_q = [d for d in q if not dir_mask[d]]
+            if free_q:
+                wq = 1.0 / float(len(free_q))
+                for d in free_q:
+                    w_local[d] = w_local.get(d, 0.0) + wq
+        w_tot = sum(w_local.values())
+        if w_tot > 0.0:
+            has_outflow_faces = True
+            raw_perimeter_outflow_a += i_out
+            d_arr = np.fromiter(w_local.keys(), dtype=np.int64)
+            for d, w in w_local.items():
+                nodal_rhs[d] -= i_out * (w / w_tot)
+            outflow_face_dofs.append((l_i, d_arr))
+        else:
+            d_arr = np.array(sorted(face_verts_set), dtype=np.int64)
+            _assign_dirichlet_dofs(l_i, d_arr)
 
     # Safety fallback if no Dirichlet nodes were found on the perimeter or interior.
     if not np.any(dir_mask):
@@ -1591,6 +1641,8 @@ def solve_dc_fem_3d_roi(
             dofs_by_layer.setdefault(l_i, []).append(d_arr)
         for l_i, arrs in dofs_by_layer.items():
             _assign_dirichlet_dofs(l_i, np.unique(np.concatenate(arrs)))
+        has_outflow_faces = False
+        raw_perimeter_outflow_a = 0.0
         if not np.any(dir_mask):
             return None
 
@@ -1607,6 +1659,7 @@ def solve_dc_fem_3d_roi(
         nz_copper=cfg.nz_copper,
         nz_via=cfg.nz_via,
         bc_mode=eff_bc_mode if has_outflow_faces else "dirichlet",
+        expected_free_outflow_a=expected_internal_sink_a + raw_perimeter_outflow_a,
     )
 
 

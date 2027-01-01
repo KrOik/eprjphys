@@ -393,6 +393,7 @@ def test_check_video_quality_moving_short_and_static(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.browser
 def test_annotator_headless_chromium_non_occluding_and_passthrough(tmp_path: Path) -> None:
     from playwright.sync_api import sync_playwright
 
@@ -594,6 +595,7 @@ def test_staging_transaction_created_unchanged_and_updated(tmp_path: Path) -> No
     tx_bad.cleanup()
 
 
+@pytest.mark.browser
 def test_simulated_mid_run_failure_preserves_asset_and_writes_diagnostics(
     tmp_path: Path,
 ) -> None:

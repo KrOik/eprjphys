@@ -324,6 +324,55 @@
       });
     }
 
+    const SVG_COMPUTED_STYLE_PROPS = [
+      'fill',
+      'stroke',
+      'stroke-width',
+      'stroke-dasharray',
+      'stroke-linecap',
+      'stroke-linejoin',
+      'opacity',
+      'font-family',
+      'font-size',
+      'font-weight',
+    ];
+
+    function inlineComputedSvgStyles(origRoot, cloneRoot, fgColor) {
+      if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return;
+      const origNodes = Array.from(origRoot.querySelectorAll('*'));
+      const cloneNodes = Array.from(cloneRoot.querySelectorAll('*'));
+      const len = Math.min(origNodes.length, cloneNodes.length);
+      for (let i = 0; i < len; i += 1) {
+        const origNode = origNodes[i];
+        const cloneNode = cloneNodes[i];
+        const tag = String(origNode.tagName || '').toLowerCase();
+        if (tag === 'title' || tag === 'desc' || tag === 'defs') continue;
+        let cs = null;
+        try { cs = window.getComputedStyle(origNode); } catch (_e) { cs = null; }
+        if (!cs) continue;
+        for (const prop of SVG_COMPUTED_STYLE_PROPS) {
+          if (cloneNode.getAttribute(prop)) continue;
+          let rawVal = '';
+          try { rawVal = String(cs.getPropertyValue(prop) || '').trim(); } catch (_e) { rawVal = ''; }
+          if (!rawVal) continue;
+          if (prop === 'stroke-dasharray' && rawVal === 'none') continue;
+          if (prop === 'opacity' && rawVal === '1') continue;
+          if (prop === 'font-weight' && (rawVal === 'normal' || rawVal === '400')) continue;
+          if (prop === 'stroke-linecap' && rawVal === 'butt') continue;
+          if (prop === 'stroke-linejoin' && rawVal === 'miter') continue;
+          if ((prop === 'font-family' || prop === 'font-size' || prop === 'font-weight') && tag !== 'text' && tag !== 'tspan') {
+            continue;
+          }
+          if (rawVal === 'currentColor') {
+            rawVal = fgColor;
+          } else if (rawVal.includes('var(')) {
+            rawVal = resolveInlineCssVars(rawVal, fgColor);
+          }
+          cloneNode.setAttribute(prop, rawVal);
+        }
+      }
+    }
+
     function serializeStandaloneSvg(svgEl) {
       if (!svgEl || typeof svgEl.cloneNode !== 'function') return null;
       const clone = /** @type {SVGSVGElement} */ (svgEl.cloneNode(true));
@@ -336,6 +385,9 @@
 
       const bgColor = readCssVar('--bg-dialog', 'rgb(255, 255, 255)');
       const fgColor = readCssVar('--text-primary', 'rgb(30, 36, 48)');
+
+      // Inline computed presentation styles before inserting synthetic background rect
+      inlineComputedSvgStyles(svgEl, clone, fgColor);
 
       clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
       clone.setAttribute('width', String(width));
@@ -376,7 +428,9 @@
     }
 
     function resolveSvgExportLabels(options) {
-      const opts = options && typeof options === 'object' ? options : {};
+      const opts = typeof options === 'string'
+        ? { chartLabel: options }
+        : (options && typeof options === 'object' ? options : {});
       const customChart = typeof opts.chartLabel === 'string' && opts.chartLabel.trim() ? opts.chartLabel.trim() : '';
       const chartLabel = customChart || '热降额曲线';
       const svgLabel = typeof opts.svgLabel === 'string' && opts.svgLabel.trim()
@@ -434,11 +488,20 @@
             resolve(exportSvgAsSvg(svgEl, fallbackSvgName, onStatus, options));
             return;
           }
-          ctx.drawImage(img, 0, 0, ser.width, ser.height);
+          try {
+            ctx.drawImage(img, 0, 0, ser.width, ser.height);
+          } catch (_e) {
+            resolve(exportSvgAsSvg(svgEl, fallbackSvgName, onStatus, options));
+            return;
+          }
           if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.applyToCanvas === 'function') {
             try { EpWatermark.applyToCanvas(canvas); } catch (_e) {}
           }
           const done = (pngBlob, dataUrl) => {
+            if (!pngBlob && !dataUrl) {
+              resolve(exportSvgAsSvg(svgEl, fallbackSvgName, onStatus, options));
+              return;
+            }
             downloadBinaryBlob(pngBlob, dataUrl, fname);
             const msg = '已导出' + labels.pngLabel + ' ' + fname + '（' + ser.width + '×' + ser.height + ' px）';
             notifyStatus(msg, 'ok', onStatus);

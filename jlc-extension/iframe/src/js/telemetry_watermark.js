@@ -389,6 +389,7 @@
       }
       if (!overlayAttrObserver) {
         overlayAttrObserver = new MutationObserver(() => {
+          if (typeof document === 'undefined') return;
           const cur = document.getElementById(OVERLAY_ID);
           if (!cur) {
             mountOverlay();
@@ -415,7 +416,7 @@
 
       if (!overlayBodyObserver) {
         overlayBodyObserver = new MutationObserver(() => {
-          if (!document.body) return;
+          if (typeof document === 'undefined' || !document.body) return;
           if (!document.getElementById(OVERLAY_ID)) {
             mountOverlay();
           }
@@ -1789,6 +1790,9 @@
 
     function destroy() {
       clearFlushTimers();
+      if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.unmountOverlay === 'function') {
+        EpWatermark.unmountOverlay();
+      }
     }
 
     function handlePageUnload() {
